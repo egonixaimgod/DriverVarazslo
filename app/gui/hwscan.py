@@ -294,6 +294,42 @@ def _remove_legacy_cache(path):
         logging.warning(f"[CATALOG] A régi gyorsítótár nem törölhető ({path}): {e}")
 
 
+# A KATALÓGUS KORLÁTOZ (2026-11-29, élőben mérve a fejlesztő gépén): túl sok keresés után a
+# Search.aspx 200-as kóddal egy ÜRES lapot ad, rajta a `ctl00_catalogBody_searchThrottled`
+# panellel: "Too many search requests. Please wait a few minutes and try again." A lapon a
+# keresés-szöveg (`searchString`) is ott van, ezért a régi kód "érvényes, üres válasz"-nak
+# vette - EZ volt a Realtek ALC1220 hamis "0 sor"-ja a fix láncában. Most: minden szál
+# megáll (közös kapu), kivár, és újra kérdez; ha a várakozások elfogynak, a kulcs
+# "lekérdezése elhasalt" (nem "nincs sor").
+CATALOG_THROTTLE_MARK = 'ctl00_catalogBody_searchThrottled'
+
+
+class CatalogThrottled(IOError):
+    """A katalógus a várakozások után is korlátoz - a kulcs nem ellenőrizhető (nem "nincs sor")."""
+CATALOG_THROTTLE_WAITS = (30, 60, 120, 180)   # mp; összesen 6,5 perc kulcsonként legfeljebb
+_CATALOG_THROTTLE_LOCK = threading.Lock()
+_catalog_throttle_until = [0.0]               # time.monotonic() - a közös kapu
+
+
+def _catalog_throttle_gate():
+    """Ha egy szál korlátozást kapott, a többi is kivárja (különben tovább bombáznánk)."""
+    while True:
+        with _CATALOG_THROTTLE_LOCK:
+            hatra = _catalog_throttle_until[0] - time.monotonic()
+        if hatra <= 0:
+            return
+        time.sleep(min(hatra, 5))
+
+
+def _catalog_throttle_hit(wait_s, hwid, n):
+    with _CATALOG_THROTTLE_LOCK:
+        uj = time.monotonic() + wait_s
+        if uj > _catalog_throttle_until[0]:
+            _catalog_throttle_until[0] = uj
+            logging.warning(f"[CATALOG] A katalógus KORLÁTOZ (\"Too many search requests\", {hwid}, "
+                            f"{n}. alkalom) - minden lekérdezés {wait_s} mp-et vár, utána újra kérdezünk.")
+
+
 CATALOG_HWIDS_TTL = 7 * 24 * 3600
 CATALOG_HWIDS_MAX = 3000
 # A PARSER SÉMA-VERZIÓJA - EMELD, HA A KIOLVASÁS LOGIKÁJA VÁLTOZIK (2026-09-20).
@@ -1575,26 +1611,47 @@ try {
                 `ctl00_catalogBody_noResultText` elemet, a találati lap pedig a `_link`
                 azonosítókat - ha egyik sincs benne, az nem válasz, hanem hiba."""
             last = None
-            for probe in range(3):
+            korlat = 0
+            probe = 0
+            while probe < 3:
                 if probe:
                     time.sleep(2 * probe)      # 2 mp, majd 4 mp: a torlódás oldódjon
+                _catalog_throttle_gate()
+                html = None
                 try:
                     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
                     html = urllib.request.urlopen(req, context=ssl_ctx, timeout=30).read().decode('utf-8', 'replace')
-                    # `searchString`: a keresés LEFUTOTT, csak nem hozott sort. Élőben mérve
-                    # ez a helyzet, ha a kulcsban `{}` van (a katalógus nem tudja keresni) -
-                    # érvényes, üres válasz, nem hiba; a hibaoldalon ez az elem nincs ott.
-                    if '_link' in html or 'noResultText' in html or 'ctl00_catalogBody_searchString' in html:
-                        return html
-                    last = IOError(f"a katalógus nem találati lapot adott ({len(html)} bájt)")
                 except Exception as e:
                     last = e
+                if html is not None and CATALOG_THROTTLE_MARK in html:
+                    # KORLÁTOZÁS (2026-11-29, lásd CATALOG_THROTTLE_MARK): nem válasz, nem is
+                    # "nincs sor" - kivárjuk, és nem fogy tőle a próba.
+                    if korlat >= len(CATALOG_THROTTLE_WAITS):
+                        logging.warning(f"[CATALOG] A katalógus {len(CATALOG_THROTTLE_WAITS)} várakozás után "
+                                        f"is korlátoz ({hwid}) - a kulcs nem ellenőrizhető.")
+                        raise CatalogThrottled("a katalógus a várakozások után is korlátoz (\"Too many search requests\")")
+                    _catalog_throttle_hit(CATALOG_THROTTLE_WAITS[korlat], hwid, korlat + 1)
+                    korlat += 1
+                    continue
+                # `searchString`: a keresés LEFUTOTT, csak nem hozott sort. Élőben mérve
+                # ez a helyzet, ha a kulcsban `{}` van (a katalógus nem tudja keresni) -
+                # érvényes, üres válasz, nem hiba; a hibaoldalon ez az elem nincs ott.
+                if html is not None:
+                    if '_link' in html or 'noResultText' in html or 'ctl00_catalogBody_searchString' in html:
+                        if korlat:
+                            logging.info(f"[CATALOG] A korlátozás után a lekérdezés átment ({hwid}).")
+                        return html
+                    last = IOError(f"a katalógus nem találati lapot adott ({len(html)} bájt)")
                 logging.debug(f"[CATALOG] Lekérdezési hiba, {probe + 1}/3 ({hwid}): {last}")
+                probe += 1
             raise last
 
         try:
             html = fetch(base + CATALOG_SORT_QS)
             sorted_ok = True
+        except CatalogThrottled:
+            # A rendezetlen kérés ugyanúgy korlátozva lenne - újabb 6,5 perc semmiért.
+            raise
         except Exception as e:
             # A rendezés elvesztése nem végzetes: a régi (rendezetlen) viselkedést kapjuk.
             logging.debug(f"[CATALOG] A rendezett lekérdezés elhasalt ({hwid}): {e} - rendezetlenül próbáljuk.")
@@ -1714,13 +1771,12 @@ try {
         """Egy 0 soros találati lap GYANÚS-e (2026-11-29). Visszatérés: indoklás, vagy None
         (= hihető, valódi "nincs találat").
 
-        Gyanús, ha (a) nincs benne a katalógus "nincs találat" jelölője (`noResultText` -
-        élőben mérve a valódi üres lap mindig tartalmazza; a `{}`-s kulcsok kivételek,
-        azokra a katalógus a keresés-szöveget adja jelölő nélkül), vagy (b) ugyanez a kulcs
-        más mélységben friss sorokat adott - ugyanaz a kulcs nem lehet egyszerre üres és
-        nem üres."""
-        if 'noResultText' not in (html or '') and '{' not in (hwid or ''):
-            return "a lapon se találati sor, se a katalógus 'nincs találat' jelölője"
+        Gyanús, ha ugyanez a kulcs ebben a körben más mélységben sorokat adott - ugyanaz a
+        kulcs nem lehet egyszerre üres és nem üres. (A korlátozott lapot - a hamis nulla
+        mért oka - a `fetch` már előbb felismeri: CATALOG_THROTTLE_MARK. Az első változat a
+        `noResultText` hiányát is gyanúnak vette; élesben, Build 443, ez 71 kulcsot tett
+        "nem ellenőrizhető"-vé, és élőben utána ezek a kulcsok korlátozott lapot adtak -
+        a jelölő hiánya önmagában nem bizonyíték, ezért kivettem.)"""
         return self._catalog_rows_elsewhere(hwid, cache_key, now)
 
     def _catalog_note_total(self, cache_key, got, total):

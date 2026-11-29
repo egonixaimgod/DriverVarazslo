@@ -29,6 +29,7 @@ import logging
 import tests  # noqa: F401
 from app.common import CommandResult
 from app.gui.hwscan import GuiHwScanMixin
+from app.gui import hwscan as hwscan_mod
 from app import storeapps_core, overlay_core, backup_core, colormgmt_core
 
 @contextlib.contextmanager
@@ -46,8 +47,12 @@ ROW_HTML = ("<table><tr><td><a id='0a1b2c3d-0000-0000-0000-000000000001_link' hr
             "Realtek Semiconductor Corp. MEDIA Driver Update (6.0.10016.1)</a></td>"
             "<td>Windows 10 and later drivers</td><td>7/13/2026</td><td>11.2 MB</td></tr></table>"
             "1 - 25 of 1000")
-# A hamis üres válasz: a keresés-szöveg elem ott van, sor és 'nincs találat' jelölő nincs.
-FAKE_EMPTY_HTML = "<span id='ctl00_catalogBody_searchString'>" + HWID + "</span>"
+# A KORLÁTOZOTT lap (élőben mérve, 2026-11-29): keresés-szöveg + a throttle-panel, sor nincs.
+THROTTLED_HTML = ("<span id=\"ctl00_catalogBody_searchString\">\"" + HWID + "\"</span>"
+                  "<div id=\"ctl00_catalogBody_searchThrottled\" class=\"noResultsSpacing\" role=\"status\">"
+                  "<span>Too many search requests. Please wait a few minutes and try again.</span></div>")
+# Üres, de NEM korlátozott lap (csak a keresés-szöveg).
+EMPTY_HTML = "<span id='ctl00_catalogBody_searchString'>" + HWID + "</span>"
 REAL_EMPTY_HTML = "<span id='ctl00_catalogBody_noResultText'>We did not find any results</span>"
 
 
@@ -71,16 +76,41 @@ class _Cat(GuiHwScanMixin):
 
 
 class CatalogFalseEmptyTest(unittest.TestCase):
+    def tearDown(self):
+        # A korlátozás-teszt a KÖZÖS kaput a jövőbe állítja - a többi teszt ne várja ki.
+        hwscan_mod._catalog_throttle_until[0] = 0.0
+
     def _fetch(self, cache, pages, max_pages=12, deep=True):
         cat = _Cat(cache)
         it = iter(pages)
         with mock.patch.object(urllib.request, 'urlopen', side_effect=lambda *a, **k: _Resp(next(it))), \
-                mock.patch.object(time, 'sleep'), quiet():
+                mock.patch.object(time, 'sleep'), \
+                mock.patch.object(hwscan_mod, '_catalog_throttle_gate'), quiet():
             return cat, cat._catalog_fetch_rows(HWID, None, max_pages=max_pages, deep=deep)
 
-    def test_gyanus_ures_ujraprobaval_sorokat_hoz(self):
-        cat, rows = self._fetch({}, [FAKE_EMPTY_HTML, ROW_HTML])
+    def test_korlatozott_lap_kivarva_sorokat_hoz(self):
+        # A mért hiba: a korlátozott lapot "0 sor"-nak vette.
+        cat, rows = self._fetch({}, [THROTTLED_HTML, THROTTLED_HTML, ROW_HTML])
         self.assertEqual(len(rows), 1)
+
+    def test_tartos_korlatozas_hiba_nem_nulla_es_nincs_rendezetlen_kor(self):
+        cat = _Cat({})
+        hivas = []
+
+        def _open(*a, **k):
+            hivas.append(1)
+            return _Resp(THROTTLED_HTML)
+        with mock.patch.object(urllib.request, 'urlopen', side_effect=_open), \
+                mock.patch.object(time, 'sleep'), \
+                mock.patch.object(hwscan_mod, '_catalog_throttle_gate'), quiet():
+            with self.assertRaises(hwscan_mod.CatalogThrottled):
+                cat._catalog_fetch_rows(HWID, None)
+        self.assertEqual(len(hivas), len(hwscan_mod.CATALOG_THROTTLE_WAITS) + 1)
+        self.assertNotIn(f'{HWID}|3|0', cat._cat_rows)
+
+    def test_ures_nem_korlatozott_lap_elfogadva(self):
+        cat, rows = self._fetch({}, [EMPTY_HTML])
+        self.assertEqual(rows, [])
 
     def test_gyanus_ures_ketszer_hiba_es_nem_kerul_a_tarba(self):
         cache = {f'{HWID}|3|0': {'t': time.time(), 'rows': [['g', 't', 'x', '2026-07-13']] * 25, 'n': 1000}}
