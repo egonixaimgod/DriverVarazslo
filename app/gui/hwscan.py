@@ -305,29 +305,133 @@ CATALOG_THROTTLE_MARK = 'ctl00_catalogBody_searchThrottled'
 
 
 class CatalogThrottled(IOError):
-    """A katalógus a várakozások után is korlátoz - a kulcs nem ellenőrizhető (nem "nincs sor")."""
-CATALOG_THROTTLE_WAITS = (30, 60, 120, 180)   # mp; összesen 6,5 perc kulcsonként legfeljebb
+    """A katalógus tartósan nem válaszol (korlátoz) - a kulcs nem ellenőrizhető (nem "nincs sor")."""
+
+
+# A KORLÁTOZÁS MÉRT SZABÁLYA ÉS A KÖZÖS ÜTEMEZŐ (2026-11-29, élőben mérve a fejlesztő gépéről,
+# a hwscan kérésével azonos URL-lel; bizonyíték: docs/terep/kereso-katalogus-wu.md, grep:
+# `csúszó ablak`). A katalógus CSÚSZÓ ABLAKKAL korlátoz: ~175 kérés fér egy ~3,5-4 perces
+# ablakba (10 szálon 178 kérés 14 mp alatt átment, a 179. korlátozott; 1 szálon ~1/mp-cel a
+# 171.), tartósan tehát ~0,8 kérés/mp. Ebből következik:
+#  - egy kör ideje a KÉRÉSEK SZÁMÁN múlik; a szálszám ezen nem gyorsít. A régi 30/60/120/180
+#    mp-es, kulcsonként növekvő kivárás a 10 szál egyszerre-indulásával a frissen felszabadult
+#    keretet azonnal újra elégette, és 4 várakozás után a kulcs FELADTA (az egyetlen
+#    veszteség-forrás).
+#  - korlátozás után: MINDENKI MEGÁLL `CATALOG_THROTTLE_PAUSE` mp-re, utána EGYETLEN
+#    próbakérés megy ki (nincs csorda); ha átment, a többiek a mért tartós ütemben
+#    (`CATALOG_THROTTLE_PACE`) folytatják, ha nem, újabb szünet. Egy kulcs SOHA nem adja fel
+#    magában; csak akkor "nem ellenőrizhető", ha a katalógus `CATALOG_THROTTLE_STALL` ideig
+#    EGYETLEN kérést sem engedett át.
+#  - VISSZAVONVA UGYANAZNAP (élőben mérve): az első változat minden új korlátozásra ×2
+#    lassított, sikerre ×0,9 gyorsított, és a szálak az időpontjukat előre lefoglalták. A
+#    kimerült ablak alatt 10 egymás utáni korlátozás 10 mp alatt 20 mp/keresésre vitte az
+#    ütemet, a lefoglalt időpontok a felszabadulás után is ott maradtak: 30 mp alatt 2
+#    keresés, egy 143 eszközös kör 11 perc alatt sem végzett. A szünet + próba ezt nem tudja.
+CATALOG_THROTTLE_PACE = 1.25         # mp két keresés indítása között korlátozás után (~0,8/mp, a mért tartós tempó)
+CATALOG_THROTTLE_PACE_MAX = 4.0      # ha a tartós ütemen is újra meg újra korlátoz, legfeljebb eddig lassul (×1,25)
+CATALOG_THROTTLE_PAUSE = 15.0        # mp közös szünet egy korlátozás után, a próbakérés előtt
+CATALOG_PROBE_TIMEOUT = 45.0         # mp: egy válasz nélkül maradt próbakérés után a következő mehet
+CATALOG_THROTTLE_STALL = 10 * 60     # mp egyetlen átengedett kérés nélkül -> a kör feladja
+CATALOG_ROUND_STALL = 15 * 60        # mp se végzett eszköz, se átengedett keresés -> a szálakat otthagyjuk
+CATALOG_ROUND_MAX = 90 * 60          # abszolút plafon egy kör szálaira (haladás mellett is)
 _CATALOG_THROTTLE_LOCK = threading.Lock()
-_catalog_throttle_until = [0.0]               # time.monotonic() - a közös kapu
+_catalog_pace = {}
+
+
+def catalog_pace_reset():
+    """Minden katalógus-kör elején: teli kerettel indulunk (a kör maga méri ki, ha nem)."""
+    with _CATALOG_THROTTLE_LOCK:
+        _catalog_pace.clear()
+        _catalog_pace.update(next=0.0, interval=0.0, hits=0, last_hit=-1.0, last_ok=time.monotonic(),
+                             exhausted=False, sent=0, throttled=0, pause_until=0.0, need_probe=False,
+                             probe_t=None)
+
+
+catalog_pace_reset()
+
+
+def catalog_pace_snapshot():
+    with _CATALOG_THROTTLE_LOCK:
+        return dict(_catalog_pace)
 
 
 def _catalog_throttle_gate():
-    """Ha egy szál korlátozást kapott, a többi is kivárja (különben tovább bombáznánk)."""
+    """Egy keresés indítási helye. Visszatérés: az indítás ideje (monotonic). Korlátozás előtt
+    nincs ütem; szünet alatt mindenki vár; a szünet után egyetlen próba megy, a többi annak
+    sikere után a közös ütemben. Időpontot senki nem foglal előre: aki felébred, a zár alatt
+    újra dönt (egy lefoglalt, elavult időpont a korlátozás után is lassan tartaná a kört)."""
     while True:
         with _CATALOG_THROTTLE_LOCK:
-            hatra = _catalog_throttle_until[0] - time.monotonic()
-        if hatra <= 0:
-            return
-        time.sleep(min(hatra, 5))
+            p = _catalog_pace
+            if p['exhausted']:
+                raise CatalogThrottled("a katalógus percek óta egyetlen keresést sem enged át (\"Too many search requests\")")
+            now = time.monotonic()
+            if p['probe_t'] is not None and now - p['probe_t'] > CATALOG_PROBE_TIMEOUT:
+                p['probe_t'] = None          # a próba válasz nélkül maradt (hálózati hiba): jöhet a következő
+                p['need_probe'] = True
+            if now < p['pause_until'] or p['probe_t'] is not None:
+                varj = min(max(p['pause_until'] - now, 0.25), 1.0)
+            elif p['need_probe']:
+                p['need_probe'] = False
+                p['probe_t'] = now
+                p['sent'] += 1
+                return now
+            elif now >= p['next']:
+                p['next'] = now + p['interval']
+                p['sent'] += 1
+                return now
+            else:
+                varj = p['next'] - now
+        time.sleep(varj)
 
 
-def _catalog_throttle_hit(wait_s, hwid, n):
+def _catalog_throttle_ok(success=True):
+    """Egy nem korlátozott kimenet. `success`: valódi találati lap (a némaság-mérés ebből él);
+    hálózati hibánál False - akkor csak a próbát engedi el."""
     with _CATALOG_THROTTLE_LOCK:
-        uj = time.monotonic() + wait_s
-        if uj > _catalog_throttle_until[0]:
-            _catalog_throttle_until[0] = uj
-            logging.warning(f"[CATALOG] A katalógus KORLÁTOZ (\"Too many search requests\", {hwid}, "
-                            f"{n}. alkalom) - minden lekérdezés {wait_s} mp-et vár, utána újra kérdezünk.")
+        p = _catalog_pace
+        p['probe_t'] = None
+        if success:
+            p['last_ok'] = time.monotonic()
+            if p['interval'] > CATALOG_THROTTLE_PACE:
+                p['interval'] = max(CATALOG_THROTTLE_PACE, p['interval'] * 0.98)
+
+
+def _catalog_throttle_hit(hwid, sent_at):
+    """Egy korlátozott válasz. Visszatérés: True, ha a kör feladja (`CATALOG_THROTTLE_STALL`)."""
+    with _CATALOG_THROTTLE_LOCK:
+        p = _catalog_pace
+        now = time.monotonic()
+        p['throttled'] += 1
+        p['probe_t'] = None
+        if now - p['last_ok'] > CATALOG_THROTTLE_STALL:
+            if not p['exhausted']:
+                logging.error(f"[CATALOG] A katalógus {CATALOG_THROTTLE_STALL // 60} perce egyetlen keresést "
+                              f"sem enged át - a kör hátralévő kulcsai \"nem ellenőrizhető\"-k lesznek.")
+            p['exhausted'] = True
+            return True
+        if sent_at < p['last_hit']:
+            # Ugyanabban a hullámban indult, mint egy már lekezelt korlátozás: csak újra sorba áll.
+            return False
+        elso = p['interval'] <= 0
+        # Ha egy SIKERES szakasz után jön újra korlátozás, a tartós ütem túl gyors volt: enyhén lassít.
+        if elso:
+            p['interval'] = CATALOG_THROTTLE_PACE
+        elif p['last_ok'] > p['last_hit']:
+            p['interval'] = min(p['interval'] * 1.25, CATALOG_THROTTLE_PACE_MAX)
+        p['hits'] += 1
+        p['last_hit'] = now
+        p['pause_until'] = now + CATALOG_THROTTLE_PAUSE
+        p['need_probe'] = True
+        p['next'] = 0.0
+        if elso:
+            logging.warning(f"[CATALOG] A katalógus KORLÁTOZ (\"Too many search requests\", {hwid}) "
+                            f"{p['sent']} keresés után - {CATALOG_THROTTLE_PAUSE:.0f} mp szünet, egy próba, utána "
+                            f"közös ütem: {p['interval']:.2f} mp / keresés (minden kulcsot megkérdezünk, csak lassabban).")
+        else:
+            logging.debug(f"[CATALOG] Újra korlátoz ({hwid}, {p['hits']}. alkalom) - {CATALOG_THROTTLE_PAUSE:.0f} mp "
+                          f"szünet, ütem {p['interval']:.2f} mp / keresés.")
+        return False
 
 
 CATALOG_HWIDS_TTL = 7 * 24 * 3600
@@ -1616,7 +1720,7 @@ try {
             while probe < 3:
                 if probe:
                     time.sleep(2 * probe)      # 2 mp, majd 4 mp: a torlódás oldódjon
-                _catalog_throttle_gate()
+                sent_at = _catalog_throttle_gate()
                 html = None
                 try:
                     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
@@ -1625,12 +1729,10 @@ try {
                     last = e
                 if html is not None and CATALOG_THROTTLE_MARK in html:
                     # KORLÁTOZÁS (2026-11-29, lásd CATALOG_THROTTLE_MARK): nem válasz, nem is
-                    # "nincs sor" - kivárjuk, és nem fogy tőle a próba.
-                    if korlat >= len(CATALOG_THROTTLE_WAITS):
-                        logging.warning(f"[CATALOG] A katalógus {len(CATALOG_THROTTLE_WAITS)} várakozás után "
-                                        f"is korlátoz ({hwid}) - a kulcs nem ellenőrizhető.")
-                        raise CatalogThrottled("a katalógus a várakozások után is korlátoz (\"Too many search requests\")")
-                    _catalog_throttle_hit(CATALOG_THROTTLE_WAITS[korlat], hwid, korlat + 1)
+                    # "nincs sor" - a közös ütemező sorba állít, és nem fogy tőle a próba.
+                    # Kulcsonkénti feladás NINCS: csak ha a katalógus percekig semmit nem enged át.
+                    if _catalog_throttle_hit(hwid, sent_at):
+                        raise CatalogThrottled("a katalógus percek óta egyetlen keresést sem enged át (\"Too many search requests\")")
                     korlat += 1
                     continue
                 # `searchString`: a keresés LEFUTOTT, csak nem hozott sort. Élőben mérve
@@ -1638,10 +1740,12 @@ try {
                 # érvényes, üres válasz, nem hiba; a hibaoldalon ez az elem nincs ott.
                 if html is not None:
                     if '_link' in html or 'noResultText' in html or 'ctl00_catalogBody_searchString' in html:
+                        _catalog_throttle_ok()
                         if korlat:
-                            logging.info(f"[CATALOG] A korlátozás után a lekérdezés átment ({hwid}).")
+                            logging.debug(f"[CATALOG] A korlátozás után a lekérdezés átment ({hwid}, {korlat}× sorba állt).")
                         return html
                     last = IOError(f"a katalógus nem találati lapot adott ({len(html)} bájt)")
+                _catalog_throttle_ok(success=False)     # ha ez volt a próba, a következő mehet
                 logging.debug(f"[CATALOG] Lekérdezési hiba, {probe + 1}/3 ({hwid}): {last}")
                 probe += 1
             raise last
@@ -1650,7 +1754,7 @@ try {
             html = fetch(base + CATALOG_SORT_QS)
             sorted_ok = True
         except CatalogThrottled:
-            # A rendezetlen kérés ugyanúgy korlátozva lenne - újabb 6,5 perc semmiért.
+            # A katalógus percek óta semmit nem enged át - a rendezetlen kérés sem menne át.
             raise
         except Exception as e:
             # A rendezés elvesztése nem végzetes: a régi (rendezetlen) viselkedést kapjuk.
@@ -1705,6 +1809,9 @@ try {
                    and (deep or (rows[-1][3] or '') == top_date) and len(rows) < total):
                 try:
                     more = self._catalog_parse_rows(fetch(f"{base}{CATALOG_SORT_QS}&p={pages}"))
+                except CatalogThrottled:
+                    # A kulcs HIÁNYOS lenne - inkább "elhasalt" (a második menet újrakérdezi).
+                    raise
                 except Exception as e:
                     stop = f'a {pages + 1}. lap nem jött le ({e})'
                     # A HIÁNYOS lista nem kerülhet a gyorsítótárba (lásd lent): 6 órán át
@@ -1796,6 +1903,26 @@ try {
         """Csonka volt-e a legutóbbi lekérdezés erre a kulcsra (lásd `_catalog_note_total`)."""
         key = f"{(hwid or '').upper()}|{max_pages}|{1 if deep else 0}"
         return bool(getattr(self, '_cat_truncated', {}).get(key))
+
+    def _catalog_join_progressing(self, threads, done_fn):
+        """A katalógus-szálak megvárása, AMÍG A KÖR HALAD: egy eszköz végzett (`done_fn`), vagy
+        egy keresés átment (a közös ütemező). Visszatérés: a végül otthagyott, még élő szálak."""
+        start = time.monotonic()
+        jel, since = None, start
+        while True:
+            alive = [t for t in threads if t.is_alive()]
+            if not alive:
+                return []
+            alive[0].join(timeout=5)
+            now = time.monotonic()
+            uj = (done_fn(), catalog_pace_snapshot()['last_ok'])
+            if uj != jel:
+                jel, since = uj, now
+            elif now - since > CATALOG_ROUND_STALL:
+                return [t for t in threads if t.is_alive()]
+            if now - start > CATALOG_ROUND_MAX:
+                logging.warning(f"[CATALOG] A kör {CATALOG_ROUND_MAX // 60} perces abszolút plafonja lejárt.")
+                return [t for t in threads if t.is_alive()]
 
     def _catalog_detail_page(self, guid, ssl_ctx):
         """Egy katalógus-tétel részletlapja, GUID szerint gyorsítótárazva (memóriában).
@@ -2560,6 +2687,7 @@ try {
         with _CATALOG_HWIDS_LOCK:
             self._cat_hwids = {}
         self._catalog_detail_cache = {}
+        catalog_pace_reset()
 
         # ÉLŐ VISSZAJELZÉS (2026-08-29, explicit user decision). Ez a kör a szken leghosszabb
         # szakasza: 90+ eszköz, eszközönként max 4 HTTP-lekérdezés, 10 szálon - percekig tart.
@@ -2617,19 +2745,16 @@ try {
         threads = [threading.Thread(target=cat_worker, daemon=True, name=f"catalog-{i}") for i in range(10)]
         for t in threads:
             t.start()
-        # A join-plafon az ESZKÖZSZÁMHOZ igazodik. A fix 120 mp a szűk kiegészítéshez
-        # (1-5 eszköz) készült; a mély szken 25-30 eszközt ad, eszközönként max 4 HTTP
-        # lekérdezéssel - ott a régi plafon lejárt volna, MIELŐTT a szálak végeznek, és a
-        # `found` lista hiányosan (ráadásul még írás közben) került volna vissza.
-        # ~4 mp/eszköz 10 szálon bőven tartalékos, a 900 mp abszolút ceiling.
-        join_timeout = min(900, max(120, len(devices_to_check) * 4))
-        for t in threads:
-            t.join(timeout=join_timeout)
-        alive = [t for t in threads if t.is_alive()]
+        # A SZÁLAK MEGVÁRÁSA: AMÍG A KÖR HALAD (2026-11-29). A régi fix plafon (eszközszám × 4 mp,
+        # max 900 mp) a korlátozott katalógus mellett lejárhatott, mielőtt a szálak végeztek
+        # (mérve: 134 eszköz, 536 mp plafon, a kör 451 mp - egy félig üres vödörrel túlfutott
+        # volna), és a `found` lista némán hiányos lett. Most csak akkor hagyjuk ott a
+        # szálakat, ha `CATALOG_ROUND_STALL` ideig se eszköz nem végzett, se keresés nem ment át.
+        alive = self._catalog_join_progressing(threads, lambda: progress['done'])
         if alive:
-            logging.warning(f"[CATALOG] {len(alive)} szál még fut a {join_timeout}s plafon után - "
+            logging.warning(f"[CATALOG] {len(alive)} szál {CATALOG_ROUND_STALL} mp óta nem halad - "
                             f"a találati lista hiányos lehet ({len(found)} db).")
-        # MÁSODIK MENET A TELJESEN ELHASALT ESZKÖZÖKRE (2026-09-26).
+        # MÁSODIK MENET AZ ELHASALT ESZKÖZÖKRE (2026-09-26; 2026-11-29 óta a RÉSZBEN elhasaltakra is).
         #
         # Egy eszköz, aminek MINDEN kulcsa hibára futott, nem "nincs hozzá csomag", hanem "nem
         # tudtuk megkérdezni" - a CLAUDE.md szerint ezt a kettőt szét kell választani, és az
@@ -2638,15 +2763,26 @@ try {
         # szálas csúcsterhelés KÖZEPÉN futnak; a második menet a kör UTÁN, rövid szünettel,
         # kisebb párhuzamossággal fut, amikor a szerver már nincs tőlünk leterhelve. Ami
         # így sem jön le, azt néven nevezzük (`_catalog_unreached`) - a hívó kiírja.
-        total_fail = [f['dev'] for f in list(self._catalog_query_failed) if f.get('total')]
-        if total_fail and not getattr(self, '_cancel_flag', False):
-            logging.warning(f"[CATALOG] {len(total_fail)} eszköz katalógus-lekérdezése teljesen "
-                            f"elhasalt - második menet 5 mp múlva: {[d.get('name') for d in total_fail][:10]}")
+        # A RÉSZBEN elhasalt eszköz (1-3 kulcsa nem jött le) eddig a hiányos sorokból kapott
+        # döntést, újrakérdezés nélkül - pont a hiányzó kulcs lehet a gép saját SUBSYS-e.
+        def _dev_key(d):
+            return (d.get('pnp_id') or '').upper() or d.get('id') or d.get('hwid')
+        elhasalt = {}
+        for f in list(self._catalog_query_failed):
+            elhasalt.setdefault(_dev_key(f['dev']), f)
+        total_fail = [f['dev'] for f in elhasalt.values() if f.get('total')]
+        part_fail = [f['dev'] for f in elhasalt.values() if not f.get('total')]
+        retry_devs = total_fail + part_fail
+        if retry_devs and not getattr(self, '_cancel_flag', False):
+            logging.warning(f"[CATALOG] Második menet 5 mp múlva: {len(total_fail)} eszköz lekérdezése teljesen, "
+                            f"{len(part_fail)} részben elhasalt: {[d.get('name') for d in retry_devs][:12]}")
             time.sleep(5)
             self._catalog_query_failed = []
             q2 = queue.Queue()
-            for dev in total_fail:
+            for dev in retry_devs:
                 q2.put(dev)
+            uj_talalat = {}
+            done2 = {'n': 0}
 
             def retry_worker():
                 while True:
@@ -2657,25 +2793,41 @@ try {
                     try:
                         hit = self._catalog_find_driver(dev, installed_info, ssl_ctx,
                                                         known_no_bind=bad_by_pnp)
-                        if hit:
-                            with lock:
-                                found.append(hit)
+                        with lock:
+                            uj_talalat[_dev_key(dev)] = hit
                     except Exception as e:
                         logging.warning(f"[CATALOG] Kivétel a második menetben: {dev.get('name')} - {e}",
                                         exc_info=True)
+                    with lock:
+                        done2['n'] += 1
             rthreads = [threading.Thread(target=retry_worker, daemon=True, name=f"catalog-retry-{i}")
                         for i in range(3)]
             for t in rthreads:
                 t.start()
-            for t in rthreads:
-                t.join(timeout=min(600, max(60, len(total_fail) * 20)))
+            self._catalog_join_progressing(rthreads, lambda: done2['n'])
+            ujra_hibas = {_dev_key(f['dev']) for f in list(self._catalog_query_failed)}
             still = [f['dev'] for f in list(self._catalog_query_failed) if f.get('total')]
-            recovered = len(total_fail) - len(still)
-            logging.info(f"[CATALOG] Második menet: {recovered}/{len(total_fail)} eszköz lekérdezése "
-                         f"most sikerült" + (f"; továbbra sem: {[d.get('name') for d in still]}" if still else "."))
+            # Csere: a TELJES második válasz felülírja az elsőt; ha a második is hiányos, az új
+            # találat csak akkor lép a régi helyére, ha van (egy hiányos "nincs" nem töröl).
+            with lock:
+                for k, hit in uj_talalat.items():
+                    if k in ujra_hibas and not hit:
+                        continue
+                    found[:] = [h for h in found if _dev_key(h) != k]
+                    if hit:
+                        found.append(hit)
+            maradt_resz = [d.get('name') for d in part_fail if _dev_key(d) in ujra_hibas]
+            logging.info(f"[CATALOG] Második menet: {len(retry_devs) - len(ujra_hibas & {_dev_key(d) for d in retry_devs})}"
+                         f"/{len(retry_devs)} eszköz lekérdezése most teljes"
+                         + (f"; teljesen elhasalt maradt: {[d.get('name') for d in still]}" if still else "")
+                         + (f"; részben hiányos maradt: {maradt_resz}" if maradt_resz else "") + ".")
             self._catalog_unreached = still
         else:
             self._catalog_unreached = []
+        snap = catalog_pace_snapshot()
+        logging.info(f"[CATALOG] A kör katalógus-forgalma: {snap['sent']} keresés, ebből {snap['throttled']} "
+                     f"korlátozott válasz" + (f"; ütem a végén {snap['interval']:.1f} mp / keresés" if snap['interval'] else
+                                               " (a katalógus nem korlátozott)") + ".")
         # A "nem eldönthető" eszközök (a telepített driverek lekérdezése bukott el) UGYANEBBE
         # a listába kerülnek: a hívónak mindkét esetben ugyanazt kell mondania - ezekről NEM
         # tudjuk, hogy naprakészek-e -, és a naplóban a két ok külön sorban áll.

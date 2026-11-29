@@ -76,16 +76,17 @@ class _Cat(GuiHwScanMixin):
 
 
 class CatalogFalseEmptyTest(unittest.TestCase):
+    def setUp(self):
+        hwscan_mod.catalog_pace_reset()
+
     def tearDown(self):
-        # A korlátozás-teszt a KÖZÖS kaput a jövőbe állítja - a többi teszt ne várja ki.
-        hwscan_mod._catalog_throttle_until[0] = 0.0
+        # A korlátozás-teszt a KÖZÖS ütemet lelassítja - a többi teszt ne várja ki.
+        hwscan_mod.catalog_pace_reset()
 
     def _fetch(self, cache, pages, max_pages=12, deep=True):
         cat = _Cat(cache)
         it = iter(pages)
-        with mock.patch.object(urllib.request, 'urlopen', side_effect=lambda *a, **k: _Resp(next(it))), \
-                mock.patch.object(time, 'sleep'), \
-                mock.patch.object(hwscan_mod, '_catalog_throttle_gate'), quiet():
+        with mock.patch.object(urllib.request, 'urlopen', side_effect=lambda *a, **k: _Resp(next(it))), fake_clock():
             return cat, cat._catalog_fetch_rows(HWID, None, max_pages=max_pages, deep=deep)
 
     def test_korlatozott_lap_kivarva_sorokat_hoz(self):
@@ -94,19 +95,36 @@ class CatalogFalseEmptyTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
 
     def test_tartos_korlatozas_hiba_nem_nulla_es_nincs_rendezetlen_kor(self):
+        # Csak akkor adja fel, ha a katalógus CATALOG_THROTTLE_STALL ideig SEMMIT nem enged át
+        # (álóra: kérésenként 60 mp telik el), és akkor sem kér rendezetlen tartalék-lapot.
         cat = _Cat({})
         hivas = []
+        ora = [1000.0]
 
-        def _open(*a, **k):
-            hivas.append(1)
+        def _open(req, *a, **k):
+            hivas.append(req.full_url)
             return _Resp(THROTTLED_HTML)
+
+        def _mono():
+            ora[0] += 60
+            return ora[0]
         with mock.patch.object(urllib.request, 'urlopen', side_effect=_open), \
-                mock.patch.object(time, 'sleep'), \
-                mock.patch.object(hwscan_mod, '_catalog_throttle_gate'), quiet():
+                mock.patch.object(time, 'sleep'), mock.patch.object(time, 'monotonic', side_effect=_mono), quiet():
+            hwscan_mod.catalog_pace_reset()
             with self.assertRaises(hwscan_mod.CatalogThrottled):
                 cat._catalog_fetch_rows(HWID, None)
-        self.assertEqual(len(hivas), len(hwscan_mod.CATALOG_THROTTLE_WAITS) + 1)
+            # A kör többi kulcsa már kérés nélkül "nem ellenőrizhető".
+            n = len(hivas)
+            with self.assertRaises(hwscan_mod.CatalogThrottled):
+                cat._catalog_fetch_rows(HWID + '&X', None)
+            self.assertEqual(len(hivas), n)
+        self.assertTrue(all('scol=DateComputed' in u for u in hivas))
         self.assertNotIn(f'{HWID}|3|0', cat._cat_rows)
+
+    def test_kulcs_nem_adja_fel_hosszu_korlatozas_utan(self):
+        # 2026-11-29-ig 4 várakozás után feladta (ez volt az egyetlen veszteség-forrás).
+        cat, rows = self._fetch({}, [THROTTLED_HTML] * 25 + [ROW_HTML])
+        self.assertEqual(len(rows), 1)
 
     def test_ures_nem_korlatozott_lap_elfogadva(self):
         cat, rows = self._fetch({}, [EMPTY_HTML])
@@ -133,6 +151,169 @@ class CatalogFalseEmptyTest(unittest.TestCase):
                  f'{HWID}|12|1': {'t': now, 'rows': [], 'n': 0}}
         cat, rows = self._fetch(cache, [ROW_HTML])
         self.assertEqual(len(rows), 1)
+
+
+
+@contextlib.contextmanager
+def fake_clock(start=500.0):
+    """Álóra: a `time.sleep` előreteker, a `time.monotonic` ezt olvassa (a 15 mp-es szünet valós
+    várakozás nélkül). Visszatér a [jelenlegi idő] listával."""
+    ora = [start]
+
+    def _sleep(s):
+        ora[0] += max(s, 0)
+    with mock.patch.object(time, 'monotonic', side_effect=lambda: ora[0]),             mock.patch.object(time, 'sleep', side_effect=_sleep), quiet():
+        hwscan_mod.catalog_pace_reset()
+        yield ora
+
+
+class CatalogPaceTest(unittest.TestCase):
+    """A mért csúszó ablak (~175 keresés / néhány perc): korlátozás után közös szünet, EGY próba,
+    utána a mért tartós ütem - se csorda, se előre lefoglalt (elavuló) időpont."""
+    P = hwscan_mod.CATALOG_THROTTLE_PACE
+    SZ = hwscan_mod.CATALOG_THROTTLE_PAUSE
+
+    def setUp(self):
+        hwscan_mod.catalog_pace_reset()
+
+    def tearDown(self):
+        hwscan_mod.catalog_pace_reset()
+
+    def test_korlatozas_elott_nincs_utem_utana_szunet_proba_es_egyenletes(self):
+        with fake_clock():
+            self.assertEqual({hwscan_mod._catalog_throttle_gate() for _ in range(5)}, {500.0})
+            self.assertFalse(hwscan_mod._catalog_throttle_hit(HWID, 500.0))
+            proba = hwscan_mod._catalog_throttle_gate()
+            self.assertEqual(proba, 500.0 + self.SZ)
+            hwscan_mod._catalog_throttle_ok()
+            utana = [hwscan_mod._catalog_throttle_gate() for _ in range(3)]
+        self.assertEqual(utana, [proba, proba + self.P, proba + 2 * self.P])
+
+    def test_proba_kozben_senki_mas_nem_megy_ki(self):
+        with fake_clock():
+            hwscan_mod._catalog_throttle_hit(HWID, 500.0)
+            proba = hwscan_mod._catalog_throttle_gate()
+            # A próba válasza még nem jött meg: a következő csak a próba időkorlátja után indulhat.
+            kovetkezo = hwscan_mod._catalog_throttle_gate()
+        self.assertGreaterEqual(kovetkezo - proba, hwscan_mod.CATALOG_PROBE_TIMEOUT)
+
+    def test_bukott_proba_ujabb_szunet_nem_lassit(self):
+        with fake_clock():
+            hwscan_mod._catalog_throttle_hit(HWID, 500.0)
+            for _ in range(5):
+                t = hwscan_mod._catalog_throttle_gate()
+                hwscan_mod._catalog_throttle_hit(HWID, t)
+            t2 = hwscan_mod._catalog_throttle_gate()
+        self.assertEqual(t2, 500.0 + 6 * self.SZ)
+        self.assertEqual(hwscan_mod.catalog_pace_snapshot()['interval'], self.P)
+
+    def test_egy_hullam_korlatozasai_nem_lassitanak_tovabb(self):
+        # 10 szál egyszerre kapja a korlátozott lapot: ez EGY korlátozás, nem tíz.
+        with fake_clock():
+            for _ in range(10):
+                hwscan_mod._catalog_throttle_hit(HWID, 499.0)
+        snap = hwscan_mod.catalog_pace_snapshot()
+        self.assertEqual(snap['interval'], self.P)
+        self.assertEqual(snap['hits'], 1)
+
+    def test_siker_utani_ujabb_korlatozas_lassit_plafonig_majd_visszagyorsul(self):
+        with fake_clock() as ora:
+            for _ in range(20):
+                hwscan_mod._catalog_throttle_gate()
+                ora[0] += 1
+                hwscan_mod._catalog_throttle_ok()
+                ora[0] += 1
+                hwscan_mod._catalog_throttle_hit(HWID, ora[0])
+            self.assertEqual(hwscan_mod.catalog_pace_snapshot()['interval'], hwscan_mod.CATALOG_THROTTLE_PACE_MAX)
+            for _ in range(200):
+                hwscan_mod._catalog_throttle_ok()
+        self.assertEqual(hwscan_mod.catalog_pace_snapshot()['interval'], self.P)
+
+    def test_halozati_hiba_a_proban_elengedi(self):
+        with fake_clock():
+            hwscan_mod._catalog_throttle_hit(HWID, 500.0)
+            proba = hwscan_mod._catalog_throttle_gate()
+            hwscan_mod._catalog_throttle_ok(success=False)
+            kovetkezo = hwscan_mod._catalog_throttle_gate()
+        self.assertEqual(kovetkezo, proba)
+
+
+class _Round(GuiHwScanMixin):
+    """A `_catalog_search_collect` meghajtása csonkolt eszköz-döntéssel."""
+    target_os_path = None
+
+    def __init__(self, decide):
+        self._decide = decide
+        self.calls = []
+
+    def emit(self, *a, **k):
+        pass
+
+    def _no_bind_load(self):
+        return []
+
+    def _catalog_rows_flush(self):
+        pass
+
+    def _catalog_hwids_flush(self):
+        pass
+
+    def _catalog_find_driver(self, dev, installed_info, ssl_ctx, known_no_bind=None, _melyites=False):
+        n = sum(1 for c in self.calls if c == dev['id'])
+        self.calls.append(dev['id'])
+        hit, failed, total = self._decide(dev, n)
+        if failed:
+            self._catalog_query_failed.append({'dev': dev, 'keys': ['K'], 'total': total})
+        return hit
+
+
+def _dev(i):
+    return {'name': f'Eszköz {i}', 'id': f'PCI\\VEN_1022&DEV_{i:04d}', 'pnp_id': f'PCI\\VEN_1022&DEV_{i:04d}\\0',
+            'cat': 'System'}
+
+
+def _hit(dev, ver):
+    return {'name': dev['name'], 'hwid': dev['id'], 'pnp_id': dev['pnp_id'], 'url': f"http://x/{dev['id']}/{ver}",
+            'cat': 'System', 'ver': ver}
+
+
+class SecondPassTest(unittest.TestCase):
+    def _run(self, decide, devs):
+        r = _Round(decide)
+        with mock.patch.object(time, 'sleep'), quiet():
+            out = r._catalog_search_collect(devs, installed_info={'x': {}})
+        return r, out
+
+    def test_reszben_elhasalt_eszkoz_ujrakerdezve_es_a_teljes_valasz_nyer(self):
+        # Az 1. menetben a gép saját kulcsa (pl. SUBSYS) korlátozás miatt nem jött le -> a
+        # régebbi találat; a 2. menet teljes, és az újabbat találja.
+        devs = [_dev(1), _dev(2)]
+
+        def decide(dev, n):
+            if dev['id'] == devs[0]['id']:
+                return (_hit(dev, 'regi'), True, False) if n == 0 else (_hit(dev, 'uj'), False, False)
+            return _hit(dev, 'ok'), False, False
+        r, out = self._run(decide, devs)
+        self.assertEqual(r.calls.count(devs[0]['id']), 2)
+        self.assertEqual(r.calls.count(devs[1]['id']), 1)
+        vers = {h['hwid']: h['ver'] for h in out}
+        self.assertEqual(vers[devs[0]['id']], 'uj')
+        self.assertEqual(len(out), 2)
+        self.assertEqual(r._catalog_unreached, [])
+
+    def test_masodik_menet_hianyos_nincs_talalat_a_regi_marad(self):
+        dev = _dev(3)
+
+        def decide(d, n):
+            return (_hit(d, 'regi'), True, False) if n == 0 else (None, True, False)
+        r, out = self._run(decide, [dev])
+        self.assertEqual([h['ver'] for h in out], ['regi'])
+
+    def test_teljesen_elhasalt_marad_nevvel(self):
+        dev = _dev(4)
+        r, out = self._run(lambda d, n: (None, True, True), [dev])
+        self.assertEqual(out, [])
+        self.assertEqual([d['name'] for d in r._catalog_unreached], [dev['name']])
 
 
 class NoCatalogCacheTest(unittest.TestCase):
