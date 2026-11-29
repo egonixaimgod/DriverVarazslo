@@ -1,0 +1,220 @@
+"""Injektáló overlay-programok (RivaTuner Statistics Server, MSI Afterburner) kikapcsolása
+induláskor.
+
+MIÉRT (explicit user decision, 2026-11-29: *„a program indulaskor nezze meg, hogy az RTSS
+meg az msi afterburner elindul-e automatikusan a rendszerrel, ha igen akkor vegye ki h ne
+induljon és ennyi!”*, a futó példány leállításával együtt):
+  - 2026-09-18: a RivaTuner `RTSSHooks64.dll`-je a WebView2-be injektálva üres (fehér)
+    felületet okozott (minidump, CLAUDE.md 10. fejezet).
+  - 2026-11-28 (a fejlesztő gépe, ASRock B550 + RX 6600, Build 442): ugyanez a fix
+    LÁNCÁT ölte meg - a záró láb ablaka fehér lett, a dump modullistájában ott volt az
+    `RTSSHooks64.dll`; a félbemaradt lánc után indított második fix felülírta a mentést.
+    Az RTSS saját ütemezett feladattal (`\\RTSS`, `RTSS.exe /s`) indult minden
+    bejelentkezéskor, az Afterburner "Start with Windows" kapcsolójától függetlenül.
+    Utána RTSS nélkül a fix végigért, és a PUBG is elindult (előtte fekete kép).
+
+Mit csinál (emelt jogon, a felület indulása ELŐTT):
+  1. Ha a két program egyike sincs telepítve (a szokásos mappák), semmit (gyors út).
+  2. Az automatikus indításukat adó ÜTEMEZETT FELADATOKAT letiltja (`Disable-ScheduledTask`),
+     visszaolvasva. Ez a MÉRT forrás. A Run-kulcsos / Indítópult-bejegyzéseket csak
+     MEGNEVEZI (WARNING), nem nyúl hozzájuk - nincs rájuk mérésünk.
+  3. A futó példányokat leállítja (`Stop-Process -Force`), visszaolvasva - az
+     automatikus indulás kikapcsolása az aktuális munkamenetben nem segítene.
+A visszakapcsolás a technikus/ügyfél dolga (Feladatütemező -> Engedélyezés); a program
+nem kapcsolja vissza (explicit user decision: „vegye ki h ne induljon és ennyi”).
+
+Tiszta mag: a futtató `run` paraméter (tesztből csonkolható)."""
+
+import logging
+import os
+
+# A telepítési mappák (a gyors úthoz): ha egyik sincs meg, PowerShell sem indul.
+OVERLAY_INSTALL_DIRS = (
+    r'%ProgramFiles(x86)%\RivaTuner Statistics Server',
+    r'%ProgramFiles%\RivaTuner Statistics Server',
+    r'%ProgramFiles(x86)%\MSI Afterburner',
+    r'%ProgramFiles%\MSI Afterburner',
+)
+# Folyamatnevek (kiterjesztés nélkül), amiket leállítunk. Az EncoderServer az RTSS része.
+OVERLAY_PROCESSES = ('RTSS', 'RTSSHooksLoader64', 'RTSSHooksLoader', 'EncoderServer',
+                     'MSIAfterburner')
+# Az ütemezett feladat / Run-bejegyzés célja (regex, kis-nagybetű mindegy).
+OVERLAY_EXE_RE = r'(\\|^|")(RTSS|MSIAfterburner)\.exe'
+OVERLAY_TIMEOUT = 60
+
+_PS = r"""
+$ErrorActionPreference = 'Continue'
+$re = '__RE__'
+try {
+  foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
+    $exe = (@($t.Actions) | ForEach-Object { [string]$_.Execute }) -join ';'
+    if ($exe -notmatch $re) { continue }
+    $before = [string]$t.State
+    $err = ''
+    if ($before -ne 'Disabled') {
+      try { Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop | Out-Null }
+      catch { $err = $_.Exception.Message }
+    }
+    $after = [string](Get-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue).State
+    'TASK|' + $t.TaskPath + $t.TaskName + '|' + $before + '|' + $after + '|' + $exe + '|' + $err
+  }
+} catch { 'TASKERR|' + $_.Exception.Message }
+foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+               'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
+               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run') {
+  $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+  if (-not $p) { continue }
+  foreach ($n in $p.PSObject.Properties) {
+    if ($n.Name -like 'PS*') { continue }
+    if ([string]$n.Value -match $re) { 'RUNKEY|' + $k + '|' + $n.Name + '|' + [string]$n.Value }
+  }
+}
+foreach ($pn in @(__PROCS__)) {
+  foreach ($pr in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
+    $err = ''
+    try { Stop-Process -Id $pr.Id -Force -ErrorAction Stop } catch { $err = $_.Exception.Message }
+    'KILL|' + $pn + '|' + $pr.Id + '|' + $err
+  }
+}
+Start-Sleep -Milliseconds 800
+$left = @(Get-Process -Name @(__PROCS__) -ErrorAction SilentlyContinue | ForEach-Object { $_.Name + ':' + $_.Id })
+'LEFT|' + ($left -join ',')
+'DONE'
+"""
+
+
+# Az indulási ellenőrzés eredménye: a felület a betöltése után ebből ad értesítést
+# (`app/gui/base.py: overlay_startup_notice`). None = még nem futott.
+STARTUP_RESULT = None
+
+
+def run_at_startup():
+    """Indulási belépési pont (`driver_tool.py`, emelt jogon, a felület ELŐTT). Soha nem dob."""
+    global STARTUP_RESULT
+    try:
+        from app.common import default_run
+        STARTUP_RESULT = disable_overlays(default_run)
+    except Exception as e:
+        logging.warning(f"[OVERLAY] Az indulási ellenőrzés kivételt dobott: {e}", exc_info=True)
+        STARTUP_RESULT = {'skipped': False, 'ok': False, 'changed': [],
+                          'problems': [f"Az RTSS/Afterburner ellenőrzése elhasalt ({e})."]}
+    return STARTUP_RESULT
+
+
+def startup_notice_text(result):
+    """A felületi/CLI-értesítés szövege, vagy None, ha nincs mit mondani."""
+    if not result or result.get('skipped') or not (result.get('changed') or result.get('problems')):
+        return None
+    sorok = []
+    if result.get('changed'):
+        sorok.append("🛡️ RivaTuner / MSI Afterburner: " + "; ".join(result['changed'])
+                     + " (a programba injektálva fehér ablakot okoz). Visszakapcsolás: "
+                       "Feladatütemező → a feladat → Engedélyezés.")
+    for p in result.get('problems') or []:
+        sorok.append("⚠️ " + p)
+    return "\n".join(sorok)
+
+
+def overlay_installed(exists=os.path.exists):
+    """Az RTSS / Afterburner valamelyik telepítési mappája létezik-e (a gyors úthoz)."""
+    return [d for d in (os.path.expandvars(p) for p in OVERLAY_INSTALL_DIRS)
+            if '%' not in d and exists(d)]
+
+
+def build_overlay_ps():
+    procs = ','.join(f"'{p}'" for p in OVERLAY_PROCESSES)
+    return _PS.replace('__RE__', OVERLAY_EXE_RE).replace('__PROCS__', procs)
+
+
+def parse_overlay_output(out):
+    """A szkript kimenetének értelmezése. Visszatérés: dict
+    {'tasks': [(név, előtte, utána, exe, hiba)], 'runkeys': [(kulcs, név, érték)],
+     'killed': [(folyamat, pid, hiba)], 'left': [..] vagy None, 'task_error': str|None,
+     'done': bool}."""
+    r = {'tasks': [], 'runkeys': [], 'killed': [], 'left': None, 'task_error': None,
+         'done': False}
+    for line in (out or '').splitlines():
+        line = line.strip()
+        parts = line.split('|')
+        tag = parts[0]
+        if tag == 'TASK' and len(parts) >= 6:
+            r['tasks'].append((parts[1], parts[2], parts[3], parts[4], '|'.join(parts[5:])))
+        elif tag == 'TASKERR':
+            r['task_error'] = '|'.join(parts[1:])
+        elif tag == 'RUNKEY' and len(parts) >= 4:
+            r['runkeys'].append((parts[1], parts[2], '|'.join(parts[3:])))
+        elif tag == 'KILL' and len(parts) >= 4:
+            r['killed'].append((parts[1], parts[2], '|'.join(parts[3:])))
+        elif tag == 'LEFT':
+            r['left'] = [x for x in '|'.join(parts[1:]).split(',') if x]
+        elif tag == 'DONE':
+            r['done'] = True
+    return r
+
+
+def disable_overlays(run, exists=os.path.exists):
+    """Az RTSS / Afterburner automatikus indításának kikapcsolása + a futó példányok
+    leállítása. Visszatérés: {'skipped': bool, 'ok': bool, 'changed': [magyar sorok],
+    'problems': [magyar sorok]} - a `changed` üres, ha nem volt mit tenni.
+
+    `ok` = a visszaolvasás szerint egyik feladat sincs engedélyezve, és egyik folyamat
+    sem fut (a 4. elv: nem a parancs kódja a verdikt)."""
+    dirs = overlay_installed(exists)
+    if not dirs:
+        logging.debug("[OVERLAY] RTSS / MSI Afterburner nincs telepítve - nincs teendő.")
+        return {'skipped': True, 'ok': True, 'changed': [], 'problems': []}
+    logging.info(f"[OVERLAY] Telepítve: {dirs} - automatikus indítás és futó példány ellenőrzése "
+                 f"(cél: a {', '.join(OVERLAY_PROCESSES)} folyamatok és az ezeket indító ütemezett "
+                 f"feladatok).")
+    try:
+        res = run(['powershell', '-NoProfile', '-Command', build_overlay_ps()],
+                  timeout=OVERLAY_TIMEOUT)
+    except Exception as e:
+        logging.warning(f"[OVERLAY] A szkript nem futott le: {e}", exc_info=True)
+        return {'skipped': False, 'ok': False, 'changed': [],
+                'problems': [f"Az RTSS/Afterburner ellenőrzése nem futott le ({e})."]}
+    out = getattr(res, 'stdout', '') or ''
+    p = parse_overlay_output(out)
+    changed, problems = [], []
+    if not p['done']:
+        logging.warning(f"[OVERLAY] A szkript nem ért végig (rc={getattr(res, 'returncode', '?')}): "
+                        f"{out[-500:]!r} {(getattr(res, 'stderr', '') or '')[-300:]!r}")
+        problems.append("Az RTSS/Afterburner ellenőrzése nem ért végig - nem tudjuk, fut-e.")
+    if p['task_error']:
+        logging.warning(f"[OVERLAY] Az ütemezett feladatok nem listázhatók: {p['task_error']}")
+        problems.append("Az ütemezett feladatok nem olvashatók - az automatikus indítás nem ellenőrizhető.")
+    for nev, elotte, utana, exe, hiba in p['tasks']:
+        if utana == 'Disabled':
+            if elotte != 'Disabled':
+                logging.info(f"[OVERLAY] Ütemezett feladat LETILTVA (visszaolvasva): {nev} "
+                             f"({elotte} -> {utana}; {exe})")
+                changed.append(f"„{nev}” automatikus indítása kikapcsolva")
+            else:
+                logging.debug(f"[OVERLAY] Ütemezett feladat már le volt tiltva: {nev} ({exe})")
+        else:
+            logging.warning(f"[OVERLAY] Az ütemezett feladat NEM tiltható le: {nev} "
+                            f"({elotte} -> {utana or '?'}; {exe}) {hiba}")
+            problems.append(f"„{nev}” automatikus indítását nem sikerült kikapcsolni ({hiba or utana or '?'}).")
+    for kulcs, nev, ertek in p['runkeys']:
+        # NEM nyúlunk hozzá: erre az indítási módra nincs mérésünk (lásd a modul tetejét).
+        logging.warning(f"[OVERLAY] Run-bejegyzés is indítja (NEM módosítjuk, nincs rá mérés): "
+                        f"{kulcs}\\{nev} = {ertek}")
+        problems.append(f"„{nev}” a Windows indítási listájából is indul - kézzel kell kikapcsolni "
+                        f"(Feladatkezelő → Indítás).")
+    for folyamat, pid, hiba in p['killed']:
+        if hiba:
+            logging.warning(f"[OVERLAY] {folyamat} ({pid}) leállítása sikertelen: {hiba}")
+        else:
+            logging.info(f"[OVERLAY] Futó példány leállítva: {folyamat} ({pid})")
+    if p['killed']:
+        changed.append("a futó RivaTuner/Afterburner leállítva")
+    if p['left']:
+        logging.warning(f"[OVERLAY] Leállítás után is fut: {p['left']}")
+        problems.append(f"Nem sikerült leállítani: {', '.join(p['left'])} - zárd be kézzel, "
+                        f"különben a felület fehér maradhat.")
+    elif p['left'] is None and p['done']:
+        problems.append("A futó példányok nem ellenőrizhetők.")
+    ok = not problems
+    logging.info(f"[OVERLAY] Eredmény: {'rendben' if ok else 'PROBLÉMA'}; változás: {changed or '-'}; "
+                 f"probléma: {problems or '-'}")
+    return {'skipped': False, 'ok': ok, 'changed': changed, 'problems': problems}

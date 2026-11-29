@@ -72,6 +72,13 @@ _WIN_LAYOUTS = ((os.path.join(WIN_DIR, 'FileRepository'), os.path.join(WIN_DIR, 
 MANUAL_BACKUP_DIRNAME = 'driver_backup_kezi'
 FIX_BACKUP_DIRNAME = 'driver_backup'
 MANUAL_BACKUP_KEEP = 5
+# A fix ELŐZŐ mentései (2026-11-29, a fejlesztő gépe, Build 442): a félbemaradt első lánc
+# után indított második fix felülírta a `driver_backup`-ot, és ezzel elveszett a gép eredeti
+# (ASRock Realtek + Adrenalin) csomagjainak egyetlen mentése - a második mentésben már csak
+# az első fix által feltett WU/katalógus-csomagok voltak. Most az előző mentés ide kerül át,
+# és a legfrissebb `FIX_BACKUP_PREV_KEEP` marad (egy mentés 1-2,5 GB).
+FIX_BACKUP_PREV_DIRNAME = 'driver_backup_elozo'
+FIX_BACKUP_PREV_KEEP = 3
 # A mentés-mappa bejárásának korlátja: ha valaki egy teljes meghajtót választ ki, ne
 # járjuk be percekig - mondjuk ki, hogy pontosabban kell választani.
 INSPECT_MAX_DEPTH = 4
@@ -641,6 +648,8 @@ def inspect_backup(path):
         kind = 'Automatikus mentés az 1 kattintásos fix törlése előtt'
     elif os.path.basename(os.path.dirname(root)).lower() == MANUAL_BACKUP_DIRNAME:
         kind = 'Automatikus mentés egy kézi törlés előtt'
+    elif os.path.basename(os.path.dirname(root)).lower() == FIX_BACKUP_PREV_DIRNAME:
+        kind = 'Automatikus mentés egy korábbi 1 kattintásos fix törlése előtt'
     else:
         kind = 'Driver-mappa'
     out.update({'ok': True, 'kind': kind, 'created': _read_info_created(root),
@@ -658,6 +667,10 @@ def list_auto_backups(target_os_path=None):
     if os.path.isdir(kezi):
         cands += [(os.path.join(kezi, d), 'Kézi törlés előtt') for d in os.listdir(kezi)]
     cands.append((os.path.join(base, FIX_BACKUP_DIRNAME), '1 kattintásos fix előtt'))
+    elozo = os.path.join(base, FIX_BACKUP_PREV_DIRNAME)
+    if os.path.isdir(elozo):
+        cands += [(os.path.join(elozo, d), 'Egy korábbi 1 kattintásos fix előtt')
+                  for d in os.listdir(elozo)]
     out = []
     for path, kind in cands:
         if not os.path.isdir(path):
@@ -681,6 +694,34 @@ def manual_backup_root(target_os_path=None):
     return os.path.join(base, MANUAL_BACKUP_DIRNAME)
 
 
+def keep_previous_fix_backup(fix_dir, keep=FIX_BACKUP_PREV_KEEP):
+    """A fix ELŐZŐ mentését (`fix_dir`, ha van benne valami) félreteszi a
+    `driver_backup_elozo\\<időbélyeg>` alá, a legfrissebb `keep` marad. A fix ezután egy
+    üres `fix_dir`-be ment. Visszatérés: a félretett mappa útvonala, vagy None (nem volt mit,
+    vagy nem sikerült - ilyenkor a hívó a régi viselkedéssel folytat, és ezt naplózzuk)."""
+    try:
+        if not os.path.isdir(fix_dir) or not os.listdir(fix_dir):
+            return None
+    except OSError:
+        return None
+    prev_root = os.path.join(os.path.dirname(fix_dir), FIX_BACKUP_PREV_DIRNAME)
+    stamp = time.strftime('%Y-%m-%d_%H%M%S', time.localtime(os.path.getmtime(fix_dir)))
+    dst = os.path.join(prev_root, stamp)
+    n = 2
+    while os.path.exists(dst):
+        dst = os.path.join(prev_root, f"{stamp}_{n}")
+        n += 1
+    try:
+        os.makedirs(prev_root, exist_ok=True)
+        logging.info(f"[DRV-BACKUP] Az előző fix-mentés félretéve (nem írjuk felül): {fix_dir} -> {dst}")
+        os.replace(fix_dir, dst)
+    except OSError as e:
+        logging.warning(f"[DRV-BACKUP] Az előző fix-mentés nem tehető félre ({fix_dir} -> {dst}): {e}")
+        return None
+    prune_manual_backups(prev_root, keep=keep)
+    return dst
+
+
 def prune_manual_backups(root, keep=MANUAL_BACKUP_KEEP):
     """A kézi törlés mentései közül csak a legfrissebb `keep` marad (a mappanév dátummal
     kezdődik vagy tartalmazza, ezért a mtime dönt). Egy teljes törlés mentése 1-2,5 GB:
@@ -692,7 +733,7 @@ def prune_manual_backups(root, keep=MANUAL_BACKUP_KEEP):
     dirs.sort(key=os.path.getmtime, reverse=True)
     removed = []
     for d in dirs[keep:]:
-        logging.info(f"[BACKUP] Régi kézi-törlés mentés törlése (csak a legfrissebb {keep} marad): {d}")
+        logging.info(f"[BACKUP] Régi automatikus mentés törlése (csak a legfrissebb {keep} marad): {d}")
         shutil.rmtree(_long_path(d), ignore_errors=True)
         removed.append(d)
     return removed

@@ -35,6 +35,8 @@ kerülhet, csak ember által, a képernyőn meghozott döntés).
 
 # === AUTO-IMPORTS ===
 import os
+import re
+import sys
 import struct
 import ctypes
 import logging
@@ -832,6 +834,51 @@ def guard_last_line(g):
         return ''
 
 
+# A ZÁR ABLAK NÉLKÜL FUT (2026-11-29, a fejlesztő gépe, Win11 26100; a felhasználó: *„minden
+# indításnál egy random cmd ablak felugrik egy pillanatra … ne ugorjon fel semmilyen random cmd
+# ablak … de attól működjön”*): a `powershell.exe -WindowStyle Hidden` a konzolablakot csak
+# ELINDULÁS UTÁN rejti el (Win11-en az alapértelmezett terminál miatt egy egész ablak villan fel).
+# A `conhost.exe --headless` egyáltalán nem nyit ablakot; a szkript ugyanúgy a felhasználó
+# munkamenetében fut (az ACM a felhasználó kijelző-állapota). Az 1903 előtti Windowson a
+# conhost ezt a kapcsolót nem ismeri -> ott marad a régi alak.
+GUARD_HEADLESS_MIN_BUILD = 18362
+
+
+def guard_action(path, build=None):
+    """Az ütemezett feladat (Execute, Argument) párja a zár-szkripthez."""
+    if build is None:
+        try:
+            build = sys.getwindowsversion().build
+        except Exception:
+            build = 0
+    ps_args = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{path}"'
+    if build >= GUARD_HEADLESS_MIN_BUILD:
+        return 'conhost.exe', f'--headless powershell.exe {ps_args}'
+    return 'powershell.exe', ps_args
+
+
+def upgrade_guard_if_windowed(run, g):
+    """A 2026-11-29 előtt telepített zár (ablakot villantó `powershell.exe` akció) átírása az
+    ablak nélküli alakra - a felhasználónak nem kell ki-be kapcsolnia. A Kijelző nézet
+    betöltésekor fut. Visszatérés: True, ha átírtuk; False, ha nem kellett / nem sikerült."""
+    res = run(['schtasks', '/query', '/tn', g['task'], '/xml'], timeout=20, ok_codes=(0, 1))
+    xml = getattr(res, 'stdout', '') or ''
+    if getattr(res, 'returncode', 1) != 0 or '<Command>' not in xml:
+        return False
+    cmd = re.search(r'<Command>([^<]*)</Command>', xml)
+    if not cmd or 'conhost' in cmd.group(1).lower():
+        return False
+    exe, _args = guard_action(os.path.join(_app_data_dir(), g['script']))
+    if exe != 'conhost.exe':
+        return False
+    logging.info(f"[COLOR] A(z) {g['label']} feladata ablakot villant ({cmd.group(1)}) - átírás "
+                 f"ablak nélküli (conhost --headless) indításra.")
+    ok, msg = install_guard(run, g)
+    if not ok:
+        logging.warning(f"[COLOR] A(z) {g['label']} átírása nem sikerült: {msg}")
+    return ok
+
+
 def install_guard(run, g):
     """Egy zár telepítése: szkript az adatmappába + bejelentkezéskor futó ütemezett feladat.
     Tartós rendszerváltozás, ezért a nézet mindig kiírja, hogy él, és a gyári visszaállítás
@@ -848,9 +895,10 @@ def install_guard(run, g):
     # NEM-VÉGZETES, és egy utána álló 'OK' akkor is kiíródna - az első változat pontosan
     # így jelentett sikert egy "Access is denied"-ra (mérve 2026-09-22). A verdikt ráadásul
     # nem is ez a szöveg, hanem a regisztráció UTÁNI schtasks /query.
+    exe, args = guard_action(path)
     common = (
-        "$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "
-        f"'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{path}\"'; "
+        f"$a = New-ScheduledTaskAction -Execute '{exe}' -Argument "
+        f"'{args}'; "
         "$t = New-ScheduledTaskTrigger -AtLogOn; $t.Delay = 'PT15S'; "
         "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
         "-StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5); "

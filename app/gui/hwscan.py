@@ -280,6 +280,20 @@ CATALOG_HWID_PROOF_EXTRA = 40
 # Mérve (2026-09-02): az általános kulcs 12 lapja 20,6 mp - de ez CSAK akkor fut, ha az
 # alapkörben minden jelölt kiesett, és csak Windows-alapdriveres/hibás eszközön.
 CATALOG_DEEPEN_PAGES = 12
+
+
+def _remove_legacy_cache(path):
+    """A 2026-11-29 előtti lemez-gyorsítótár (`catalog_rows.json` / `catalog_hwids.json`)
+    törlése - a saját, eldobható fájlunk; naplózva, a törlés előtt megnevezve."""
+    try:
+        if os.path.exists(path):
+            logging.info(f"[CATALOG] Régi katalógus-gyorsítótár törlése (2026-11-29 óta minden "
+                         f"keresés tiszta lappal megy): {path}")
+            os.remove(path)
+    except OSError as e:
+        logging.warning(f"[CATALOG] A régi gyorsítótár nem törölhető ({path}): {e}")
+
+
 CATALOG_HWIDS_TTL = 7 * 24 * 3600
 CATALOG_HWIDS_MAX = 3000
 # A PARSER SÉMA-VERZIÓJA - EMELD, HA A KIOLVASÁS LOGIKÁJA VÁLTOZIK (2026-09-20).
@@ -1476,51 +1490,19 @@ try {
         return os.path.join(_app_data_dir(), 'catalog_rows.json')
 
     def _catalog_rows_cache(self):
-        """A lemezről egyszer beolvasott gyorsítótár {HWID: {'t': idő, 'rows': [...]}}.
-
-        A hívó a `_CATALOG_ROWS_LOCK`-ot tartja: `_catalog_fetch_rows` 10 szálon fut."""
+        """A FOLYAMATON BELÜLI válasz-napló {kulcs: {'t','rows','n'}} - lemezről NEM olvas, és
+        sorokat nem ad vissza (2026-11-29, lásd `_catalog_fetch_rows`); csak a gyanús-üres
+        ellenőrzés használja. A hívó a `_CATALOG_ROWS_LOCK`-ot tartja."""
         cache = getattr(self, '_cat_rows', None)
-        if cache is not None:
-            return cache
-        cache = {}
-        try:
-            with open(self._catalog_rows_store_path(), 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                cache = data
-            logging.info(f"[CATALOG] Katalógus-gyorsítótár beolvasva: {len(cache)} HWID "
-                         f"({self._catalog_rows_store_path()}).")
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            # Nem hiba: gyorsítótár nélkül a régi viselkedést kapjuk (minden lekérdezés kimegy).
-            logging.debug(f"[CATALOG] catalog_rows.json nem olvasható: {e}")
-        self._cat_rows = cache
-        self._cat_rows_dirty = False
+        if cache is None:
+            cache = self._cat_rows = {}
+            self._cat_rows_dirty = False
         return cache
 
     def _catalog_rows_flush(self):
-        """A gyorsítótár kiírása. A katalógus-kör VÉGÉN hívjuk, nem lekérdezésenként:
-        egy kör 200-950 találatot ad, körönként egy írás bőven elég."""
-        with _CATALOG_ROWS_LOCK:
-            cache = getattr(self, '_cat_rows', None)
-            if not cache or not getattr(self, '_cat_rows_dirty', False):
-                return
-            try:
-                # Túlcsordulásnál a LEGRÉGEBBI bejegyzések esnek ki - azok a legkevésbé
-                # frissek, tehát úgyis ők járnának le leghamarabb.
-                if len(cache) > CATALOG_ROWS_MAX:
-                    keep = sorted(cache.items(), key=lambda kv: kv[1].get('t', 0),
-                                  reverse=True)[:CATALOG_ROWS_MAX]
-                    cache = dict(keep)
-                    self._cat_rows = cache
-                with open(self._catalog_rows_store_path(), 'w', encoding='utf-8') as f:
-                    json.dump(cache, f)
-                self._cat_rows_dirty = False
-                logging.info(f"[CATALOG] Katalógus-gyorsítótár kiírva: {len(cache)} HWID.")
-            except Exception as e:
-                # A gyorsítótár kényelmi funkció: ha nem megy, a keresés attól még helyes.
-                logging.debug(f"[CATALOG] catalog_rows.json nem írható: {e}")
+        """2026-11-29 óta nincs lemez-gyorsítótár: a korábbi buildek `catalog_rows.json`-ját
+        töröljük (a saját, eldobható fájlunk - a régi exe ne olvasson belőle elavult nullát)."""
+        _remove_legacy_cache(self._catalog_rows_store_path())
 
     def _catalog_fetch_rows(self, hwid, ssl_ctx, max_pages=CATALOG_MAX_PAGES, deep=False):
         """Egy HWID katalógus-keresése, DÁTUM SZERINT CSÖKKENŐ sorrendben, szükség esetén
@@ -1567,19 +1549,12 @@ try {
         # nullázódik. Ugyanaz az eset, mint a gui/nvidia.py fájl-mtime frissességénél.
         # Óraugrás legrosszabb esetben egy fölösleges lekérdezést jelent, hibát nem.
         now = time.time()
-        if cache_key:
-            hit_rows = None
-            with _CATALOG_ROWS_LOCK:
-                ent = self._catalog_rows_cache().get(cache_key)
-                if ent and 0 <= (now - ent.get('t', 0)) < CATALOG_ROWS_TTL:
-                    hit_rows = [tuple(r) for r in (ent.get('rows') or [])]
-                    hit_total = ent.get('n')
-                    logging.debug(f"[CATALOG] Gyorsítótárból: {hwid} -> {len(hit_rows)} sor "
-                                  f"({(now - ent['t']) / 60:.0f} perce kérdeztük le).")
-            if hit_rows is not None:
-                # A zár ELENGEDÉSE UTÁN (sima Lock, a jegyzet ugyanazt a zárat kéri).
-                self._catalog_note_total(cache_key, len(hit_rows), hit_total)
-                return hit_rows
+        # NINCS GYORSÍTÓTÁR-TALÁLAT (2026-11-29, explicit user decision: *„ilyen cachelés baromság
+        # ne legyen … mindig tiszta lappal keressen”*): minden lekérdezés kimegy a katalógushoz.
+        # A 6 órás `catalog_rows.json` egy hamis "0 sor" választ (a Realtek ALC1220 saját
+        # SUBSYS-kulcsán, élőben 16 sor) a lánc minden további lábára és a kézi szkenre is
+        # átvitt, és a Realtek-driver nem jött vissza. A memóriában eltett válaszok CSAK a
+        # gyanús-üres ellenőrzéshez kellenek (`_catalog_rows_elsewhere`), sorokat nem adnak vissza.
         base = ('https://www.catalog.update.microsoft.com/Search.aspx?q='
                 + urllib.parse.quote(hwid))
 
@@ -1627,6 +1602,28 @@ try {
             sorted_ok = False
 
         rows = self._catalog_parse_rows(html)
+        # A HAMIS NULLA (2026-11-29, a fejlesztő gépe, ASRock B550 + Realtek ALC1220, Build 442):
+        # a mélyített menet a `HDAUDIO\FUNC_01&VEN_10EC&DEV_1220` kulcsra 0 sort és összesen-
+        # szám nélküli lapot kapott, 43 mp-cel azután, hogy ugyanez a kulcs "25 of 1000"-et
+        # adott (élőben utána is azt adta). A régi kód ezt tényként 6 órára eltette, a
+        # lánc további lábai is ezt látták, és naplósor sem keletkezett (a 0 sort nem
+        # naplózzuk). Egy gyanús üres válasz ezért: egy újrapróba, aztán HIBA (a hívó a
+        # kulcsot "lekérdezése elhasalt"-nak veszi, `_catalog_query_failed`), gyorsítótár nélkül.
+        if not rows:
+            gyanu = self._catalog_empty_suspicious(hwid, html, cache_key, now)
+            if gyanu:
+                logging.warning(f"[CATALOG] Gyanús üres válasz ({hwid}): {gyanu} - egyszer újrapróbáljuk.")
+                time.sleep(3)
+                html = fetch(base + (CATALOG_SORT_QS if sorted_ok else ''))
+                rows = self._catalog_parse_rows(html)
+                if not rows:
+                    gyanu = self._catalog_empty_suspicious(hwid, html, cache_key, now)
+                    if gyanu:
+                        logging.warning(f"[CATALOG] Az újrapróba is gyanúsan üres ({hwid}): {gyanu} - "
+                                        f"lekérdezési HIBÁNAK vesszük (nem \"nincs sor\"), nem tesszük el.")
+                        raise IOError(f"a katalógus gyanúsan üres választ adott ({gyanu})")
+                else:
+                    logging.info(f"[CATALOG] Az újrapróba {len(rows)} sort hozott ({hwid}) - az első üres válasz hamis volt.")
         page_failed = False
         total_m = re.search(r'(\d+)\s*-\s*(\d+)\s+of\s+(\d+)', html)
         total = int(total_m.group(3)) if total_m else len(rows)
@@ -1696,6 +1693,35 @@ try {
                                                          'n': total}
                 self._cat_rows_dirty = True
         return rows
+
+    def _catalog_rows_elsewhere(self, hwid, cache_key, now):
+        """Adott-e ugyanez a kulcs MÁS lekérdezési mélységben (friss gyorsítótár-bejegyzés)
+        sorokat. Visszatérés: magyar indoklás, vagy None. (Lásd `_catalog_empty_suspicious`.)"""
+        elotag = f"{(hwid or '').upper()}|"
+        with _CATALOG_ROWS_LOCK:
+            for k, ent in self._catalog_rows_cache().items():
+                if k == cache_key or not k.startswith(elotag) or not isinstance(ent, dict):
+                    continue
+                if not (0 <= (now - ent.get('t', 0)) < CATALOG_ROWS_TTL):
+                    continue
+                n = ent.get('n') or len(ent.get('rows') or [])
+                if n:
+                    return (f"ugyanez a kulcs {(now - ent['t']) / 60:.0f} perce {n} sort jelzett "
+                            f"(mélység: {k[len(elotag):]})")
+        return None
+
+    def _catalog_empty_suspicious(self, hwid, html, cache_key, now):
+        """Egy 0 soros találati lap GYANÚS-e (2026-11-29). Visszatérés: indoklás, vagy None
+        (= hihető, valódi "nincs találat").
+
+        Gyanús, ha (a) nincs benne a katalógus "nincs találat" jelölője (`noResultText` -
+        élőben mérve a valódi üres lap mindig tartalmazza; a `{}`-s kulcsok kivételek,
+        azokra a katalógus a keresés-szöveget adja jelölő nélkül), vagy (b) ugyanez a kulcs
+        más mélységben friss sorokat adott - ugyanaz a kulcs nem lehet egyszerre üres és
+        nem üres."""
+        if 'noResultText' not in (html or '') and '{' not in (hwid or ''):
+            return "a lapon se találati sor, se a katalógus 'nincs találat' jelölője"
+        return self._catalog_rows_elsewhere(hwid, cache_key, now)
 
     def _catalog_note_total(self, cache_key, got, total):
         """Feljegyzi, hogy egy lekérdezés CSONKA-e (a katalógusban több sor van, mint amennyit
@@ -1844,51 +1870,19 @@ try {
         return os.path.join(_app_data_dir(), 'catalog_hwids.json')
 
     def _catalog_hwids_cache(self):
-        """{GUID: {'t': idő, 'ids': [...]}}. A hívó a `_CATALOG_HWIDS_LOCK`-ot tartja."""
+        """{GUID: {'t': idő, 'ids': [...]}} - CSAK EGY KERESÉS IDEJÉRE (a példányon, memóriában).
+        2026-11-29 óta nincs 7 napos lemez-tár (explicit user decision: *„mindig tiszta lappal
+        keressen”*): minden futás frissen kérdezi a részletlapokat. A hívó a
+        `_CATALOG_HWIDS_LOCK`-ot tartja."""
         cache = getattr(self, '_cat_hwids', None)
-        if cache is not None:
-            return cache
-        cache = {}
-        try:
-            with open(self._catalog_hwids_store_path(), 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                # A RÉGI SÉMÁJÚ BEJEGYZÉSEKET ELDOBJUK (lásd CATALOG_HWIDS_SCHEMA): azok
-                # egy korábbi, bizonyítottan hiányos kiolvasás eredményei, és tényként
-                # visszaolvasva valódi drivert zárnának ki.
-                cache = {g: e for g, e in data.items()
-                         if isinstance(e, dict) and e.get('v') == CATALOG_HWIDS_SCHEMA}
-                elavult = len(data) - len(cache)
-                if elavult:
-                    logging.info(f"[CATALOG] {elavult} támogatott-azonosító bejegyzés eldobva "
-                                 f"(régi séma - a listájuk egy javított hiba miatt hiányos volt); "
-                                 f"újra le lesznek kérdezve.")
-            logging.info(f"[CATALOG] Támogatott-azonosító gyorsítótár beolvasva: {len(cache)} csomag.")
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            logging.debug(f"[CATALOG] catalog_hwids.json nem olvasható: {e}")
-        self._cat_hwids = cache
-        self._cat_hwids_dirty = False
+        if cache is None:
+            cache = self._cat_hwids = {}
+            self._cat_hwids_dirty = False
         return cache
 
     def _catalog_hwids_flush(self):
-        """Kiírás a katalógus-kör VÉGÉN (nem lekérdezésenként), a sor-gyorsítótár mintájára."""
-        with _CATALOG_HWIDS_LOCK:
-            cache = getattr(self, '_cat_hwids', None)
-            if not cache or not getattr(self, '_cat_hwids_dirty', False):
-                return
-            try:
-                if len(cache) > CATALOG_HWIDS_MAX:
-                    cache = dict(sorted(cache.items(), key=lambda kv: kv[1].get('t', 0),
-                                        reverse=True)[:CATALOG_HWIDS_MAX])
-                    self._cat_hwids = cache
-                with open(self._catalog_hwids_store_path(), 'w', encoding='utf-8') as f:
-                    json.dump(cache, f)
-                self._cat_hwids_dirty = False
-                logging.info(f"[CATALOG] Támogatott-azonosító gyorsítótár kiírva: {len(cache)} csomag.")
-            except Exception as e:
-                logging.debug(f"[CATALOG] catalog_hwids.json nem írható: {e}")
+        """Nincs lemez-tár (2026-11-29): a korábbi buildek `catalog_hwids.json`-ját töröljük."""
+        _remove_legacy_cache(self._catalog_hwids_store_path())
 
     def _catalog_driver_models(self, guid, ssl_ctx):
         """Egy katalógus-tétel részletlapjáról a "Driver Model" mező (a TÁMOGATOTT
@@ -2501,6 +2495,15 @@ try {
         # melyik eszköz melyik kulcsa nem jött le. Lásd a kör utáni második menetet.
         self._catalog_query_failed = []
         self._catalog_unreached = []
+        # TISZTA LAP MINDEN KÖRBEN (2026-11-29, explicit user decision): az előző keresés
+        # válaszai, részletlapjai és támogatott-azonosító listái nem öröklődnek (a GUI-példány
+        # egy programfutáson át él, több kézi szken is mehet egymás után).
+        with _CATALOG_ROWS_LOCK:
+            self._cat_rows = {}
+            self._cat_truncated = {}
+        with _CATALOG_HWIDS_LOCK:
+            self._cat_hwids = {}
+        self._catalog_detail_cache = {}
 
         # ÉLŐ VISSZAJELZÉS (2026-08-29, explicit user decision). Ez a kör a szken leghosszabb
         # szakasza: 90+ eszköz, eszközönként max 4 HTTP-lekérdezés, 10 szálon - percekig tart.
@@ -4800,6 +4803,7 @@ try {
             return 0
 
         rolled_back = 0
+        pending = None   # újraindítás függőben-e: lustán, egyszer kérdezzük (lásd lent)
         for drv, published_infs in generic_installs:
             name = drv.get('name') or '?'
             pnp_id = (drv.get('pnp_id') or '').upper()
@@ -4823,11 +4827,25 @@ try {
             if code == 0:
                 cur = (inf_now.get(pnp_id) or {})
                 if cur and _is_inbox_driver(cur):
-                    # Feltelepült, de az eszköz maradt a Windows driverén - NEM siker.
+                    # Feltelepült, de az eszköz MOST a Windows driverén van - NEM siker (még).
                     # Visszaállítani nincs mit (a generikus eleve rajta van), de kimondjuk.
-                    logging.warning(f"[GENERIC] {name}: a gyári csomag felment, de az eszköz "
-                                    f"a Windows driverén maradt ({cur.get('inf')}) - nem valódi csere.")
-                    self.emit('task_progress', {'task': task_id, 'log': f'  ⚠️ {name}: a gyári csomag feltelepült, de az eszköz TOVÁBBRA IS a Windows driverén fut ({cur.get("inf")}) - valószínűleg más gépre szabott változat.'})
+                    # ÚJRAINDÍTÁSRA VÁRÓ GÉPEN NEM VERDIKT (2026-11-29, a fejlesztő gépe, Realtek
+                    # ALC1220, Build 442): a "valószínűleg más gépre szabott" ⚠️ öt eszközre jött ki,
+                    # a Realtek-hang a következő boot után mégis a gyári csomagra kötött. Ilyenkor
+                    # csak azt mondjuk ki, hogy újraindítás után derül ki (a lánc záró
+                    # regresszió-/egészségjelentése a friss boot utáni állapotot nézi).
+                    if pending is None:
+                        from app.wu_core import is_reboot_pending
+                        pending = is_reboot_pending(self._run)
+                    if pending:
+                        logging.info(f"[GENERIC] {name}: a gyári csomag felment, az eszköz MOST még a Windows "
+                                     f"driverén van ({cur.get('inf')}), de újraindítás függőben - a kötés "
+                                     f"utána derül ki.")
+                        self.emit('task_progress', {'task': task_id, 'log': f'  ℹ️ {name}: a gyári csomag feltelepült, az eszköz most még a Windows driverén fut ({cur.get("inf")}) - a gép újraindításra vár, az átkötés utána történhet meg.'})
+                    else:
+                        logging.warning(f"[GENERIC] {name}: a gyári csomag felment, de az eszköz "
+                                        f"a Windows driverén maradt ({cur.get('inf')}) - nem valódi csere.")
+                        self.emit('task_progress', {'task': task_id, 'log': f'  ⚠️ {name}: a gyári csomag feltelepült, de az eszköz TOVÁBBRA IS a Windows driverén fut ({cur.get("inf")}) - valószínűleg más gépre szabott változat.'})
                     not_replaced.append(drv)
                     continue
                 logging.info(f"[GENERIC] {name}: gyári driver OK (hibakód 0, INF: {cur.get('inf') or '?'}).")

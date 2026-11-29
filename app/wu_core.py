@@ -3077,7 +3077,8 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
     """A TÖRLENDŐ csomagok biztonsági mentése, a törlés ELŐTT.
 
     Két hívó, EGY függvény (2026-11-04): az 1 kattintásos fix (`dest` nélkül: a
-    `driver_backup` mappa, amit minden fix felülír) és a Driverek kezelése nézet kézi
+    `driver_backup` mappa; 2026-11-29 óta az előzőt nem írja felül, hanem a
+    `driver_backup_elozo` alá teszi) és a Driverek kezelése nézet kézi
     törlése (`dest` = egy dátumozott mappa a `driver_backup_kezi` alatt, `purpose` a
     leírásba, `min_free_gb` a kijelölt csomagok méretéből számolva).
 
@@ -3096,8 +3097,17 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
     SOHA nem akaszthatja meg a fixet."""
     if not drivers:
         return 0, 0, 0
+    fix_default = not dest
     dest = dest or _driver_backup_dir()
     t0 = time.monotonic()
+    if fix_default:
+        # AZ ELŐZŐ FIX-MENTÉS NEM ÍRÓDIK FELÜL (2026-11-29, lásd backup_core.FIX_BACKUP_PREV_DIRNAME):
+        # félrekerül, a legfrissebb néhány marad. A helyellenőrzés UTÁNA jön (a félretétel
+        # átnevezés, helyet nem foglal; a ritkítás felszabadít).
+        from app import backup_core
+        elozo = backup_core.keep_previous_fix_backup(dest)
+        if elozo and log:
+            log(f'   ℹ️ Az előző fix driver-mentése megmarad: {elozo}')
     try:
         free_gb = shutil.disk_usage(os.path.splitdrive(dest)[0] + '\\').free / (1024 ** 3)
         if free_gb < min_free_gb:
@@ -3107,8 +3117,9 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
             if log:
                 log(f'   ⚠️ {msg}')
             return 0, 0, 0
-        # Az ELŐZŐ mentés törlése: egy mentés 1-2,5 GB, és halmozódva megenné a lemezt.
-        # A technikusnak a LEGUTÓBBI fix mentése kell - egy archívumot senki nem kért.
+        # A fix-mentésnél az előző mentés már félrekerült (fent); ami itt még törlődik, az
+        # csak akkor van, ha a félretétel nem sikerült (naplózva) - a 2026-11-29 előtti régi
+        # viselkedés, hogy a fix ne akadjon el rajta.
         shutil.rmtree(dest, ignore_errors=True)
         os.makedirs(dest, exist_ok=True)
     except Exception as e:

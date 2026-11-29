@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 442
+BUILD_NUMBER = 443
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -48,6 +48,7 @@ from app.common import (
 # exe-ben induláskori ModuleNotFoundError lenne, azaz pont a néma indulási hiba,
 # amit ez a réteg megszüntetni hivatott).
 from app.prereq import log_environment, gui_blocker, install_dotnet_framework
+from app import overlay_core
 
 # MessageBox konstansok (a WinAPI MessageBoxW paraméterei) - a GUI-előfeltételek
 # ellenőrzése és a WebView2-telepítés is használja őket, ezért modul-szinten állnak.
@@ -220,6 +221,9 @@ if __name__ == "__main__":
             input("Nyomj ENTER-t a kilépéshez...")
             sys.exit(1)
         from app.cli.menu import run_cli_mode
+        _overlay_cli = overlay_core.startup_notice_text(overlay_core.run_at_startup())
+        if _overlay_cli:
+            print(_overlay_cli)
         run_cli_mode()
         cleanup_zombies()
         os._exit(0)
@@ -238,6 +242,11 @@ if __name__ == "__main__":
             except Exception:
                 pass
         sys.exit()
+
+    # INJEKTÁLÓ OVERLAY (RTSS / MSI Afterburner) KIKAPCSOLÁSA - emelt jogon, MINDEN felület-
+    # és összeomlás-őr döntés ELŐTT (explicit user decision, 2026-11-29; lásd app/overlay_core.py):
+    # a RivaTuner a WebView2-be injektálva fehér ablakot ad, és egyszer a fix láncát is megölte.
+    overlay_core.run_at_startup()
 
     def global_exception_handler(exc_type, exc_value, exc_traceback):
         err_str = str(exc_value)

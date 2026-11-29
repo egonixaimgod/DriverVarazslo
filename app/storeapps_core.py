@@ -46,6 +46,31 @@ WINGET_TIMEOUT = 600          # egy alkalmazás telepítése legfeljebb ennyi mp
 APPINSTALL_TIMEOUT = 600      # a WinRT-tartalék ugyanennyit kap
 STORE_UPDATE_SCAN_TIMEOUT = 600
 
+# A DRIVER-ALKALMAZÁS ASZTALI (KLASSZIKUS) VÁLTOZATA (2026-11-29, a fejlesztő gépe, ASRock
+# B550 + RX 6600, Build 442): a WU-s AMD-driver INF-je a Store-os "AMD Radeon Software"-t
+# kéri, a gépen viszont a gyártói telepítővel feltett klasszikus Adrenalin (AMD Software
+# 26.11.2) volt - a program "HIÁNYZIK"-nak vette, feltette a Store-osat is, és a jobb klikkes
+# menüben két "AMD Software: Adrenalin Edition" lett. Ha az asztali változat fent van, a
+# Store-ost nem telepítjük (a már fent lévő Store-ost nem bántjuk). CSAK MÉRT esetet vegyél
+# fel: {PFN-előtag (kisbetű): (név, [fájl a %ProgramFiles% stb. alatt])}.
+DESKTOP_EQUIVALENTS = {
+    'advancedmicrodevicesinc-2.amdradeonsoftware_': (
+        'AMD Software: Adrenalin Edition (asztali)',
+        [r'%ProgramFiles%\AMD\CNext\CNext\RadeonSoftware.exe']),
+}
+
+
+def desktop_equivalent(pfn, exists=os.path.exists):
+    """A Store-alkalmazás asztali megfelelője, ha fent van: (név, útvonal), különben None."""
+    key = (pfn or '').lower()
+    for elotag, (nev, utak) in DESKTOP_EQUIVALENTS.items():
+        if key.startswith(elotag):
+            for ut in utak:
+                teljes = os.path.expandvars(ut)
+                if exists(teljes):
+                    return nev, teljes
+    return None
+
 # winget-kódok (APPINSTALLER_CLI_ERROR_*), amik NEM hibák: "nincs újabb" / "már fent van".
 # ELŐJEL NÉLKÜLI alakban tároljuk, és az összehasonlítás előtt a kódot is arra hozzuk:
 # a Python subprocess a Windows DWORD-ot ELŐJEL NÉLKÜL adja (mérve: 2316632107), a
@@ -381,6 +406,9 @@ def missing_store_apps(run, published_infs, inf_dir=None, present_hwid_sets=None
     out = []
     for key, info in req.items():
         now = have.get(key)
+        if not now and desktop_equivalent(info['pfn']):
+            logging.info(f"[STOREAPP] {info['pfn']}: nem hiányzik - az asztali változata fent van.")
+            continue
         if not version_ok(now, info['min_version']):
             out.append({'pfn': info['pfn'], 'name': info['pfn'].split('_', 1)[0],
                         'min_version': info['min_version'], 'installed': now})
@@ -431,6 +459,15 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
                     f"({pfn}).")
             continue
         was = before.get(key)
+        asztali = None if was else desktop_equivalent(pfn)
+        if asztali:
+            entry['result'] = 'asztali_fent'
+            report['ok'].append(entry)
+            logging.info(f"[STOREAPP] {name} ({pfn}): NEM telepítjük - az asztali változat fent "
+                         f"van: {asztali[0]} ({asztali[1]}); a kettő együtt duplikált lenne.")
+            log(f"   ✅ {name}: nem kell - a gyártó asztali változata már fent van "
+                f"({asztali[0]}).")
+            continue
         log(f"   ⬇️ {name} ({pid}) - " + (f"fent: {was}, frissítés keresése..." if was
                                           else "HIÁNYZIK, telepítés..."))
         how, detail = ('missing', '') if winget_missing else install_via_winget(run, pid)

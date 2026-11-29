@@ -116,6 +116,15 @@ Az üres lap a döntő: ha az is elszáll, **a tartalomnak semmi köze hozzá**.
 
 **ÉRDEMES LENNE (még nincs megírva):** a `[PREREQ]` blokk induláskor vegye észre a futó injektáló overlay-eket (RTSS, és a hasonlók), írja ki a naplóba, és mondja meg a technikusnak, hogy zárja be — különben ez a hiba minden ilyen ügyfélgépen egy néma, üres ablak. Ugyanaz az elv, mint a .NET/WebView2 előfeltétel-ellenőrzésnél: *„gondolkodj elore milyen problemak johetnek elo es az exe indulas elott oldja meg"*.
 
+**2026-11-29: ugyanez az 1 kattintásos fix LÁNCÁT is megölte (a fejlesztő saját gépe, ASRock B550 Phantom Gaming 4 + RX 6600, Build 442).** A felhasználó szavaival: *„a 2. ujraindulasnal feher lett pl a porogram képe és nem tudott lefutni”*. Mérve:
+- A napló a záró láb (`--resume-autofix`, a „Záró újraindulás” utáni boot) elején, 2026-11-28 20:12:18-kor, a `_disable_sleep_sync` hívásánál (nincs `->`) hiba nélkül megszakad.
+- Ugyanabban a másodpercben keletkezett WebView2-dump: `%TEMP%\tmpzjfpd4sg\EBWebView\Crashpad\reports\b5c31687-….dmp`, 20:12:18, 62 MB. A modullistájában benne van a `C:\Program Files (x86)\RivaTuner Statistics Server\RTSSHooks64.dll`.
+- Az RTSS ütemezett feladattal indul bejelentkezéskor (`RTSS` task + `RTSSHooksLoader64`), vagyis a lánc minden lábánál már fut.
+- A kivétel címét nem elemeztük, tehát a dump csak azt bizonyítja, hogy a modul betöltődött, azt nem, hogy ez okozta az összeomlást.
+- A lánc korábbi lábai ugyanezen a boot-mintán hibátlanok voltak (20:04, 20:10). Hogy miért épp ez a láb halt meg, nem tudjuk; előtte 20:08-kor a WU új AMD display-drivert tett fel.
+
+A következmény: a felhasználó 5 perc múlva kézzel egy ÚJ fixet indított, ami újra mindent törölt, és felülírta az első futás driver-mentését. **A lánc egy fehér ablaknál nem tud magától folytatódni, és az összeomlás-őr (`gui_indulas.json`) sem segít, mert a DOM már kész volt.** A fenti „ÉRDEMES LENNE” javaslat ezzel a lánc szempontjából is sürgős lett; még nincs megírva.
+
 ## Git / release rules (IMPORTANT)
 
 - **Never commit, push, or release on your own initiative** — not even after finishing a fix the user asked for. Leave changes in the working tree, tell the user they're ready, wait for an explicit "commitold/pushold/adj ki buildet" instruction. (A push to `main` is a de-facto deployment: the auto-updater serves `driver_tool.py` and `dist/DriverVarazslo.exe` straight from the repo, and it cannot be rolled back by lowering the build number.)

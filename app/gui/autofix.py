@@ -2328,6 +2328,35 @@ class GuiAutofixMixin:
                     logging.info(f"[AUTOFIX] Teljes csoport-névsor ({len(items)} db): "
                                  f"{sorted(p.get('original') or '?' for p in items)}")
 
+            # A HANGKÁRTYA GYÁRTÓI KIEGÉSZÍTŐJE NEM "EXTRA FUNKCIÓ" (2026-11-29, a fejlesztő
+            # gépe, ASRock B550 + Realtek ALC1220, Build 442): a `hdx_asrokext_avo_rtk.inf`
+            # (ASRock Extension: a lapra szabott jack-kiosztás) és a `realtekapo.inf`
+            # (hangfeldolgozó) a "MÁSIK csomagja került fel ... az eszköz működik" ℹ️ alatt
+            # állt - a WU és a katalógus ezeket nem szállítja vissza, a hangkártya csak az
+            # általános driverrel ment tovább. Ezek TEENDŐK, a gyártó oldalával.
+            def _hang_kiegeszito(p):
+                c = _cls(p)
+                if c == 'audioprocessingobject':
+                    return True
+                if c != 'extension':
+                    return False
+                devs = ' '.join(p.get('devices') or []).lower()
+                return 'audio' in devs or 'hang' in devs or (p.get('original') or '').lower().startswith('hdx')
+            hang_ext = [p for p in replaced + vendor_other if _hang_kiegeszito(p)]
+            if hang_ext:
+                replaced = [p for p in replaced if p not in hang_ext]
+                vendor_other = [p for p in vendor_other if p not in hang_ext]
+                logging.warning(f"[AUTOFIX] A hangkártya gyártói kiegészítői nem jöttek vissza: "
+                                f"{[p.get('original') for p in hang_ext]}")
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'\n⚠️ A HANGKÁRTYA {len(hang_ext)} gyártói kiegészítője nem jött vissza (a WU és a '
+                          f'katalógus nem szállítja) - a hang az általános driverrel megy, de a gépre szabott '
+                          f'beállítás (csatlakozók, effektek, hangvezérlő) hiányozhat:'})
+                for p in hang_ext:
+                    self.emit('task_progress', {'task': task_id, 'log': _line(p)})
+                self.emit('task_progress', {'task': task_id, 'log':
+                          '👉 TEENDŐ: a gép (asztali gépnél az alaplap) gyártójának letöltőoldaláról az '
+                          'Audio / hangdriver csomag telepítése, utána a hang kipróbálása.'})
             if replaced:
                 _emit_bucket(replaced, f'\nℹ️ {len(replaced)} csomag LECSERÉLŐDÖTT ugyanannak a gyártónak egy másik csomagjára (az eszköz működik):')
             if vendor_other:

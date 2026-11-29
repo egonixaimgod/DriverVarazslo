@@ -170,6 +170,7 @@ class GuiBaseMixin:
                     # WebView2 betöltés) túl van, tehát az összeomlás-jelző törölhető.
                     # Lásd common.gui_attempt_begin / gui_crash_check.
                     common.gui_attempt_succeeded()
+                    self._overlay_startup_notice()
                     break
             except Exception as e:
                 if i == 119:
@@ -178,6 +179,21 @@ class GuiBaseMixin:
         if not dom_ready:
             logging.error("[WINDOW] WebView2 init sikertelen, watchdog átveszi...")
             _webview_error.set()
+
+    def _overlay_startup_notice(self):
+        """Az indulási RTSS/Afterburner-kikapcsolás (app/overlay_core.py) eredménye a
+        felületre, egy toast-ban - a DOM kész, de a felület szkriptjei még töltődhetnek,
+        ezért pár mp késleltetéssel, háttérszálon."""
+        from app import overlay_core
+        szoveg = overlay_core.startup_notice_text(overlay_core.STARTUP_RESULT)
+        if not szoveg:
+            return
+        tipus = 'warning' if (overlay_core.STARTUP_RESULT or {}).get('problems') else 'success'
+
+        def _kesleltetve():
+            time.sleep(4)
+            self.emit('toast', {'message': szoveg.replace('\n', ' '), 'type': tipus})
+        threading.Thread(target=_kesleltetve, name='overlay-notice', daemon=True).start()
 
     def emit(self, event, data=None):
         # Log minden emit event-et
