@@ -30,15 +30,20 @@ function el(id) {
 }
 const document = { getElementById: el, createElement: () => el('tmp' + Math.random()) };
 const names = ['showProgressModal', 'updateProgressModal', 'mpDedup', 'mpClassify', 'appendLog', 'mpSetHead',
-               'mpEtaSecs', 'mpFmtSecs', 'onTaskComplete', 'mpShowReport'];
-const consts = js.match(/const MP_KIND = \[[\s\S]*?\];/)[0] + '\n' + js.match(/const MP_PLAIN_COUNT = .*;/)[0];
+               'mpEtaSecs', 'mpEtaTick', 'mpFmtSecs', 'onTaskComplete', 'mpShowReport', 'mpInline'];
+const consts = js.match(/const MP_KIND = \[[\s\S]*?\n\];/)[0] + '\n' + js.match(/const MP_TAG = \{[\s\S]*?\};/)[0]
+  + '\n' + js.match(/const MP_PLAIN_COUNT = .*;/)[0];
+// Álóra a performance.now() helyett (a fejléc monoton órát használ, 2026-11-29).
+let ora = 1000;
+const performance = { now: () => ora };
 const src = `let progressStartTime = 0, progressTimer = null, mpProg = {}, currentView = '', SERVICE_TOOLS = [];
   const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const setInterval = () => 1, clearInterval = () => {}, setTimeout = () => {};
   const loadDrivers = () => {}, loadBackupView = () => {}, checkWuStatus = () => {}, refreshServiceTools = () => {};
   ${consts}\n${names.map(grab).join('\n')}
-  return { showProgressModal, updateProgressModal, onTaskComplete, mpSetHead, mpDedup };`;
-const api = new Function('document', src)(document);
+  return { showProgressModal, updateProgressModal, onTaskComplete, mpSetHead, mpDedup, mpEtaTick, appendLog,
+           getProg: () => mpProg };`;
+const api = new Function('document', 'performance', src)(document, performance);
 
 const vis = id => el(id).style.display !== 'none';
 const snap = () => ({
@@ -117,6 +122,83 @@ check('report-classes', {
   title: kinds['📊'].cls, todo: kinds['👉'].cls, ok: kinds['✅'].cls, done: kinds['🎉'].cls,
   bold: /<b>TEENDŐ:<\/b> dugd be/.test(kinds['👉'].html),
 }, { title: 'mp-line title', todo: 'mp-line todo', ok: 'mp-line ok', done: 'mp-line title', bold: true });
+
+// 7) 2026-11-29 („ne az legyen h csak sima plain text”): a terepi naplók sorfajtái - szó szerinti
+//    sorok a letöltött naplókból.
+api.showProgressModal('1 Kattintásos Fix', '');
+const sorok = {
+  '-1. LÉPÉS: Windows Update szüneteltetése és újraindítás...': 'mp-line phase',
+  '--- KATALÓGUS-ZÁRÓKÖR: 12 eszköz keresése a Microsoft Update Catalogban (12 db)... ---': 'mp-line head',
+  '[OK] SIKERES: Intel - SoftwareComponent - 2.4.10313.8': 'mp-line ok',
+  '[KIHAGYVA] Downgrade-védelem: Intel Corporation - Extension - 31.0.101.5382 - WU driver dátuma régebbi': 'mp-line mute',
+  '[LETOLTES] 1/3 Intel - SoftwareComponent - 2.4.10313.8': 'mp-line step',
+  '🗑 Törlés (12/58): oem57.inf': 'mp-line step',
+  'Third-party driverek összegyűjtése és törlése...': 'mp-line run',
+  'Ez általában nem gond: ezek a driverek maradnak, a folyamat megy tovább.': 'mp-line cont',
+  '-> Realtek(R) Audio letöltése...': 'mp-line sub',
+  '⏳ Várakozás a hálózatra (max. 120 mp) - a driver letöltéséhez...': 'mp-line info',
+  'ⓘ Realtek(R) Audio: a csomag 212 INF-jéből 1 való erre a gépre - csak azt telepítjük.': 'mp-line info',
+  '⏭ oem12.inf (iigd_ext.inf Intel Corporation v31.0.101.5382 [2024-03-01]) marad': 'mp-line mute',
+  '🔁 Újraindítás 10 mp múlva...': 'mp-line warn',
+  'A FOLYAMAT SIKERESEN BEFEJEZŐDÖTT!': 'mp-line banner',
+  '❌ HIBA: a WU-keresés elbukott': 'mp-line bad',
+};
+const got7 = {}, html7 = {};
+for (const [l, want] of Object.entries(sorok)) {
+  api.updateProgressModal({ log: l });
+  const kids = el('mp-log').children, last = kids[kids.length - 1];
+  got7[l] = last.className; html7[l] = last.innerHTML;
+}
+check('line-kinds', got7, sorok);
+check('line-html', {
+  phase: html7['-1. LÉPÉS: Windows Update szüneteltetése és újraindítás...'],
+  head: html7['--- KATALÓGUS-ZÁRÓKÖR: 12 eszköz keresése a Microsoft Update Catalogban (12 db)... ---'],
+  tag: html7['[OK] SIKERES: Intel - SoftwareComponent - 2.4.10313.8'],
+  del: html7['🗑 Törlés (12/58): oem57.inf'],
+}, {
+  phase: /<span class="mp-phase-n">-1\. lépés<\/span>Windows Update szüneteltetése/,
+  head: /<span class="mp-txt">KATALÓGUS-ZÁRÓKÖR: .*\(12 db\)\.\.\.<\/span>/,
+  tag: /<span class="mp-tag t-ok">OK<\/span>SIKERES: .*<code class="mp-code">2\.4\.10313\.8<\/code>/,
+  del: /<span class="mp-ico">🗑<\/span>.*<span class="mp-num">\(12\/58\)<\/span>: <code class="mp-code">oem57\.inf<\/code>/,
+});
+// Behúzás: a Python szóközei behúzássá válnak, a szöveg eleji szóköz eltűnik.
+api.appendLog('    ✅ oem57.inf törölve');
+const lastK = el('mp-log').children[el('mp-log').children.length - 1];
+check('indent', { pad: lastK.style.paddingLeft, html: lastK.innerHTML }, { pad: '30px', html: /<span class="mp-txt"><code/ });
+
+// 8) A sáv a kört követi (2026-11-29): számláló után jövő számláló nélküli lépésnél a sáv sem
+//    marad 100%-on, és lezárás után (hibánál is) nem animál tovább.
+api.showProgressModal('Teszt', '');
+api.updateProgressModal({ log: '🗑 Törlés (5/5): oem1.inf', current: 5, total: 5 });
+const s8a = { indet: el('mp-progress').classList.contains('progress-indeterminate'), w: el('mp-progress-fill').style.width };
+api.updateProgressModal({ log: '🔧 Wi-Fi driver újraépítése...' });
+const s8b = { indet: el('mp-progress').classList.contains('progress-indeterminate') };
+api.mpSetHead({ now: '❌ Hiba történt!', pct: 100, pctText: '❌', eta: '', step: '' });   // a task_error ága
+const s8c = { indet: el('mp-progress').classList.contains('progress-indeterminate'), w: el('mp-progress-fill').style.width };
+check('bar-follows-ring', { a: s8a, b: s8b, c: s8c }, {});
+if (s8a.indet || s8a.w !== '100%' || !s8b.indet || s8c.indet || s8c.w !== '100%') { bad++; console.log('  ELTÉR bar', JSON.stringify({ s8a, s8b, s8c })); }
+
+// 9) A hátralévő idő egyenletesen fogy (2026-11-29), és a monoton órából jön.
+ora = 1000;
+api.showProgressModal('Letöltés', '');
+api.updateProgressModal({ current: 0, total: 100, log: '⬇ Letöltés...' });
+const etas = [];
+for (let i = 1; i <= 40; i++) {
+  ora += 1000;
+  // Egyenetlen tempó: 2 mp-enként 5 tétel, közte semmi - a nyers becslés ugrál.
+  if (i % 2 === 0) api.updateProgressModal({ current: Math.min(100, i * 2.5), total: 100 });
+  api.mpEtaTick();
+  const p = api.getProg().etaShown;
+  if (p != null) etas.push(Math.round(p));
+}
+let ugras = 0;
+for (let i = 1; i < etas.length; i++) if (Math.abs(etas[i] - etas[i - 1]) > 6) ugras++;
+check('eta-smooth', { n: etas.length, ugras, utolso: etas[etas.length - 1] }, {});
+if (etas.length < 20 || ugras > 0 || !(etas[etas.length - 1] < 15)) { bad++; console.log('  ELTÉR eta', JSON.stringify(etas)); }
+// Az eltelt idő a monoton órából: a rendszeróra (Date.now) ugrása nem számít.
+ora = 5000; api.showProgressModal('Óra', ''); ora = 65000;
+api.onTaskComplete({ task: 'x', status: '✅ Kész' });
+check('monotonic-time', { t: el('mp-time').textContent }, { t: 'Teljes idő: 1 perc 0 mp' });
 
 console.log(bad ? ('HIBA: ' + bad) : 'MIND RENDBEN');
 process.exit(bad ? 1 : 0);

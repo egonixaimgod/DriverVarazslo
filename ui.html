@@ -1093,6 +1093,11 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .bk-sec-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .bk-sec .card{background:rgba(45,27,78,0.5)}
 .bk-sec .cards{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+/* PONTOSAN 4 KÁRTYA (2026-11-29, a felhasználó: "a többi page az ilyen meh"): a 3 oszlopos rácsban
+   3+1-re tört, a negyedik egyedül lógott (Fix "Mit csinál", Stress 1-2). Így 4 egy sorban, ablakos
+   méretben 2×2 - soha nem marad árva kártya. */
+.bk-sec .cards:not(.os-tools):has(> .card:nth-child(4):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:1350px){.bk-sec .cards:not(.os-tools):has(> .card:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}}
 .bk-p{margin:0;font-size:12.5px;color:var(--text3);line-height:1.65}
 .bk-p b{color:var(--text2)}
 .bk-step .wu-actions{justify-content:flex-start}
@@ -1104,9 +1109,36 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 /* A WU négy gyorsgombja (2026-11-23): nagy, kétsoros gomb-kártyák */
 .wu-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
 .bk-sec-actions .btn{white-space:nowrap}
-.wu-q{flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:6px;padding:14px 16px;border-radius:var(--r);text-align:left}
-.wu-q b{font-size:14px;font-weight:800}
-.wu-q span{font-size:11.5px;line-height:1.5;font-weight:500;opacity:.85}
+/* Akció-kártya (2026-11-29, explicit user decision: *„fel se ismerném, hogy ezekre rá lehet nyomni”*):
+   a Mentés választókártyáinak (.bk-mode) mintájára - semleges kártya, színes ikon-csempe és bal sáv,
+   cím, leírás, alul kifejezett "Futtatás →" jelzés; hoverre kiemelkedik. A szín a funkciót jelzi,
+   de a jelentést az ikon és a felirat is hordozza. */
+.wu-q{all:unset;box-sizing:border-box;cursor:pointer;font-family:var(--font);display:flex;flex-direction:column;gap:9px;
+  padding:16px 16px 14px;border-radius:var(--r);border:1px solid var(--glass-border);background:rgba(40,24,66,0.55);
+  box-shadow:inset 4px 0 0 var(--q);transition:border-color var(--t),background var(--t),box-shadow var(--t),transform var(--t)}
+.wu-q.q-red{--q:#ff8a7e;--q-bg:rgba(255,107,91,0.14);--q-bd:rgba(255,107,91,0.45)}
+.wu-q.q-teal{--q:#7ff0d8;--q-bg:rgba(80,220,200,0.14);--q-bd:rgba(80,220,200,0.45)}
+.wu-q.q-orange{--q:#ffc277;--q-bg:rgba(255,179,71,0.14);--q-bd:rgba(255,179,71,0.45)}
+.wu-q.q-purple{--q:#d488ff;--q-bg:rgba(180,100,255,0.18);--q-bd:rgba(212,136,255,0.5)}
+.wu-q:hover{border-color:var(--q-bd);background:linear-gradient(135deg,var(--q-bg),rgba(40,24,66,0.6));transform:translateY(-1px);
+  box-shadow:inset 4px 0 0 var(--q),0 6px 18px rgba(0,0,0,0.25)}
+.wu-q:active{transform:translateY(0)}
+.wu-q:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wu-q:disabled{opacity:0.45;cursor:not-allowed;transform:none}
+.wu-quick.q4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:1350px){.wu-quick.q4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.wu-q-head{display:flex;align-items:center;gap:10px}
+.wu-q-head .wu-q-title{flex:1;min-width:0}
+.wu-q-head .bk-badge{white-space:nowrap;align-self:flex-start}
+.wu-q-ico{flex:0 0 34px;width:34px;height:34px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:17px;background:var(--q-bg);border:1px solid var(--q-bd);color:var(--q)}
+.wu-q-ico .winlogo{width:17px;height:17px;fill:currentColor}
+.wu-q-title{font-size:14px;font-weight:800;line-height:1.3;color:var(--text)}
+.wu-q-desc{font-size:12px;line-height:1.55;color:var(--text2)}
+.wu-q-go{margin-top:auto;align-self:flex-start;font-size:11.5px;font-weight:700;color:var(--q);padding:3px 11px;border-radius:999px;
+  border:1px solid var(--q-bd);background:var(--q-bg);transition:background var(--t),color var(--t)}
+.wu-q:hover .wu-q-go{background:var(--q);color:#160b26}
+@media (prefers-reduced-motion: reduce){.wu-q,.wu-q:hover{transform:none;transition:none}}
 /* A rendszerlemez láncán lévő csomag jelzése (2026-11-04): piros = nélküle nem indul, zöld = törölhető */
 .boot-note{display:inline-block;margin-top:4px;padding:2px 8px;border-radius:8px;font-size:10.5px;font-weight:700;line-height:1.35;white-space:normal}
 .boot-note.crit{background:rgba(255,100,90,0.18);border:1px solid rgba(255,100,90,0.5);color:#ff9d93}
@@ -1449,10 +1481,6 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 /* Ranglista - kiemelt, VILÁGOS "scoreboard" board (elüt a sötét felülettől -> jól látszik) */
 /* Ranglista - SÖTÉT, a témába simuló "scoreboard" (2026-07-29 redesign: a korábbi fehér
    board kilógott a sötét glassmorphism témából - explicit felhasználói kérés) */
-.lb-board{position:relative;overflow:hidden;background:linear-gradient(165deg,rgba(38,24,66,0.72),rgba(16,10,32,0.85));border:1px solid rgba(255,200,90,0.22);border-radius:var(--r);padding:22px 24px;margin-bottom:16px;backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));box-shadow:0 22px 55px rgba(6,3,18,0.5)}
-.lb-board::before{content:'🏆';position:absolute;right:-20px;top:-30px;font-size:140px;opacity:0.05;pointer-events:none;transform:rotate(14deg)}
-.lb-board-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap;position:relative;z-index:1}
-.lb-board-title{font-size:19px;font-weight:800;color:var(--text);display:flex;align-items:center;gap:10px}
 .lb-head-right{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .lb-sort{display:flex;align-items:center;gap:6px}
 .lb-sort-lbl{font-size:12px;color:var(--text3);font-weight:600}
@@ -1517,10 +1545,10 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .wu-days input{width:84px;padding:8px 10px;border-radius:var(--r-sm);border:1px solid var(--glass-border);background:var(--glass);color:var(--text);font:inherit}
 
 /* Modal overlay */
-.modal-overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(5,15,12,0.85);backdrop-filter:blur(10px);z-index:1000;display:none;align-items:center;justify-content:center;animation:modalBgIn 0.2s ease}
+.modal-overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(12,6,24,0.82);backdrop-filter:blur(10px);z-index:1000;display:none;align-items:center;justify-content:center;animation:modalBgIn 0.2s ease}
 .modal-overlay.active{display:flex}
 @keyframes modalBgIn{from{opacity:0}to{opacity:1}}
-.modal-box{width:92%;max-width:720px;max-height:88vh;display:flex;flex-direction:column;background:rgba(15,35,28,0.98);backdrop-filter:blur(40px);border:2px solid rgba(180,100,255,0.35);border-radius:18px;box-shadow:0 30px 90px rgba(0,0,0,0.6),0 0 40px rgba(180,100,255,0.15);animation:modalIn 0.3s ease;overflow:hidden}
+.modal-box{width:92%;max-width:720px;max-height:88vh;display:flex;flex-direction:column;background:rgba(30,18,52,0.98);backdrop-filter:blur(40px);border:2px solid rgba(180,100,255,0.35);border-radius:18px;box-shadow:0 30px 90px rgba(0,0,0,0.6),0 0 40px rgba(180,100,255,0.15);animation:modalIn 0.3s ease;overflow:hidden}
 @keyframes modalIn{from{opacity:0;transform:scale(0.95) translateY(10px)}to{opacity:1;transform:scale(1) translateY(0)}}
 .modal-header{padding:20px 24px;border-bottom:1px solid var(--glass-border);display:flex;align-items:center;gap:10px;background:rgba(40,25,70,0.5)}
 .modal-header h3{flex:1;font-size:16px;font-weight:700}
@@ -1565,26 +1593,65 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 /* ===== STRUKTURÁLT NAPLÓ =====
    Ugyanaz a szöveg, de soronként megformázva: a vezető jel ikonként balra kerül, a
    sor pedig típus szerint színt kap. Így a hibák/kihagyások kiugranak a folyamból,
-   ahelyett hogy egy egybefüggő txt-ben kellene keresgélni. */
-.mp-line{display:flex;gap:7px;align-items:flex-start;padding:1px 0}
-.mp-ico{flex:0 0 auto;width:15px;text-align:center;opacity:.95}
-.mp-txt{flex:1;min-width:0;white-space:pre-wrap;word-break:break-word}
-.mp-line.ok .mp-txt{color:var(--green)}
+   ahelyett hogy egy egybefüggő txt-ben kellene keresgélni.
+   2026-11-29 (explicit user decision: *„ne az legyen h csak sima plain text … normálisan meg
+   legyen formázva”*): a terepi naplók 6864 ablak-sorából 3976 (58%) egyik szabályra sem illett,
+   és gépi betűs lila folyamként jelent meg. Most minden sorfajtának van formája (lépés-fejléc,
+   szakasz-elválasztó, [OK]/[KIHAGYVA]-jelvény, számláló, INF-név, verzió, folytatósor), rendes
+   betűvel. A SZÖVEG VÁLTOZATLAN - csak a megjelenítés más. A --green a témában lila, ezért a
+   napló saját színeket használ. */
+.modal-log{--lg-ok:#8ef0bd;--lg-info:#a9d4ff;flex:1;min-height:160px;max-height:320px;overflow-y:auto;
+  background:rgba(14,8,28,0.78);border-radius:var(--r-sm);padding:10px 8px;font-family:var(--font);
+  font-size:12.5px;color:var(--text2);line-height:1.55;white-space:normal;overflow-wrap:anywhere;
+  scrollbar-width:thin;scrollbar-color:rgba(180,100,255,0.3) transparent;border:1px solid rgba(180,100,255,0.2)}
+.mp-line{display:flex;gap:8px;align-items:flex-start;padding:2px 6px;border-radius:5px}
+.mp-line:hover{background:rgba(180,100,255,0.06)}
+.mp-line.gap{height:6px;padding:0}
+.mp-line.gap:hover{background:none}
+.mp-ico{flex:0 0 18px;width:18px;text-align:center}
+.mp-txt{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.mp-line.ok .mp-txt{color:var(--lg-ok)}
+.mp-line.warn{background:rgba(255,224,102,0.06)}
 .mp-line.warn .mp-txt{color:var(--yellow)}
-.mp-line.bad .mp-txt{color:var(--red)}
+.mp-line.bad{background:rgba(255,107,91,0.10);box-shadow:inset 3px 0 0 var(--red)}
+.mp-line.bad .mp-txt{color:#ff9488;font-weight:600}
 .mp-line.mute .mp-txt{color:var(--text3)}
-.mp-line.head .mp-txt{color:var(--accent);font-weight:700}
-.mp-line.step .mp-txt{color:var(--text2)}
-/* A záró jelentés (2026-11-26): fejléc vonallal elválasztva, a teendő sárga bal sávos doboz,
-   rendes (nem gépi) betűvel - a napló többi része változatlan. */
+.mp-line.info .mp-txt{color:var(--lg-info)}
+.mp-line.step .mp-txt,.mp-line.run .mp-txt{color:var(--text);font-weight:500}
+.mp-line.run .mp-ico,.mp-line.sub .mp-ico{color:var(--accent)}
+.mp-line.sub .mp-txt{color:var(--text2)}
+.mp-line.cont .mp-txt{color:var(--text3);font-size:12px}
+/* "1. LÉPÉS: …" - a lánc nagy szakaszai kártyaként, számjelvénnyel */
+.mp-line.phase{margin:12px 0 4px;padding:7px 10px;border-radius:8px;border:1px solid rgba(180,100,255,0.30);
+  background:linear-gradient(90deg,rgba(180,100,255,0.22),rgba(180,100,255,0.04))}
+.mp-line.phase .mp-ico{display:none}
+.mp-line.phase .mp-txt{color:var(--text);font-weight:700;font-size:13px}
+.mp-phase-n{display:inline-block;margin-right:8px;padding:0 9px;border-radius:99px;background:var(--accent2);
+  color:#fff;font-size:11px;font-weight:700;line-height:19px;vertical-align:1px}
+/* "--- KATALÓGUS-ZÁRÓKÖR ---" - elválasztó vonal középen a címmel */
+.mp-line.head{margin:10px 0 4px}
+.mp-line.head:hover{background:none}
+.mp-line.head .mp-ico{display:none}
+.mp-line.head .mp-txt{display:flex;align-items:center;gap:10px;color:var(--accent);font-weight:700;font-size:11.5px}
+.mp-line.head .mp-txt::before,.mp-line.head .mp-txt::after{content:'';flex:1 1 20px;height:1px;background:rgba(212,136,255,0.32)}
+.mp-line.banner{margin:10px 0;padding:10px 12px;border-radius:8px;background:rgba(120,255,180,0.10);border:1px solid rgba(120,255,180,0.35)}
+.mp-line.banner .mp-txt{color:var(--lg-ok);font-weight:800;font-size:14px}
+/* [OK] / [KIHAGYVA] / [LETOLTES] / [TELEPITES] - jelvény a nyers címke helyett */
+.mp-tag{display:inline-block;margin-right:6px;padding:0 7px;border-radius:99px;font-size:10.5px;font-weight:700;
+  line-height:17px;vertical-align:1px;border:1px solid rgba(212,136,255,0.4);background:rgba(180,100,255,0.12);color:var(--accent)}
+.mp-tag.t-ok{color:var(--lg-ok);border-color:rgba(120,255,180,0.4);background:rgba(120,255,180,0.10)}
+.mp-tag.t-bad{color:#ff9488;border-color:rgba(255,107,91,0.45);background:rgba(255,107,91,0.10)}
+.mp-tag.t-mute{color:var(--text3);border-color:rgba(200,180,230,0.3);background:rgba(200,180,230,0.06)}
+.mp-code{font-family:var(--mono);font-size:11px;padding:0 5px;border-radius:4px;background:rgba(180,100,255,0.14);color:var(--text)}
+.mp-num{font-variant-numeric:tabular-nums;font-weight:700;color:var(--text)}
+/* A záró jelentés (2026-11-26): fejléc vonallal elválasztva, a teendő sárga bal sávos doboz. */
 .modal-log.has-report{max-height:min(480px,52vh)}
-.mp-line.title{margin-top:10px;padding-top:10px;border-top:1px solid rgba(212,136,255,0.32)}
-.mp-line.title .mp-txt{font-family:var(--font);font-size:13px;font-weight:700;color:var(--text)}
+.mp-line.title{margin-top:10px;padding-top:10px;border-top:1px solid rgba(212,136,255,0.32);border-radius:0}
+.mp-line.title .mp-txt{font-size:13.5px;font-weight:700;color:var(--text)}
 .mp-line.todo{margin:5px 0 7px;padding:7px 10px;border-radius:6px;background:rgba(255,224,102,0.08);
   box-shadow:inset 3px 0 0 var(--yellow)}
-.mp-line.todo .mp-txt{font-family:var(--font);font-size:12px;line-height:1.5;color:var(--text)}
+.mp-line.todo .mp-txt{font-size:12.5px;line-height:1.5;color:var(--text)}
 .mp-line.todo .mp-txt b{color:var(--yellow)}
-.modal-log{flex:1;min-height:160px;max-height:320px;overflow-y:auto;background:rgba(5,15,12,0.8);border-radius:var(--r-sm);padding:12px;font-family:var(--mono);font-size:11px;color:var(--accent);line-height:1.7;white-space:pre-wrap;word-break:break-all;scrollbar-width:thin;scrollbar-color:rgba(180,100,255,0.3) transparent;border:1px solid rgba(180,100,255,0.2)}
 .modal-log::-webkit-scrollbar{width:5px}
 .modal-log::-webkit-scrollbar-thumb{background:rgba(180,100,255,0.3);border-radius:3px}
 .modal-footer{padding:16px 24px;border-top:1px solid var(--glass-border);display:flex;gap:12px;justify-content:flex-end;background:rgba(40,25,70,0.3)}
@@ -2362,11 +2429,11 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
                  mind a négy TELJES resetet csinál (repair_wu full_reset=True). -->
             <div class="bk-step">
               <div class="bk-step-t"><span class="bk-num">A</span> Gyorsgombok — mind a négy teljes resetet is csinál</div>
-              <div class="wu-quick">
-                <button class="btn btn-danger wu-q" onclick="disableWu()"><b>⛔ Driver-letiltás + teljes reset</b><span>A WU nem írja felül a most felrakott drivereket.</span></button>
-                <button class="btn btn-success wu-q" onclick="enableWu()"><b>✅ Driver-engedélyezés + teljes reset</b><span>A driverek újra jöhetnek a WU-ról; a szünetet is feloldja.</span></button>
-                <button class="btn btn-warning wu-q" onclick="restartWu()"><b>⚡ Csak teljes reset</b><span>A driver- és a szünet-beállítás marad, csak javít.</span></button>
-                <button class="btn btn-primary wu-q" onclick="disablePauseWu()"><b>🛑 Driver-letiltás + teljes reset + 10 év szünet</b><span>Így megy vissza a gép a vevőhöz.</span></button>
+              <div class="wu-quick q4">
+                <button type="button" class="wu-q q-red" onclick="disableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⛔</span><span class="wu-q-title">Driver-letiltás + teljes reset</span></span><span class="wu-q-desc">A WU nem írja felül a most felrakott drivereket.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-teal" onclick="enableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">✅</span><span class="wu-q-title">Driver-engedélyezés + teljes reset</span></span><span class="wu-q-desc">A driverek újra jöhetnek a WU-ról; a szünetet is feloldja.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-orange" onclick="restartWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⚡</span><span class="wu-q-title">Csak teljes reset</span></span><span class="wu-q-desc">A driver- és a szünet-beállítás marad, csak javít.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-purple" onclick="disablePauseWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">🛑</span><span class="wu-q-title">Driver-letiltás + teljes reset + 10 év szünet</span><span class="bk-badge">ÁTADÁS ELŐTT</span></span><span class="wu-q-desc">Így megy vissza a gép a vevőhöz.</span><span class="wu-q-go">Futtatás →</span></button>
               </div>
               <p class="bk-p">A <b>teljes reset</b> leállítja a WU szolgáltatásait, kiüríti a beragadt letöltéseket és a WU-gyorsítótárat, átnevezi a catroot2-t, újraregisztrálja a WU DLL-jeit és alaphelyzetbe állítja a winsockot, majd visszaindítja a szolgáltatásokat. A winsock miatt a gép utána <b>10 mp múlva újraindul</b> (a folyamatablakban megállítható); bejelentkezés után a program magától befejezi és ellenőrzi. A fenti állapot azt mutatja, amit a Windows Update ténylegesen használ (ugyanezt látod a Beállítások &gt; Windows Update oldalon is).</p>
             </div>
@@ -2388,7 +2455,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
             <div class="bk-step">
               <div class="bk-step-t"><span class="bk-num">C</span> Beragadt Windows 11 frissítés</div>
               <div class="wu-quick">
-                <button class="btn btn-primary wu-q" onclick="fixWin11Upgrade()"><b><svg class="winlogo" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg> Win 11 frissítés javítása</b><span>Ha a Win 10 → 11 frissítés hibával megáll (pl. 0x80070002). Utána a Telepítési segéddel frissíts.</span></button>
+                <button type="button" class="wu-q q-purple" onclick="fixWin11Upgrade()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true"><svg class="winlogo" viewBox="0 0 24 24"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg></span><span class="wu-q-title">Win 11 frissítés javítása</span></span><span class="wu-q-desc">Ha a Win 10 → 11 frissítés hibával megáll (pl. 0x80070002). Utána a Telepítési segéddel frissíts.</span><span class="wu-q-go">Futtatás →</span></button>
               </div>
               <label class="toggle"><input type="checkbox" id="w11-deep"><span class="toggle-track"></span>🩺 Rendszerfájl-javítás is (DISM /RestoreHealth + sfc /scannow, +15–45 perc)</label>
               <p class="bk-p">Sorban: 10 évre szünetelteti a Windows Update-et (újraindítás után így nem kezd bele magától a saját frissítésébe, és nem fut párhuzamosan a Telepítési segéddel), teljes reset, törli a félbemaradt telepítő maradékát (<b>$WINDOWS.~BT</b>, <b>$WINDOWS.~WS</b>), majd újraindul — <b>pár perc</b>. Bepipálva előtte a Windows komponenstárát is megjavítja (DISM) és ellenőrzi a rendszerfájlokat (sfc); erre ritkán van szükség, mert a Telepítési segéd a rendszerfájlokat amúgy is lecseréli. <b>A személyes fájlok, a programok és a beállítások megmaradnak, semmi nem formázódik</b>; a driver-beállítás sem változik. Utána: a <b>frissen letöltött Windows 11 Telepítési segéd</b>. Ha elakad, vagy a Windows Update-ből frissítenél: előbb oldd fel a szünetet (B rész, vagy Beállítások &gt; Windows Update &gt; Frissítések folytatása). Végső út: a Win 11 ISO setup.exe-je („fájlok és alkalmazások megtartása”).</p>
@@ -3076,10 +3143,12 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
         </div>
 
         <!-- Ranglista - sötét, a témába simuló "scoreboard" -->
-        <div class="lb-board">
-          <div class="lb-board-head">
-            <div class="lb-board-title">🏆 Ranglista — betesztelt gépek</div>
-            <div class="lb-head-right">
+        <!-- 2026-11-29: a szakaszos minta (.bk-sec) - a többi oldallal egységes; a gombok azonosítói változatlanok. -->
+        <div class="panel glass bk-sec sec-orange">
+          <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
+            <div class="bk-sec-t">🏆 Ranglista — betesztelt gépek</div>
+            <div class="bk-sec-d">A közös felhő-ranglista: minden gép, amin lefutott a Benchmark futtatása.</div></div>
+            <div class="bk-sec-actions lb-head-right">
               <div class="lb-sort">
                 <span class="lb-sort-lbl">Rendezés:</span>
                 <button class="lb-sort-btn" id="sort-cinebench" onclick="setBenchSort('cinebench')" title="Rendezés Cinebench (processzor) pont szerint — kattints a fel/le váltáshoz">🧠 Cinebench</button>
@@ -3094,9 +3163,11 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
         </div>
 
         <!-- Benchmark programok - egyenkénti, KÉZI indítás (legalul; automatizálás nélkül) -->
-        <div class="panel glass">
-          <div class="panel-title"><span class="emoji">🎮</span> Benchmark programok — egyenkénti indítás</div>
-          <p style="margin-bottom:14px;color:var(--text3)">A programokat külön, <b style="color:var(--text2)">kézi módban</b> is elindíthatod (portable, telepítés nélkül, automatizálás nélkül) — ha csak nézelődni vagy kísérletezni akarsz. A ranglistára az <b style="color:var(--text2)">🏁 Benchmark futtatása</b> automata méréssel lehet felkerülni.</p>
+        <div class="panel glass bk-sec sec-purple">
+          <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
+            <div class="bk-sec-t">🎮 Benchmark programok — egyenkénti indítás</div>
+            <div class="bk-sec-d">Kézi mód: portable, telepítés nélkül, automatizálás nélkül.</div></div></div>
+          <p class="bk-p" style="margin-bottom:14px">A programokat külön, <b style="color:var(--text2)">kézi módban</b> is elindíthatod (portable, telepítés nélkül, automatizálás nélkül) — ha csak nézelődni vagy kísérletezni akarsz. A ranglistára az <b style="color:var(--text2)">🏁 Benchmark futtatása</b> automata méréssel lehet felkerülni.</p>
           <div class="tool-grid bench-tools">
             <div class="tool-card">
               <div class="tool-head">
@@ -6466,7 +6537,7 @@ async function startHwScan() {
 let hwScanTimer = null, hwScanT0 = 0;
 
 function hwScanStart() {
-  hwScanT0 = Date.now();
+  hwScanT0 = performance.now();   // monoton: a rendszeróra ugrása nem ugrasztja (2026-11-29)
   document.getElementById('hw-live').style.display = 'block';
   document.getElementById('hw-progress').classList.add('progress-indeterminate');
   document.getElementById('hw-progress-fill').style.width = '30%';
@@ -6479,7 +6550,7 @@ function hwScanStart() {
 }
 
 function hwScanTick() {
-  const s = Math.floor((Date.now() - hwScanT0) / 1000);
+  const s = Math.floor((performance.now() - hwScanT0) / 1000);
   document.getElementById('hw-elapsed').textContent =
     Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
@@ -8901,12 +8972,14 @@ function showProgressModal(title, phase) {
   document.getElementById('mp-stop-stress-btn').style.display = 'none';
   
   document.getElementById('modal-progress').classList.add('active');
-  progressStartTime = Date.now();
-  mpProg = {pct: null, cur: 0, total: 0, ok: 0, bad: 0, t0: null, cur0: 0, unit: ''};
+  // MONOTON ÓRA (2026-11-29): a Date.now() a rendszeridő - a fix óra-javító lába és a friss gép
+  // időszinkronja órákat ugraszt rajta (terepen +4 óra 51 perc), és az "eltelt idő" vele ugrott.
+  progressStartTime = performance.now();
+  mpProg = {pct: null, cur: 0, total: 0, ok: 0, bad: 0, t0: null, cur0: 0, unit: '', etaShown: null};
   mpSetHead({now: title || 'Folyamat', sub: phase || '', pct: null, step: '', eta: '', ok: 0, bad: 0});
   if (progressTimer) clearInterval(progressTimer);
   progressTimer = setInterval(() => {
-    const s = Math.floor((Date.now() - progressStartTime) / 1000);
+    const s = Math.floor((performance.now() - progressStartTime) / 1000);
     const m = Math.floor(s / 60);
     document.getElementById('mp-time').textContent = '⏱ ' + (m > 0 ? m + ':' + String(s%60).padStart(2,'0') : s + ' mp');
     // Az ELTELT IDŐ ÓRÁJA A LEGFONTOSABB ELEM (ugyanaz az érv, mint a szken-jelzőnél):
@@ -8917,11 +8990,20 @@ function showProgressModal(title, phase) {
     // pontatlan lenne (és egy rossz szám rosszabb, mint a hiánya).
     const el = document.getElementById('mp-st-time');
     if (el) el.innerHTML = '⏱ <b>' + mpFmtSecs(s) + '</b>';
-    if (!document.getElementById('mp-ring').classList.contains('indet')) {
-      const eta = mpEtaSecs();
-      mpSetHead({eta: eta == null ? '' : mpFmtSecs(eta)});
-    }
+    if (!mpProg.done && !document.getElementById('mp-ring').classList.contains('indet')) mpEtaTick();
   }, 1000);
+}
+/* A HÁTRALÉVŐ IDŐ KIJELZÉSE (2026-11-29, felhasználói bejelentés: „a hátralévő idő legyen jó”):
+   a nyers becslés minden kész tételnél ugrik, köztük pedig másodpercenként nő. A kijelzett érték
+   másodpercenként eggyel fogy, és csak negyedével közelít az új becsléshez - egyenletesen fogy,
+   mégis követi a valóságot. Új szakasznál (a mérés újraindul) elölről kezdi. */
+function mpEtaTick() {
+  const eta = mpEtaSecs();
+  if (eta == null) { mpProg.etaShown = null; mpSetHead({eta: ''}); return; }
+  const prev = mpProg.etaShown;
+  const pred = prev == null ? eta : Math.max(0, prev - 1);
+  mpProg.etaShown = pred + (eta - pred) * 0.25;
+  mpSetHead({eta: mpProg.etaShown < 5 ? 'pár mp' : mpFmtSecs(mpProg.etaShown)});
 }
 function updateProgressModal(data) {
   if (data.phase) document.getElementById('mp-phase').textContent = data.phase;
@@ -8934,14 +9016,8 @@ function updateProgressModal(data) {
   // task_complete/task_error UTÁN érkező kései sor (pl. a `_reboot_or_cancel` „Megszakítva”
   // sora) csak a naplóba megy; a kört és a fejlécet nem nyithatja újra „•••”-ra.
   if (mpProg.done) return;
-  if (data.indeterminate) {
-    document.getElementById('mp-progress').classList.add('progress-indeterminate');
-    document.getElementById('mp-progress-fill').style.width = '30%';
-  } else if (data.total && data.total > 0) {
-    document.getElementById('mp-progress').classList.remove('progress-indeterminate');
-    const pct = Math.min(100, (data.current || 0) / data.total * 100);
-    document.getElementById('mp-progress-fill').style.width = pct + '%';
-  }
+  // A sávot a kör állapota viszi (mpSetHead, 2026-11-29): korábban külön frissült, és egy
+  // számláló nélküli új lépésnél a kör "•••"-ra váltott, a sáv viszont 100%-on maradt.
 
   // ---- A MODERN FEJLÉC ----
   const head = {};
@@ -8984,7 +9060,7 @@ function updateProgressModal(data) {
     // pl. egy újabb kör indul, újrakezdjük).
     const unit = data.unit || '';
     if (mpProg.t0 == null || mpProg.total !== data.total || mpProg.unit !== unit || (data.current || 0) < mpProg.cur) {
-      mpProg.t0 = Date.now(); mpProg.cur0 = data.current || 0;
+      mpProg.t0 = performance.now(); mpProg.cur0 = data.current || 0; mpProg.etaShown = null;
     }
     mpProg.cur = data.current || 0;
     mpProg.total = data.total;
@@ -9037,37 +9113,73 @@ function mpDedup() {
 const MP_KIND = [
   // A ZÁRÓ JELENTÉS KÉT KULCSSORA (2026-11-26): a 📊 ÖSSZEFOGLALÓ / 🎉 KÉSZ fejléccé, a
   // 👉 TEENDŐ kiemelt dobozzá válik - a hosszú napló végén ez az, amiért a technikus visszajön.
-  [/^\s*(📊|🎉)/,            'title'],
-  [/^\s*👉/,                 'todo'],
-  [/^\s*✅/,                 'ok'],
-  [/^\s*(❌|🛑)/,            'bad'],
-  [/^\s*(⚠️|⏱️|⏱)/,         'warn'],
-  [/^\s*(↷|ℹ️|•)/,          'mute'],
-  [/^\s*(---|===)/,          'head'],
-  [/^\s*(⬇|📦|🧹|🔧|🔎|↻|🏭|🌐|🔄)/, 'step'],
+  [/^\s*(📊|🎉|📋)/,          'title'],
+  [/^\s*👉/,                  'todo'],
+  // 2026-11-29: a terepi naplók összes sorfajtája (lásd a CSS-blokk kommentjét).
+  [/^\s*-?\d+\.\s*LÉPÉS\b/,   'phase'],
+  [/^\s*(---|===|═══)/,       'head'],
+  [/FOLYAMAT SIKERESEN BEFEJEZŐDÖTT/, 'banner'],
+  [/^\s*(✅|✔)|^\s*\[OK\]|^\s*Minden elérhető driver telepítve/, 'ok'],
+  [/^\s*(❌|🛑|❗|⛔)|^\s*\[(HIBA|FAIL|ERROR)\]|^\s*HIBA:/, 'bad'],
+  [/^\s*(⚠️|⚠|⏱️|⏱|🔁)/,      'warn'],
+  [/^\s*(↷|⏭|•)|^\s*\[KIHAGYVA\]/, 'mute'],
+  [/^\s*(ℹ️|ℹ|ⓘ|💡|⏳)/,      'info'],
+  [/^\s*(⬇|📦|🧹|🔧|🔎|🔍|↻|🏭|🌐|🔄|🗑|🧪|☁|💾|🛟|📥|🛍|🖨|🛡|⚙|🤖|🪟|⚡|📶|▶|🔒|🚀|🔌)|^\s*\[(LETOLTES|TELEPITES)\]|^\s*Telepítés:/, 'step'],
+  [/^\s*(->|→)/,              'sub'],
+  [/(\.\.\.|…)\s*$/,          'run'],
 ];
+// A Python nyers [CÍMKE]-i jelvényként: [osztály, felirat].
+const MP_TAG = {OK: ['t-ok', 'OK'], KIHAGYVA: ['t-mute', 'kihagyva'], LETOLTES: ['', 'letöltés'],
+                TELEPITES: ['', 'telepítés'], HIBA: ['t-bad', 'hiba'], FAIL: ['t-bad', 'hiba'], ERROR: ['t-bad', 'hiba']};
 function mpClassify(line) {
   for (const [re, cls] of MP_KIND) if (re.test(line)) return cls;
   return '';
+}
+// Kiemelés a már ESCAPE-elt szövegen: INF-név, verziószám, számláló. Csak <span>/<code> kerül
+// bele, a szöveg betűre ugyanaz marad.
+function mpInline(s) {
+  return s
+    .replace(/(^|[\s(:])([\w.-]+\.inf)\b/gi, '$1<code class="mp-code">$2</code>')
+    .replace(/(^|[\s(v])(\d+(?:\.\d+){2,})(?=$|[\s),;\]])/g, '$1<code class="mp-code">$2</code>')
+    .replace(/(\(\s*\d+\s*\/\s*\d+\s*\)|(?<![\w.])\d+\s*\/\s*\d+(?![\w.]))/g, '<span class="mp-num">$1</span>');
 }
 function appendLog(line) {
   const el = document.getElementById('mp-log');
   // Több soros üzenet (a Python \n-t is küld): soronként dolgozzuk fel.
   String(line).split('\n').forEach(raw => {
-    const cls = mpClassify(raw);
-    // A vezető jelet leválasztjuk ikonnak; a maradék behúzása megmarad, mert a
-    // Python a szóközökkel jelzi a hierarchiát (fő lépés / al-lépés).
-    const m = raw.match(/^(\s*)(\S)️?\s?(.*)$/u);
     const div = document.createElement('div');
-    div.className = 'mp-line' + (cls ? ' ' + cls : '');
-    let ico = '', txt = raw;
-    if (m && /\p{Extended_Pictographic}|[↷↻•—-]/u.test(m[2])) {
-      ico = m[2]; txt = m[1] + m[3];
+    if (!raw.trim()) { div.className = 'mp-line gap'; el.appendChild(div); return; }
+    let cls = mpClassify(raw);
+    // A Python a szóközökkel jelzi a hierarchiát (fő lépés / al-lépés): behúzássá alakítjuk.
+    const ind = raw.match(/^\s*/)[0].length;
+    let s = raw.trim(), ico = '', pre = '';
+    if (cls === 'head') {
+      s = s.replace(/^[-=═\s]+|[-=═\s]+$/g, '');
+    } else if (cls === 'phase') {
+      const m = s.match(/^(-?\d+)\.\s*LÉPÉS:?\s*/);
+      pre = '<span class="mp-phase-n">' + esc(m[1]) + '. lépés</span>';
+      s = s.slice(m[0].length);
+    } else if (cls === 'sub') {
+      ico = '→'; s = s.replace(/^(->|→)\s*/, '');
+    } else {
+      const t = s.match(/^\[([A-Z]+)\]\s*/);
+      if (t && MP_TAG[t[1]]) {
+        pre = '<span class="mp-tag ' + MP_TAG[t[1]][0] + '">' + MP_TAG[t[1]][1] + '</span>';
+        s = s.slice(t[0].length);
+      } else {
+        // A vezető jelet leválasztjuk ikonnak (a 🗑️-féle változatjelölővel együtt).
+        const m = s.match(/^(\S)️?\s?(.*)$/u);
+        if (m && /\p{Extended_Pictographic}|[↷↻•ⓘ✔]/u.test(m[1])) { ico = m[1]; s = m[2]; }
+      }
     }
-    let body = esc(txt);
-    if (cls === 'todo') body = body.replace(/^(\s*)(TEENDŐ:)/, '$1<b>$2</b>');
+    if (!cls) cls = 'cont';                 // jel nélküli magyarázó/folytató sor
+    if (cls === 'run' && !ico) ico = '▸';
+    div.className = 'mp-line ' + cls;
+    if (ind > 1 && !['title', 'phase', 'head', 'banner'].includes(cls)) div.style.paddingLeft = (6 + Math.min(ind, 12) * 6) + 'px';
+    let body = mpInline(esc(s));
+    if (cls === 'todo') body = body.replace(/^(TEENDŐ:)/, '<b>$1</b>');
     div.innerHTML = '<span class="mp-ico">' + esc(ico) + '</span>'
-                  + '<span class="mp-txt">' + body + '</span>';
+                  + '<span class="mp-txt">' + pre + body + '</span>';
     el.appendChild(div);
   });
   // Csak akkor görgetünk, ha a felhasználó amúgy is az alján állt - különben
@@ -9102,16 +9214,19 @@ function mpSetHead(o) {
   if (o.now) $('mp-now').textContent = o.now;
   if (has('sub')) $('mp-sub').textContent = o.sub || '';
   const ring = $('mp-ring'), bar = $('mp-ring-bar'), C = 2 * Math.PI * 31;
+  const sav = $('mp-progress'), savFill = $('mp-progress-fill');
   if (has('pct')) {
     if (o.pct === null || o.pct === undefined) {
       ring.classList.add('indet');
       $('mp-pct').textContent = '•••';
       bar.setAttribute('stroke-dashoffset', C * 0.75);
+      sav.classList.add('progress-indeterminate'); savFill.style.width = '30%';
     } else {
       const p = Math.max(0, Math.min(100, o.pct));
       ring.classList.remove('indet');
       $('mp-pct').textContent = o.pctText || (Math.round(p) + '%');
       bar.setAttribute('stroke-dashoffset', C * (1 - p / 100));
+      sav.classList.remove('progress-indeterminate'); savFill.style.width = p + '%';
     }
   }
   const chip = (key, id, show, html) => {
@@ -9135,7 +9250,7 @@ function mpSetHead(o) {
 function mpEtaSecs() {
   const p = mpProg;
   if (!(p.total > 0) || p.t0 == null || p.cur >= p.total) return null;
-  const done = p.cur - p.cur0, el = (Date.now() - p.t0) / 1000;
+  const done = p.cur - p.cur0, el = (performance.now() - p.t0) / 1000;
   if (done < 2 || el < 5) return null;
   return el / done * (p.total - p.cur);
 }
@@ -9146,7 +9261,7 @@ function mpFmtSecs(s) {
 }
 function onTaskComplete(data) {
   if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
-  const s = Math.floor((Date.now() - progressStartTime) / 1000);
+  const s = Math.floor((performance.now() - progressStartTime) / 1000);
   const m = Math.floor(s / 60);
   const tEl = document.getElementById('mp-time');
   tEl.style.display = 'block';

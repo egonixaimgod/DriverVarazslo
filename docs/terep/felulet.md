@@ -518,3 +518,18 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 **Ellenőrizve:** `node --check`, undefined-name scan (944 név, 0), mind a 125 inline `on*=` kezelő létezik, 2 új teszt a `tests/test_toollib.py`-ban (az automatikus jel = `STRESS_SINGLE_AS_BULK`; a `toolPickChanged` darabszáma és gombállapota DOM-csonkkal), a teljes készlet 566/566, a `C:\DriverVarazslo`-ba nem írt.
 
 **NEM mérve:** valódi pywebview-ablak; a Kijelző, a Mentés és a Benchmark nézet valódi adattal (a csonk nem ad kijelző-, mentés- vagy ranglista-adatot).
+
+## 2026-11-29: a folyamatablak naplója és fejléce, akció-kártyák, egységesítés
+
+**Kérés** (a felhasználó szavaival): *„ne az legyen h csak sima plain text … normálisan meg legyen formázva”*, *„az ora bugos neha, a szazalek bugos neha, neha porog tovabb miutan kesz”*, *„a hátralévő idő legyen jo a szazalek is”*; az OS nézet gyorsgombjairól: *„fel se ismernem ha nem az en programom lenne h ezekre ra lehet nyomni”*; a minta: *„a mentés és visszaállítás fül nagyon faszan nez ki … meg a driverzekelo is … a tobbi page az ilyen meh”*, *„nem kell teljesen atcsinalni csak hogy konzisztens legyen a stilus”*.
+
+**Mérés a formázás előtt:** a `C:\DriverVarazslo\letoltott_naplok` 19 terepi naplójának `[EMIT:task_progress]` sorai: 6864 sor, ebből 3976 (58%) egyik `MP_KIND`-szabályra sem illett (ok 1284, mute 697, step 509, head 223, warn 110, title 32, todo 23, bad 10). A leggyakoribb jelöletlen fajták: `🗑 Törlés (N/N): oemN.inf` (645), `[KIHAGYVA] Downgrade-védelem: …` (~230), `…...`-ra végződő szakaszsorok, `N. LÉPÉS:`, `[LETOLTES]/[TELEPITES]/[OK]`, `-> X letöltése...`, `ⓘ`/`⏳`/`⏭`/`🔁`/`☁️`/`💾` jelűek, és a jel nélküli magyarázó folytatósorok. (A naplóba a `strip()`-elt első sor kerül, tehát a többsoros üzenetek további sorai ebből kimaradtak.)
+
+**Hibák a fejlécben (kódból, nem terepi naplóból):**
+- az óra `Date.now()` volt: a fix óra-javító lába és a friss gép időszinkronja (terepen mérve +4 óra 51 perc) az „eltelt időt” is ugrasztotta → `performance.now()` (a kereső nézet órája is);
+- a sáv (`mp-progress`) a körtől külön frissült: egy számláló nélküli új lépésnél a kör „•••”-ra váltott, a sáv 100%-on maradt; a `task_error` a sáv `progress-indeterminate` animációját nem állította le („kész után pörög”) → a sávot az `mpSetHead` viszi a `pct`-ből;
+- a hátralévő idő másodpercenként a nyers `el/done*maradék` volt (tételenként ugrott, köztük nőtt) → `mpEtaTick` simítás.
+
+**Javítás:** lásd `.claude/rules/15-felulet-cli.md` (a folyamatablak és az akció-kártya pontja). A modal ablakok háttere (`rgba(15,35,28)`, egy régi zöld téma maradéka) lila lett. A Feladatkezelő-név (`version_info.txt` `FileDescription`) „DriverVarázsló”.
+
+**Ellenőrizve:** `node --check`, undefined-name scan (acorn, 0 új név; egy beültetett hibás névre jelez), `tests/progress_modal_harness.js` (15 szó szerinti terepi sor fajtája és HTML-je, behúzás, sáv–kör, 40 lépéses egyenetlen ütemű ETA ugrás nélkül, monoton idő), a teljes készlet; headless Chrome-képek: a folyamatablak mintasorokkal, az OS nézet 1920 és 1186 px-en (4 / 2×2), a Fix, Stress és Benchmark nézet. **NEM mérve:** valódi pywebview-ablak és valódi fix-futás; a Benchmark ranglista valódi adattal.
