@@ -888,6 +888,29 @@ def launch_activator_bat(path):
         logging.warning(f"[OFFICEACT] A segéd cmd nem lépett ki 10 mp alatt ({e}).")
 
 
+# Ennyit várunk indítás után, mielőtt visszaolvassuk, megvan-e még a script. NINCS MÉRVE,
+# mennyi idő alatt veszi ki a Defender (a csomag kicsomagolása és az indítás ugyanabban a
+# másodpercben volt, a fájl a kicsomagoláskor még megvolt).
+ACTIVATOR_VERIFY_WAIT = 4
+
+
+def activator_vanished(path, wait=ACTIVATOR_VERIFY_WAIT, sleep=None):
+    """Igaz, ha az elindított script-fájl az indítás után eltűnt - ezt a vírusirtó teszi
+    (karanténba helyezi). A segéd `cmd` 0-s kódja ezt nem látja: terep 2026-11-30, Lenovo
+    20X4, Build 447 - a Defender letiltotta az aktiválót, a program négyszer egymás után
+    "✅ Az aktiváló elindult"-at írt. Ha a vírusirtó a fájlt bent hagyja, csak a futását
+    tiltja, ez nem veszi észre (nincs mérve, előfordul-e)."""
+    import time
+    (sleep or time.sleep)(wait)
+    gone = not os.path.exists(path)
+    if gone:
+        logging.warning(f"[OFFICEACT] Az aktiváló script {wait} mp-cel az indítás után ELTŰNT: {path} "
+                        f"- a vírusirtó vette ki.")
+    else:
+        logging.info(f"[OFFICEACT] Visszaolvasás: a script {wait} mp után is a helyén van ({path}).")
+    return gone
+
+
 # ======================================================================
 # OFFICE TELJES ELTÁVOLÍTÁSA (2026-11-26, explicit user decision: *„rányomok és minden
 # létező office verziót kinukeol … letölti mindent automatizálva”*). A Microsoft Get Help

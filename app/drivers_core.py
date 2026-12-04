@@ -37,6 +37,8 @@ DELETE_DRIVER_TIMEOUT = 60
 # újra kell indítani"). A saját timeoutunk alatt ezek már ritkán jönnek elő, de ha a
 # Windows előbb ad fel, ezekről ismerjük fel ugyanazt az állapotot.
 PNP_REMOVAL_STALL_CODES = (480, 482)
+# ERROR_NOT_AN_INSTALLED_OEM_INF: a megnevezett oemNN.inf nincs (már) fent.
+DELETE_ALREADY_GONE_CODES = (0xE000023C,)
 
 
 def _dism_date_to_iso(val):
@@ -355,6 +357,12 @@ def delete_succeeded(res):
     fázis tiszta '✅ Driverek eltávolítva'-t írt ki, miközben csomagok maradtak vissza.
     Ezért előbb a TAGADÓ alakokra nézünk, és csak utána a sikertövekre."""
     if res.returncode in (0, 3010):
+        return True
+    if res.returncode in DELETE_ALREADY_GONE_CODES:
+        # A pnputil maga mondja ki (friss állapotból), hogy a csomag már NINCS fent - a cél
+        # teljesült. Terep 2026-11-30 (Lenovo 20X4, Build 447): a synrawpdo.inf eltávolítása a
+        # testvér Synaptics-csomagokat is vitte, azokra "nem lehetett eltávolítani" jött.
+        logging.info(f"[DRIVERS] A csomag már nincs a DriverStore-ban (0xE000023C) - törlöttnek számít.")
         return True
     out = (res.stdout or '').lower()
     if not out:

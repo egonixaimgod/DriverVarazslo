@@ -4969,12 +4969,14 @@ try {
         # A PnP-nek kell pár másodperc, amíg az új driverre átköti az eszközt.
         time.sleep(8)
 
+        hwids_of = {}   # {PNPDeviceID: [HardwareID nagybetűvel]} - az új példány megtalálásához
+
         def device_error_codes():
             """{PNPDeviceID(nagybetűs): hibakód} a JELENLÉVŐ eszközökről."""
             try:
                 ps = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                       "Get-WmiObject Win32_PnPEntity | Where-Object { $_.Present -eq $true } | "
-                      "Select-Object PNPDeviceID, ConfigManagerErrorCode | ConvertTo-Json -Compress")
+                      "Select-Object PNPDeviceID, ConfigManagerErrorCode, HardwareID | ConvertTo-Json -Compress")
                 res = self._run(["powershell", "-NoProfile", "-Command", ps], encoding='utf-8', timeout=120)
                 data = json.loads(res.stdout) if (res.stdout or '').strip() else []
                 if isinstance(data, dict):
@@ -4987,6 +4989,8 @@ try {
                             out[pid] = int(d.get('ConfigManagerErrorCode') or 0)
                         except (TypeError, ValueError):
                             out[pid] = 0
+                        hw = d.get('HardwareID') or []
+                        hwids_of[pid] = [str(h).upper() for h in ([hw] if isinstance(hw, str) else hw)]
                 return out
             except Exception as e:
                 logging.warning(f"[GENERIC] Eszköz-állapot lekérdezése sikertelen: {e}")
@@ -5016,16 +5020,31 @@ try {
             name = drv.get('name') or '?'
             pnp_id = (drv.get('pnp_id') or '').upper()
             code = codes.get(pnp_id)
+            want = (drv.get('hwid') or '').upper()
             if code is None and pnp_id.count('\\') >= 2:
                 # ÚJ PÉLDÁNY-AZONOSÍTÓ (2026-11-24, Dell G15 5530): a laptop beépített kijelzője
                 # (MONITOR\AUO5C9C\4&2b9e6141&0&UID0) a grafikus driver cseréje után új
                 # példánnyal jelent meg, a régi eltűnt -> "kihúzva?" hamis figyelmeztetés volt.
-                # Ha az eszköz-azonosító törzsén PONTOSAN egy jelenlévő példány van, az ő.
+                # Ha az eszköz-azonosító törzsén PONTOSAN egy jelenlévő példány van, az ő -
+                # DE csak ha a hardver-azonosítója nem mond ellent (2026-12-03: a SWD\DRIVERENUM\
+                # törzsön egy MÁSIK szoftverkomponens is lehet az egyetlen).
                 stem = '\\'.join(pnp_id.split('\\')[:2]) + '\\'
-                twins = [p for p in codes if p.startswith(stem)]
+                twins = [p for p in codes if p.startswith(stem)
+                         and not (want and hwids_of.get(p) and want not in hwids_of[p])]
                 if len(twins) == 1:
                     logging.info(f"[GENERIC] {name}: a régi példány ({pnp_id}) nincs jelen, új azonosítóval "
                                  f"igen ({twins[0]}) - azt ellenőrizzük.")
+                    pnp_id = twins[0]
+                    code = codes[pnp_id]
+            if code is None and want:
+                # A TÖRZS NEM MINDIG AZONOSÍT (2026-12-03, Lenovo 20X4, Build 447): a szoftver-
+                # komponensek mind a SWD\DRIVERENUM\ törzsön ülnek, a példány vége a szülő
+                # driverétől függ (...#FMSRV&6&33063AE5&0 -> ...&6&2E1353CA&0) - 4 hamis "kihúzták?"
+                # jött. A keresett hardver-azonosító pontosan egy jelenlévő eszközön = az ő.
+                twins = [p for p, ids in hwids_of.items() if want in ids]
+                if len(twins) == 1:
+                    logging.info(f"[GENERIC] {name}: a régi példány ({pnp_id}) nincs jelen, ugyanezzel a "
+                                 f"hardver-azonosítóval ({want}) igen ({twins[0]}) - azt ellenőrizzük.")
                     pnp_id = twins[0]
                     code = codes[pnp_id]
             if code is None:

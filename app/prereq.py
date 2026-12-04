@@ -68,6 +68,17 @@ DOTNET_RC_MESSAGES = {
 }
 
 
+def _read_windows_edition():
+    """A Windows kiadása a registryből (`EditionID`: Core = Home, CoreSingleLanguage = Home
+    egynyelvű, Professional = Pro, Enterprise...), vagy None. 2026-12-03: egy Home-os gépen
+    elromlott fix után a naplókból nem lehetett megállapítani, Home vagy Pro futott-e."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            return str(winreg.QueryValueEx(key, "EditionID")[0]) or None
+    except OSError:
+        return None
+
+
 def _read_powershell_version():
     """A telepített PowerShell fő verziója a registryből (subprocess nélkül, mert ez
     induláskor fut). Windows 7 = 2.0, Windows 8 = 3.0, 8.1 = 4.0, Windows 10+ = 5.1.
@@ -162,6 +173,7 @@ def collect_environment():
         'os_name': os_name,
         'os_version': f"{major}.{minor}.{build}",
         'os_build': build,
+        'edition': _read_windows_edition(),
         'legacy': is_legacy_windows(),
         'arch': os.environ.get('PROCESSOR_ARCHITECTURE', '?'),
         'winpe': os.environ.get('SystemDrive', 'C:') == 'X:',
@@ -200,6 +212,7 @@ def log_environment(env=None):
     env = env or collect_environment()
     logging.info("[PREREQ] " + "-" * 56)
     logging.info(f"[PREREQ] Rendszer: {env['os_name']} ({env['os_version']}) {env['arch']}"
+                 f" | kiadás: {env.get('edition') or 'nem olvasható'}"
                  f"{' [WinPE]' if env['winpe'] else ''}"
                  f"{' [RÉGI RENDSZER]' if env['legacy'] else ''}")
     logging.info(f"[PREREQ] Admin: {env['admin']} | Fagyasztott exe: {env['frozen']} | "

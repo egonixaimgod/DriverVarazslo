@@ -254,6 +254,12 @@ class GuiWinActMixin:
                     return
 
                 winact_core.launch_activator_bat(bat)
+                if winact_core.activator_vanished(bat):
+                    self._officeact_msg(False,
+                        f'Az aktiváló ({os.path.basename(bat)}) NEM tudott lefutni: a fájlt az '
+                        'indítás után néhány másodpercen belül kivette a vírusirtó.\n\n'
+                        + winact_core.ANTIVIRUS_HINT)
+                    return
                 self._officeact_msg(True,
                     f'Elindult: {os.path.basename(bat)} — egy külön, fekete parancssori '
                     'ablakban, rendszergazdaként. Ott folytasd, kövesd a script utasításait. '

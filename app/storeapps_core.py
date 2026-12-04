@@ -134,14 +134,69 @@ def _kv(line):
     return k.strip().lower(), v.strip().strip('"').strip()
 
 
-def parse_inf_store_apps(text):
+# `[<DDInstall>(.NT<arch>).Software]` - a Windows ezt a szakaszt a modell-sor DDInstall-jához
+# fűzi; benne `AddSoftware = név, jelzők, telepítő-szakasz`.
+_SOFTWARE_SECTION_RE = re.compile(r'^(.+?)(?:\.nt(?:x86|amd64|ia64|arm|arm64)?)?\.software$', re.I)
+
+
+def _applicable_install_sections(sections, hwid_sets):
+    """Az INF azon `AddSoftware` telepítő-szakaszai, amelyeket a Windows egy JELEN LÉVŐ
+    eszközre végrehajtana: modell-sor (illeszkedő azonosító) -> DDInstall -> .Software ->
+    AddSoftware. Visszatérés: szakasznév-halmaz, vagy None, ha nem dönthető el (nincs
+    AddSoftware-hivatkozás, vagy egy modell-sor sem illik - ilyenkor a hívó a régi,
+    "minden szakasz" módon dönt, és ezt naplózza)."""
+    by_ddinstall = {}
+    for name, lines in sections.items():
+        m = _SOFTWARE_SECTION_RE.match(name)
+        if not m:
+            continue
+        for line in lines:
+            k, v = _kv(line)
+            if k == 'addsoftware':
+                parts = [p.strip().strip('"').lower() for p in v.split(',')]
+                if len(parts) >= 3 and parts[2]:
+                    by_ddinstall.setdefault(m.group(1).lower(), set()).add(parts[2])
+    if not by_ddinstall:
+        return None
+    models = set()
+    for line in sections.get('manufacturer', []):
+        _k, v = _kv(line)
+        if v:
+            models.add(v.split(',')[0].strip().lower())
+    ids = [h for s in hwid_sets for h in s]
+    matched = set()
+    for name, lines in sections.items():
+        if not any(name == mdl or name.startswith(mdl + '.') for mdl in models):
+            continue
+        for line in lines:
+            _k, v = _kv(line)
+            fields = [f.strip() for f in (v or '').split(',')]
+            if len(fields) < 2:
+                continue
+            if any(wu_core._hwid_matches(f, h) for f in fields[1:] if f for h in ids):
+                matched.add(fields[0].lower())
+    if not matched:
+        return None
+    return {sec for dd in matched for sec in by_ddinstall.get(dd, ())}
+
+
+def parse_inf_store_apps(text, hwid_sets=None):
     """Egy INF szövegéből a Store-alkalmazás igények: [{'pfn', 'min_version'}].
 
     Szekciónként dolgozik: egy AddSoftware-szekció SoftwareType=2-vel és pfn:// ID-vel
     egy igény. A SoftwareType=1 (a csomagban hozott telepítő) nem ide tartozik - azt a
-    Windows a driver telepítésekor maga futtatja. Tiszta függvény."""
+    Windows a driver telepítésekor maga futtatja. Tiszta függvény.
+
+    `hwid_sets` (a jelen lévő eszközök azonosítói): CSAK a gép eszközére illő modell-sor
+    alkalmazásai számítanak (2026-12-03, terep: Lenovo 20X4, Build 447 - a Dolby Extension
+    INF modellenként más-más Dolby-alkalmazást kér, a program mind a 9-et feltette, a
+    gépre csak a "Dolby Audio Premium" illett, és az már fent is volt)."""
+    sections = _split_sections(text)
+    allowed = _applicable_install_sections(sections, hwid_sets) if hwid_sets else None
     out = {}
-    for _name, lines in _split_sections(text).items():
+    for _name, lines in sections.items():
+        if allowed is not None and _name not in allowed:
+            continue
         kv = {}
         for line in lines:
             k, v = _kv(line)
@@ -219,7 +274,10 @@ def collect_required_store_apps(published_infs, inf_dir=None, present_hwid_sets=
             continue
         try:
             text = wu_core._read_text_best_effort(path)
-            apps = parse_inf_store_apps(text)
+            apps = parse_inf_store_apps(text, present_hwid_sets)
+            if present_hwid_sets and len(apps) != len(parse_inf_store_apps(text)):
+                logging.info(f"[STOREAPP] {pub}: az INF több Store-alkalmazást ismer, a gép eszközére "
+                             f"illő modell-sor ezeket kéri: {[a['pfn'] for a in apps]}")
         except Exception as e:
             logging.debug(f"[STOREAPP] {pub} nem értelmezhető: {e}")
             continue

@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 447
+BUILD_NUMBER = 448
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -704,6 +704,12 @@ if __name__ == "__main__":
             gui_failed = True
             logging.info("[MAIN] GUI nem indult el sikeresen, CLI mód következik...")
             gui_attempt_failed_cleanly('a webview.start() felület nélkül tért vissza')
+        else:
+            # A BEZÁRÁS IS NAPLÓZANDÓ (2026-12-03, Lenovo 80XR, Build 447): a szken közben bezárult
+            # ablak után a napló némán véget ért, így nem dönthető el, bezárták-e vagy összeomlott.
+            logging.info(f"[MAIN] A felület ablaka bezárult - kilépés (futó feladat: "
+                         f"{getattr(api, '_task_busy', None) or 'nincs'}; "
+                         f"élő szálak: {[t.name for t in threading.enumerate() if not t.daemon or t.name.startswith(('task-', 'hw-'))]}).")
     except Exception as e:
         gui_failed = True
         logging.error(f"[MAIN] WebView indítási hiba: {e}", exc_info=True)
