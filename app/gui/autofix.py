@@ -3870,6 +3870,19 @@ class GuiAutofixMixin:
                     # nullát kötött vissza - a reboot nem opcionális része a gyógymódnak.
                     self._fix_driver_regressions(
                         self._autofix_stats_get('pre_device_drivers') or {}, 'autofix')
+                    # HALOTT HANGEFFEKT-HIVATKOZÁSOK (2026-12-04, Dóra_PC): a törölt gyári hangcsomag
+                    # effektjére a hangkimenet beállítása tovább mutatott -> villogó hangikon, a
+                    # Realtek nem volt kiválasztható. Itt az utolsó telepítés óta már volt
+                    # újraindítás (egy valódi új effekt be van jegyezve), és a pár mp múlva jövő
+                    # újraindítás után a hangszolgáltatás a tiszta beállítással indul.
+                    try:
+                        from app import audiofx_core
+                        audiofx_core.clean_dangling_effects(
+                            log=lambda m: self.emit('task_progress', {'task': 'autofix', 'log': m}))
+                    except Exception as e:
+                        logging.warning(f"[AUDIOFX] A hangeffekt-hivatkozások takarítása hibára futott: {e}", exc_info=True)
+                        self.emit('task_progress', {'task': 'autofix', 'log':
+                                  f'⚠️ A hangkimenetek beállításának ellenőrzése nem futott le ({e}).'})
                     self._autofix_stats_set('settle_done', True)
                     logging.info("[AUTOFIX] Záró ülepítő újraindítás: a lezárás és a jelentés a "
                                  "friss boot utáni, végleges állapoton fut le.")

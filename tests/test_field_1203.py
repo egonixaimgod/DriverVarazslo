@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from tests.catalog_stub import quiet
+from tests.test_clock import _ChainCase, _LastLeg
 from app import storeapps_core
 from app.gui.hwscan import GuiHwScanMixin
 from app.common import CommandResult
@@ -235,6 +236,180 @@ class OfficeActivatorBlockedTest(unittest.TestCase):
 
     def test_helyen_maradt_script_elindult(self):
         self.assertTrue(self._run(defender_removes=False)['ok'])
+
+
+FXP = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}'
+MODES = '{d3993a3f-99c2-4402-b5ec-a92a0367664b}'
+# A Realtek-effekt azonosítója a 12-kereso.md-ben csonkolva áll ({670173E1/E2-78CF-11E5-…}); a vége
+# itt kitöltés. A többi azonosító és minden értéknév/-típus a fejlesztői gépről, élőben mérve.
+RTK_SFX = '{670173E1-78CF-11E5-B65D-0050568A3F8A}'
+RTK_MFX = '{670173E2-78CF-11E5-B65D-0050568A3F8A}'
+MS_UI = '{5860E1C5-F95C-4a7a-8EC8-8AEF24F379A1}'
+MS_SFX = '{C9453E73-8C5C-4463-9984-AF8BAB2F5447}'
+HEADPHONE_NODE = '{DFF21CE2-F70F-11D0-B917-00A0C9223196}'
+DEFAULT_MODE = '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
+
+
+def _dora_endpoint():
+    return {'flow': 'Render', 'endpoint': '{0.0.0.00000000}.{aaaa}', 'label': 'Hangszórók - Realtek(R) Audio',
+            'values': [(FXP + ',0', 'sz', HEADPHONE_NODE),           # csatlakozó-típus: SOHA nem effekt
+                       (FXP + ',3', 'sz', MS_UI),                    # él (Microsoft)
+                       (FXP + ',5', 'sz', RTK_SFX),                  # a törölt Realtek-effekt
+                       (FXP + ',6', 'sz', RTK_MFX),
+                       (MODES + ',5', 'multi', [DEFAULT_MODE]),      # feldolgozási mód: SOHA
+                       ('{b725f130-47ef-101a-a5f1-02608c9eebac},10', 'sz', 'Realtek Audio Effects')]}
+
+
+class DanglingAudioEffectTest(unittest.TestCase):
+    """Dóra_PC (ASRock B550): a törölt ASRock-hangcsomag effektjére a hangkimenet beállítása tovább
+    mutatott (12-kereso.md, a korábbi élő mérés); a felrakott csupasz Realtek-driver INF-je
+    (HDXAsrok.inf 6.0.9703.1) egyetlen effektre sem hivatkozik (2026-12-04, letöltve, mérve)."""
+
+    STATE = {MS_UI.upper(): 'ok', RTK_SFX: 'missing', RTK_MFX: 'missing'}
+
+    def _sel(self, eps, state=None, mentioned=()):
+        from app import audiofx_core
+        st = {audiofx_core._norm_guid(k): v for k, v in (state or self.STATE).items()}
+        return audiofx_core.select_dangling(eps, st, set(mentioned))
+
+    def test_csak_a_halott_effekt_megy_a_csatlakozo_es_a_mod_marad(self):
+        remove, unknown = self._sel([_dora_endpoint()])
+        self.assertEqual(sorted(r['name'] for r in remove), [FXP + ',5', FXP + ',6'])
+        self.assertEqual(unknown, [])
+
+    def test_fent_levo_csomag_altal_emlitett_effekt_marad(self):
+        remove, _ = self._sel([_dora_endpoint()], mentioned={RTK_SFX, RTK_MFX})
+        self.assertEqual(remove, [])
+
+    def test_nem_eldontheto_marad(self):
+        remove, unknown = self._sel([_dora_endpoint()], state={MS_UI: 'ok', RTK_SFX: None, RTK_MFX: 'missing'})
+        self.assertEqual([r['name'] for r in remove], [FXP + ',6'])
+        self.assertEqual([u['name'] for u in unknown], [FXP + ',5'])
+
+    def test_lista_csak_akkor_megy_ha_minden_eleme_halott(self):
+        ep = {'flow': 'Render', 'endpoint': 'x', 'label': '',
+              'values': [(FXP + ',13', 'multi', [RTK_SFX, RTK_MFX]), (FXP + ',14', 'multi', [RTK_SFX, MS_SFX])]}
+        remove, _ = self._sel([ep], state={RTK_SFX: 'missing', RTK_MFX: 'missing', MS_SFX: 'ok'})
+        self.assertEqual([r['name'] for r in remove], [FXP + ',13'])
+
+    def test_inf_emlites_utf16_es_kapcsos_zarojel_nelkul(self):
+        import os
+        import shutil
+        import tempfile
+        from app import audiofx_core
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, 'oem12.inf'), 'wb') as f:
+            f.write('[Strings]\r\nAPO_CLSID = "670173e1-78cf-11e5-b65d-0050568a3f8a"\r\n'.encode('utf-16-le'))
+        with open(os.path.join(d, 'oem13.inf'), 'w', encoding='ascii') as f:
+            f.write('nincs benne semmi\n')
+        self.assertEqual(audiofx_core._inf_mentions({RTK_SFX, RTK_MFX}, d), {RTK_SFX})
+
+    def _clean(self, readback_keeps=False):
+        from app import audiofx_core
+        deleted, lines = [], []
+        reads = []
+
+        def read():
+            reads.append(1)
+            ep = _dora_endpoint()
+            if len(reads) > 1 and not readback_keeps:
+                ep['values'] = [v for v in ep['values'] if v[0] not in (FXP + ',5', FXP + ',6')]
+            return [ep]
+
+        with mock.patch.object(audiofx_core, '_read_endpoints', read), \
+                mock.patch.object(audiofx_core, '_com_state', lambda g: self.STATE.get(g, 'ok') if g != MS_UI.upper() else 'ok'), \
+                mock.patch.object(audiofx_core, '_inf_mentions', lambda gs, d=None: set()), \
+                mock.patch.object(audiofx_core, '_delete_value', lambda f, e, n: deleted.append(n)):
+            quiet()
+            rep = audiofx_core.clean_dangling_effects(log=lines.append)
+        return rep, deleted, '\n'.join(lines)
+
+    def test_torles_es_visszaolvasas(self):
+        rep, deleted, text = self._clean()
+        self.assertEqual(sorted(deleted), [FXP + ',5', FXP + ',6'])
+        self.assertEqual(len(rep['removed']), 2)
+        self.assertIn('Hangszórók - Realtek(R) Audio', text)
+        self.assertNotIn('NEM sikerült', text)
+
+    def test_ha_a_visszaolvasas_szerint_ott_maradt_nem_hamis_siker(self):
+        rep, deleted, text = self._clean(readback_keeps=True)
+        self.assertEqual(rep['removed'], [])
+        self.assertEqual(len(rep['failed']), 2)
+        self.assertIn('NEM sikerült kivenni', text)
+        self.assertNotIn('hivatkozás kivéve', text)
+
+    def test_semmi_teendo_eseten_nem_ir_ki_semmit(self):
+        from app import audiofx_core
+        lines = []
+        with mock.patch.object(audiofx_core, '_read_endpoints', lambda: []):
+            quiet()
+            rep = audiofx_core.clean_dangling_effects(log=lines.append)
+        self.assertEqual((rep['removed'], rep['failed'], lines), ([], [], []))
+
+
+class BindUnchangedNoteTest(unittest.TestCase):
+    """Dóra_PC 11-28 20:09:31: a pnputil a hálókártya SAJÁT példányára írt telepítést, a kártya a
+    váltást újraindítás után végezte el - a napló mégis "gyerek-interfész"-t írt (hamis indoklás)."""
+    NIC = r'PCI\VEN_10EC&DEV_8168&SUBSYS_81681849&REV_15\139E6D006B9C000000'
+    OUT = ('Microsoft PnP Utility\n\nAdding driver package:  rt640x64.inf\nDriver package added successfully.\n'
+           'Published Name:         oem14.inf\nDriver package installed on device: '
+           r'PCI\VEN_10EC&DEV_8168&SUBSYS_81681849&REV_15\139E6D006B9C000000' '\n\n'
+           'Total driver packages:  1\nAdded driver packages:  1\n')
+
+    def test_sajat_peldany_nem_gyerek_interfesz(self):
+        from app.gui.hwscan import bind_unchanged_note
+        t = bind_unchanged_note('Realtek PCIe GbE Family Controller', 'rtcx21x64.inf', self.NIC, self.OUT)
+        self.assertIn('SAJÁT példányára', t)
+        self.assertIn('újraindítás után', t)
+        self.assertNotIn('gyerek-interfész', t)
+
+    def test_kompozit_usb_gyereke_marad_a_regi_szoveg(self):
+        from app.gui.hwscan import bind_unchanged_note
+        out = 'Driver package installed on device: USB\\VID_041E&PID_3274&MI_00\\7&887C350&4&0000\n'
+        t = bind_unchanged_note('Sound Blaster Play! 4', 'usb.inf', r'USB\VID_041E&PID_3274\5&ABC&0&1', out)
+        self.assertIn('gyerek-interfészére', t)
+
+
+class ManualDeleteRunsAudioCleanupTest(unittest.TestCase):
+    """A Driverek nézet törlése is befejezi a törlést (1. elv: minden törlő funkció) - de csak
+    az ÉLŐ rendszeren: egy másik Windows-lemez törlésekor a futó gép hangbeállítása nem tartozik rá."""
+
+    def _delete(self, offline):
+        from tests.test_delete_truth import _Host, _res
+        from app.gui import drivers as gdrv
+        from app import audiofx_core
+
+        class D(_Host, gdrv.GuiDriversMixin):
+            pass
+
+        d = D(lambda cmd, **k: _res('', 0))
+        d.target_os_path = r'D:\\' if offline else None
+        with mock.patch.object(audiofx_core, 'clean_dangling_effects', return_value={}) as m, \
+                mock.patch('app.gui.drivers.time.sleep'):
+            quiet()
+            d.delete_drivers(['oem7.inf'])
+        return m.call_count
+
+    def test_elo_rendszeren_lefut(self):
+        self.assertEqual(self._delete(offline=False), 1)
+
+    def test_offline_lemeznel_nem(self):
+        self.assertEqual(self._delete(offline=True), 0)
+
+
+class SettleRunsAudioCleanupTest(_ChainCase):
+    """A lánc a lezáró újraindítás ELŐTT takarít (utána a hangszolgáltatás tisztán indul)."""
+
+    def test_lezaro_ag_hivja_az_ujrainditas_elott(self):
+        from app import audiofx_core
+        c = self.chain(('ok', 0.0), cls=_LastLeg, resume_mode=True)
+        seen = []
+        with mock.patch.object(audiofx_core, 'clean_dangling_effects',
+                               side_effect=lambda log=None, **k: seen.append(len(c.reboots)) or {}):
+            c.run_autofix()
+        self.assertEqual(seen, [0])           # pontosan egyszer, és még az újraindítás előtt
+        self.assertEqual(len(c.reboots), 1)
 
 
 if __name__ == '__main__':

@@ -83,3 +83,18 @@ TEST_CRED_STORE = {}
 _tl.load_password = lambda: TEST_CRED_STORE.get('pw', '')
 _tl.save_password = lambda p: TEST_CRED_STORE.__setitem__('pw', p)
 _tl.forget_password = lambda: TEST_CRED_STORE.pop('pw', None) or True
+
+# VÉDŐHÁLÓ (2026-12-04): a hangeffekt-takarítás (audiofx_core) a VALÓDI gép hangvégpontjainak
+# beállításából törölne. A lánc tesztjei a lezáró ágat is futtatják: ott a gép végpontjai
+# helyett üres lista jön, a törlés pedig hibát dob (aki kell, mock.patch.object-tel felülírja).
+from app import audiofx_core as _afx  # noqa: E402
+
+REAL_READ_ENDPOINTS = _afx._read_endpoints
+_afx._read_endpoints = lambda: []
+
+
+def _no_real_audiofx_delete(*a, **k):
+    raise RuntimeError(f"Teszt NEM törölhet a valódi hangvégpontokból (audiofx_core._delete_value): {a}")
+
+
+_afx._delete_value = _no_real_audiofx_delete

@@ -282,6 +282,22 @@ CATALOG_HWID_PROOF_EXTRA = 40
 CATALOG_DEEPEN_PAGES = 12
 
 
+def bind_unchanged_note(name, installed_inf, pnp_id, pnp_out, cur_is_ours=False):
+    """A naplósor arra az esetre, amikor a csomag felment, a pnputil kötést írt, de az eszköz
+    INF-je (még) a régi. Két különböző eset, két igaz mondat (2026-12-04, Dóra_PC: a Realtek
+    LAN- és hangkártyára "gyerek-interfész" került a naplóba, pedig a pnputil a SAJÁT példányt
+    nevezte meg, és a váltás az újraindítás után történt meg)."""
+    if cur_is_ours:
+        return (f"{name}: a régi INF ({installed_inf}) maga a most felrakott csomag - "
+                f"az eszköz rajta van.")
+    if pnp_id and pnp_id.upper() in (pnp_out or '').upper():
+        return (f"{name}: a pnputil az eszköz SAJÁT példányára telepítettnek írta, de az eszköz "
+                f"még a régi INF-en ({installed_inf}) áll - a váltás jellemzően újraindítás után "
+                f"történik meg.")
+    return (f"{name}: a csomag az eszköz gyerek-interfészére kötött rá (a szülő marad "
+            f"{installed_inf}, ez így helyes).")
+
+
 def _remove_legacy_cache(path):
     """A 2026-11-29 előtti lemez-gyorsítótár (`catalog_rows.json` / `catalog_hwids.json`)
     törlése - a saját, eldobható fájlunk; naplózva, a törlés előtt megnevezve."""
@@ -4773,9 +4789,9 @@ try {
                                 r'Published Name\s*:\s*(oem\d+\.inf)', pnp_out or '', re.IGNORECASE)}
                             if cur_inf in ours or package_bound_to_device_family(
                                     pnp_out, drv, own_uptodate_counts=False):
-                                logging.info(f"[CATALOG_INSTALL] {drv.get('name')}: a csomag az eszköz "
-                                             f"gyerek-interfészére kötött rá (a szülő marad "
-                                             f"{drv.get('installed_inf')}, ez így helyes).")
+                                logging.info("[CATALOG_INSTALL] " + bind_unchanged_note(
+                                    drv.get('name'), drv.get('installed_inf'), drv.get('pnp_id'),
+                                    pnp_out, cur_is_ours=cur_inf in ours))
                                 bound_ok.append(drv)
                             else:
                                 stuck.append(drv)

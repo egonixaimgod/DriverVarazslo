@@ -465,6 +465,16 @@ class GuiDriversMixin:
                 self._run(['pnputil', '/scan-devices'])
                 time.sleep(10)
                 self.emit('task_progress', {'task': 'delete', 'log': '✅ Hardverek frissítve!'})
+                # A törölt hangcsomag effektjére mutató hivatkozás a hangkimenet beállításában
+                # (2026-12-04, Dóra_PC; app/audiofx_core.py) - a törlés itt fejeződik be.
+                try:
+                    from app import audiofx_core
+                    audiofx_core.clean_dangling_effects(
+                        log=lambda m: self.emit('task_progress', {'task': 'delete', 'log': m}))
+                except Exception as e:
+                    logging.warning(f"[AUDIOFX] A hangeffekt-hivatkozások takarítása hibára futott: {e}", exc_info=True)
+                    self.emit('task_progress', {'task': 'delete', 'log':
+                              f'⚠️ A hangkimenetek beállításának ellenőrzése nem futott le ({e}).'})
 
             if cancelled:
                 self.emit('task_progress', {'task': 'delete', 'log': f'\n--- MEGSZAKÍTVA! Sikeres: {success}, Sikertelen: {fail} ---', 'current': i, 'total': total})
