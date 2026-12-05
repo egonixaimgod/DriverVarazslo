@@ -20,13 +20,27 @@ Mit csinál (emelt jogon, a felület indulása ELŐTT):
      MEGNEVEZI (WARNING), nem nyúl hozzájuk - nincs rájuk mérésünk.
   3. A futó példányokat leállítja (`Stop-Process -Force`), visszaolvasva - az
      automatikus indulás kikapcsolása az aktuális munkamenetben nem segítene.
-A visszakapcsolás a technikus/ügyfél dolga (Feladatütemező -> Engedélyezés); a program
-nem kapcsolja vissza (explicit user decision: „vegye ki h ne induljon és ennyi”).
+2026-12-05 ÓTA SZŰKÍTVE (explicit user decision: *„az, hogy fut a programom és nem futhat
+mellette az msi afterburner az egy kicsit fos”*, *„csinaljuk meg h a kettő megéljen egymás
+mellett!”*, *„fix idejere legyen letiltva az rtss is”*). Mérve a fejlesztő gépén (RTX 5070,
+bekapcsolt OSD): 10 WebView2-indításból (5 GPU-driverrel, 5 szoftveres WARP-pal) egy sem
+omlott össze; a két terepi fehér ablak driver nélkül / driver-csere közben jött. Ezért:
+  - normál indítás működő GPU-driverrel: SEMMIT nem csinál (az Afterburner fut tovább);
+  - a fix lábain (`--resume-*`) és ha nincs rendes GPU-driver: a futó példányt leállítja,
+    az automatikus indításhoz nem nyúl (`run_at_startup`);
+  - az 1 kattintásos fix elején letiltja az automatikus indítást + leállít (`fix_disable`,
+    a letiltott feladatok nevét `overlay_fix_tiltas.json`-ba írja), a záró jelentés előtt
+    CSAK azt kapcsolja vissza, amit ő tiltott le (`fix_restore`, visszaolvasva).
+Visszavont: a 2026-11-29-i „minden indításkor letilt, soha nem kapcsol vissza” változat.
 
 Tiszta mag: a futtató `run` paraméter (tesztből csonkolható)."""
 
+import json
 import logging
 import os
+import sys
+
+from app.common import _ps_quote
 
 # A telepítési mappák (a gyors úthoz): ha egyik sincs meg, PowerShell sem indul.
 OVERLAY_INSTALL_DIRS = (
@@ -41,11 +55,15 @@ OVERLAY_PROCESSES = ('RTSS', 'RTSSHooksLoader64', 'RTSSHooksLoader', 'EncoderSer
 # Az ütemezett feladat / Run-bejegyzés célja (regex, kis-nagybetű mindegy).
 OVERLAY_EXE_RE = r'(\\|^|")(RTSS|MSIAfterburner)\.exe'
 OVERLAY_TIMEOUT = 60
+# A fix által letiltott feladatok listája (a lánc lábai külön folyamatok, ezért fájlban).
+FIX_STATE_FILE = 'overlay_fix_tiltas.json'
+# A „nincs rendes GPU-driver” jele: a kijelző a Windows alap-driverén fut.
+BASIC_DISPLAY_INFS = ('display.inf', 'basicdisplay.inf')
 
 _PS = r"""
 $ErrorActionPreference = 'Continue'
 $re = '__RE__'
-try {
+if ($__DISABLE__) { try {
   foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
     $exe = (@($t.Actions) | ForEach-Object { [string]$_.Execute }) -join ';'
     if ($exe -notmatch $re) { continue }
@@ -68,7 +86,7 @@ foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
     if ($n.Name -like 'PS*') { continue }
     if ([string]$n.Value -match $re) { 'RUNKEY|' + $k + '|' + $n.Name + '|' + [string]$n.Value }
   }
-}
+} }
 foreach ($pn in @(__PROCS__)) {
   foreach ($pr in @(Get-Process -Name $pn -ErrorAction SilentlyContinue)) {
     $err = ''
@@ -88,12 +106,43 @@ $left = @(Get-Process -Name @(__PROCS__) -ErrorAction SilentlyContinue | ForEach
 STARTUP_RESULT = None
 
 
-def run_at_startup():
+def gpu_driver_ok(nodes):
+    """Van-e jelenlévő, hibátlan kijelző-adapter a gyártó driverén (nem a Windows alap-
+    driverén). Nincs ilyen -> False (a fix közben, driver nélkül ez a tipikus)."""
+    for n in nodes or []:
+        if ((n.get('cls') or '').lower() == 'display' and n.get('present') and not n.get('problem')
+                and (n.get('inf') or '').lower() not in BASIC_DISPLAY_INFS):
+            return True
+    return False
+
+
+def startup_reason(argv, nodes_fn):
+    """Miért kell indításkor leállítani a futó RTSS/Afterburnert - None = nem kell.
+    Az olvashatatlan eszközfa nem „rendben”: ilyenkor is leállítjuk (3. elv)."""
+    if any(a.startswith('--resume-') for a in argv):
+        return 'az 1 kattintásos fix egyik lába indul'
+    try:
+        if gpu_driver_ok(nodes_fn()):
+            return None
+        return 'nincs gyártói GPU-driver (a kijelző a Windows alap-driverén fut)'
+    except Exception as e:
+        logging.warning(f"[OVERLAY] Az eszközfa nem olvasható ({e}) - a GPU-driver állapota nem eldönthető.")
+        return 'a GPU-driver állapota nem eldönthető'
+
+
+def run_at_startup(argv=None):
     """Indulási belépési pont (`driver_tool.py`, emelt jogon, a felület ELŐTT). Soha nem dob."""
     global STARTUP_RESULT
     try:
         from app.common import default_run
-        STARTUP_RESULT = disable_overlays(default_run)
+        from app import win32
+        reason = startup_reason(sys.argv if argv is None else argv, win32.enumerate_device_nodes)
+        if reason is None:
+            logging.info("[OVERLAY] Működő GPU-driver, nem fix-láb: az RTSS/Afterburner futhat (nem nyúlunk hozzá).")
+            STARTUP_RESULT = {'skipped': True, 'ok': True, 'changed': [], 'problems': []}
+        else:
+            logging.info(f"[OVERLAY] Indításkori leállítás oka: {reason} (az automatikus indításhoz nem nyúlunk).")
+            STARTUP_RESULT = disable_overlays(default_run, disable_tasks=False)
     except Exception as e:
         logging.warning(f"[OVERLAY] Az indulási ellenőrzés kivételt dobott: {e}", exc_info=True)
         STARTUP_RESULT = {'skipped': False, 'ok': False, 'changed': [],
@@ -108,8 +157,7 @@ def startup_notice_text(result):
     sorok = []
     if result.get('changed'):
         sorok.append("🛡️ RivaTuner / MSI Afterburner: " + "; ".join(result['changed'])
-                     + " (a programba injektálva fehér ablakot okoz). Visszakapcsolás: "
-                       "Feladatütemező → a feladat → Engedélyezés.")
+                     + " (GPU-driver nélkül a programba injektálva fehér ablakot okoz).")
     for p in result.get('problems') or []:
         sorok.append("⚠️ " + p)
     return "\n".join(sorok)
@@ -121,9 +169,10 @@ def overlay_installed(exists=os.path.exists):
             if '%' not in d and exists(d)]
 
 
-def build_overlay_ps():
+def build_overlay_ps(disable_tasks=True):
     procs = ','.join(f"'{p}'" for p in OVERLAY_PROCESSES)
-    return _PS.replace('__RE__', OVERLAY_EXE_RE).replace('__PROCS__', procs)
+    return (_PS.replace('__RE__', OVERLAY_EXE_RE).replace('__PROCS__', procs)
+            .replace('$__DISABLE__', '$true' if disable_tasks else '$false'))
 
 
 def parse_overlay_output(out):
@@ -152,7 +201,7 @@ def parse_overlay_output(out):
     return r
 
 
-def disable_overlays(run, exists=os.path.exists):
+def disable_overlays(run, exists=os.path.exists, disable_tasks=True):
     """Az RTSS / Afterburner automatikus indításának kikapcsolása + a futó példányok
     leállítása. Visszatérés: {'skipped': bool, 'ok': bool, 'changed': [magyar sorok],
     'problems': [magyar sorok]} - a `changed` üres, ha nem volt mit tenni.
@@ -167,7 +216,7 @@ def disable_overlays(run, exists=os.path.exists):
                  f"(cél: a {', '.join(OVERLAY_PROCESSES)} folyamatok és az ezeket indító ütemezett "
                  f"feladatok).")
     try:
-        res = run(['powershell', '-NoProfile', '-Command', build_overlay_ps()],
+        res = run(['powershell', '-NoProfile', '-Command', build_overlay_ps(disable_tasks)],
                   timeout=OVERLAY_TIMEOUT)
     except Exception as e:
         logging.warning(f"[OVERLAY] A szkript nem futott le: {e}", exc_info=True)
@@ -175,7 +224,7 @@ def disable_overlays(run, exists=os.path.exists):
                 'problems': [f"Az RTSS/Afterburner ellenőrzése nem futott le ({e})."]}
     out = getattr(res, 'stdout', '') or ''
     p = parse_overlay_output(out)
-    changed, problems = [], []
+    changed, problems, disabled = [], [], []
     if not p['done']:
         logging.warning(f"[OVERLAY] A szkript nem ért végig (rc={getattr(res, 'returncode', '?')}): "
                         f"{out[-500:]!r} {(getattr(res, 'stderr', '') or '')[-300:]!r}")
@@ -189,6 +238,7 @@ def disable_overlays(run, exists=os.path.exists):
                 logging.info(f"[OVERLAY] Ütemezett feladat LETILTVA (visszaolvasva): {nev} "
                              f"({elotte} -> {utana}; {exe})")
                 changed.append(f"„{nev}” automatikus indítása kikapcsolva")
+                disabled.append(nev)
             else:
                 logging.debug(f"[OVERLAY] Ütemezett feladat már le volt tiltva: {nev} ({exe})")
         else:
@@ -217,4 +267,100 @@ def disable_overlays(run, exists=os.path.exists):
     ok = not problems
     logging.info(f"[OVERLAY] Eredmény: {'rendben' if ok else 'PROBLÉMA'}; változás: {changed or '-'}; "
                  f"probléma: {problems or '-'}")
-    return {'skipped': False, 'ok': ok, 'changed': changed, 'problems': problems}
+    return {'skipped': False, 'ok': ok, 'changed': changed, 'problems': problems, 'disabled': disabled}
+
+
+def _fix_state_path(path=None):
+    if path:
+        return path
+    from app.common import _app_data_dir
+    return os.path.join(_app_data_dir(), FIX_STATE_FILE)
+
+
+def _read_fix_state(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return [t for t in json.load(f).get('tasks', []) if isinstance(t, str) and t.startswith('\\')]
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        logging.warning(f"[OVERLAY] A fix tiltás-listája olvashatatlan ({path}): {e}")
+        return []
+
+
+def fix_disable(run, path=None, exists=os.path.exists):
+    """Az 1 kattintásos fix elején: automatikus indítás letiltása + leállítás. A MOST
+    letiltott feladatokat hozzáírja a listához (egy félbemaradt előző fix listája megmarad),
+    hogy a fix végén pontosan ezeket kapcsoljuk vissza."""
+    path = _fix_state_path(path)
+    r = disable_overlays(run, exists)
+    tasks = _read_fix_state(path)
+    tasks += [t for t in r.get('disabled', []) if t not in tasks]
+    if tasks:
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump({'tasks': tasks}, f, ensure_ascii=False)
+            logging.info(f"[OVERLAY] A fix végén visszakapcsolandó feladatok: {tasks} ({path})")
+        except Exception as e:
+            logging.warning(f"[OVERLAY] A tiltás-lista nem írható ({path}): {e}", exc_info=True)
+            r['problems'].append("A letiltott RTSS/Afterburner-feladatok listája nem menthető - a fix "
+                                 "végén kézzel kell visszakapcsolni (Feladatütemező).")
+            r['ok'] = False
+    return r
+
+
+def build_restore_ps(tasks):
+    lines = ["$ErrorActionPreference = 'Continue'"]
+    for t in tasks:
+        tpath, _, name = t.rpartition('\\')
+        tp, nm = _ps_quote(tpath + '\\'), _ps_quote(name)
+        # Soronként, ciklus nélkül: egy 1 elemű tömb-a-tömbben a PowerShellben kilapul.
+        lines.append(f"$e=''; try {{ Enable-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction Stop | Out-Null }} "
+                     f"catch {{ $e=$_.Exception.Message }}; "
+                     f"$s=[string](Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue).State; "
+                     f"'EN|{tp}{nm}|' + $s + '|' + $e")
+    lines.append("'DONE'")
+    return '\n'.join(lines)
+
+
+def fix_restore(run, path=None):
+    """A fix végén: CSAK a fix által letiltott feladatok visszakapcsolása, visszaolvasva.
+    Elindítani nem indítja el őket (a következő bejelentkezéskor indulnak). Visszatérés:
+    {'restored': [..], 'gone': [..], 'problems': [..]}; sikernél a lista-fájl törlődik."""
+    path = _fix_state_path(path)
+    tasks = _read_fix_state(path)
+    out = {'restored': [], 'gone': [], 'problems': []}
+    if not tasks:
+        logging.debug("[OVERLAY] A fix nem tiltott le RTSS/Afterburner-feladatot - nincs mit visszakapcsolni.")
+        return out
+    logging.info(f"[OVERLAY] Visszakapcsolás (a fix tiltotta le): {tasks}")
+    try:
+        res = run(['powershell', '-NoProfile', '-Command', build_restore_ps(tasks)], timeout=OVERLAY_TIMEOUT)
+        text = getattr(res, 'stdout', '') or ''
+    except Exception as e:
+        logging.warning(f"[OVERLAY] A visszakapcsolás nem futott le: {e}", exc_info=True)
+        text = ''
+    seen = {}
+    for line in text.splitlines():
+        parts = line.strip().split('|')
+        if parts[0] == 'EN' and len(parts) >= 4:
+            seen[parts[1]] = (parts[2], '|'.join(parts[3:]))
+    for t in tasks:
+        state, err = seen.get(t, (None, ''))
+        if state is None:
+            out['problems'].append(f"„{t}” visszakapcsolása nem ellenőrizhető.")
+        elif state == '':
+            out['gone'].append(t)            # azóta eltávolították: nincs mit visszakapcsolni
+        elif state != 'Disabled':
+            out['restored'].append(t)
+        else:
+            out['problems'].append(f"„{t}” nem kapcsolható vissza ({err or 'letiltva maradt'}).")
+    logging.info(f"[OVERLAY] Visszakapcsolás eredménye: {out}")
+    if out['problems']:
+        logging.warning(f"[OVERLAY] Visszakapcsolási probléma: {out['problems']}")
+    else:
+        try:
+            os.remove(path)
+        except OSError as e:
+            logging.warning(f"[OVERLAY] A tiltás-lista nem törölhető ({path}): {e}")
+    return out

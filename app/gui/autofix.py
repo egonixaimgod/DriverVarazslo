@@ -21,6 +21,7 @@ from app import clock_core
 from app import drivers_core
 from app import dupdrivers_core
 from app import filters_core
+from app import overlay_core
 from app import wusettings_core
 from app.ghost_core import build_ghost_ps
 from app.ghost_core import parse_ghost_line
@@ -1948,6 +1949,34 @@ class GuiAutofixMixin:
         self._chain_timer_leg_end(reboot=True)
         self._run(['shutdown', '/r', '/t', '0', '/f'])
 
+    def _autofix_overlays_off(self, task_id='autofix'):
+        """A fix idejére az RTSS/Afterburner automatikus indítása letiltva + leállítva
+        (app/overlay_core.py; 2026-12-05, explicit user decision). Bukás nem állítja meg a láncot."""
+        try:
+            r = overlay_core.fix_disable(self._run)
+        except Exception as e:
+            logging.warning(f"[OVERLAY] A fix eleji kikapcsolás kivételt dobott: {e}", exc_info=True)
+            r = {'skipped': False, 'changed': [], 'problems': [f"az ellenőrzés elhasalt ({e})"]}
+        if r.get('skipped'):
+            return
+        if r.get('changed'):
+            self.emit('task_progress', {'task': task_id, 'log': '🛡️ RivaTuner / MSI Afterburner a fix idejére: ' + '; '.join(r['changed']) + ' (a fix végén visszakapcsolom).'})
+        for p in r.get('problems') or []:
+            self.emit('task_progress', {'task': task_id, 'log': '⚠️ RivaTuner / MSI Afterburner: ' + p})
+
+    def _autofix_overlays_restore(self, task_id='autofix'):
+        """A fix végén (és ha a lánc megáll) CSAK a fix által letiltott RTSS/Afterburner-
+        feladatok visszakapcsolása, visszaolvasva."""
+        try:
+            r = overlay_core.fix_restore(self._run)
+        except Exception as e:
+            logging.warning(f"[OVERLAY] A visszakapcsolás kivételt dobott: {e}", exc_info=True)
+            r = {'restored': [], 'gone': [], 'problems': [f"a visszakapcsolás elhasalt ({e}) - Feladatütemező → Engedélyezés"]}
+        if r['restored']:
+            self.emit('task_progress', {'task': task_id, 'log': '🔁 RivaTuner / MSI Afterburner automatikus indítása visszakapcsolva (a következő bejelentkezéskor indul): ' + ', '.join(r['restored'])})
+        for p in r['problems']:
+            self.emit('task_progress', {'task': task_id, 'log': '⚠️ RivaTuner / MSI Afterburner: ' + p})
+
     def _autofix_clean_dead_filters(self, task_id='autofix'):
         """A törölt szűrő-driverek osztály- és eszköz-bejegyzéseinek kivétele (app/filters_core.py;
         2026-12-05, HidHide a HIDClass-on: utána nem volt billentyűzet a bejelentkezésnél, a lánc
@@ -2339,6 +2368,7 @@ class GuiAutofixMixin:
                             f"csomópontja már nincs meg - a gép a helyreállásukhoz újraindul, a lánc nem folytatódik.")
             self.emit('task_progress', {'task': 'autofix', 'log': '⏹️ Leállítás kérve. A gép ettől még újraindul, különben az imént eltávolított eszközök nem működnének - a lánc viszont NEM folytatódik.'})
             self._run(["powershell", "-NoProfile", "-Command", 'Unregister-ScheduledTask -TaskName "DriverVarazsloResume" -Confirm:$false -ErrorAction SilentlyContinue'], ok_codes=(0, 1))
+            self._autofix_overlays_restore()
             self._autofix_clean_dead_filters()
             self._run(['shutdown', '/r', '/t', '0', '/f'])
             return True
@@ -3738,6 +3768,7 @@ class GuiAutofixMixin:
                                 self.emit('task_progress', {'task': 'autofix', 'log': f'🔒 {len(manual)} db drivert kézzel kivettél a törlésből - ezek megmaradnak.'})
 
                     self._disable_sleep_sync()
+                    self._autofix_overlays_off()
                     
                     self.emit('task_progress', {'task': 'autofix', 'log': 'Windows Update szüneteltetése (~10 év)...'})
                     # Fix (nem hosszabbító) szünet a KÖZÖS függvénnyel (ugyanaz, mint a gomboké),
@@ -4210,6 +4241,7 @@ class GuiAutofixMixin:
                     # hívás már 0-t adna. A napló-feltöltés (lentebb) is ezt az értéket
                     # használja; korábban egy nem létező `chain_total` névre hivatkozott.
                     chain_total = self._autofix_stats_total_and_clear()
+                    self._autofix_overlays_restore()
                     self._emit_autofix_summary(chain_total,
                                                pre_packages=pre_packages, no_bind=no_bind,
                                                clock_note=clock_note, search_gaps=search_gaps,
@@ -4352,6 +4384,8 @@ class GuiAutofixMixin:
                               ok_codes=(0, 1))  # 1: már nem létezik - idempotens
                 except Exception as ue:
                     logging.warning(f"[AUTOFIX] A folytató feladat törlése sikertelen a hiba-ágon: {ue}")
+                # A lánc itt lezárul: amit a fix letiltott (RTSS/Afterburner), az visszakapcsol.
+                self._autofix_overlays_restore()
                 if str(e) == "Magyar_Megszakit_Flag":
                     self.emit('task_error', {'task': 'autofix', 'error': 'Felhasználó által megszakítva.'})
                 else:

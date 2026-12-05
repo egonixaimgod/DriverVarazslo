@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 455
+BUILD_NUMBER = 456
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -243,9 +243,9 @@ if __name__ == "__main__":
                 pass
         sys.exit()
 
-    # INJEKTÁLÓ OVERLAY (RTSS / MSI Afterburner) KIKAPCSOLÁSA - emelt jogon, MINDEN felület-
-    # és összeomlás-őr döntés ELŐTT (explicit user decision, 2026-11-29; lásd app/overlay_core.py):
-    # a RivaTuner a WebView2-be injektálva fehér ablakot ad, és egyszer a fix láncát is megölte.
+    # INJEKTÁLÓ OVERLAY (RTSS / MSI Afterburner) - emelt jogon, MINDEN felület- és összeomlás-őr
+    # döntés ELŐTT (lásd app/overlay_core.py): 2026-12-05 óta csak a fix lábain és GPU-driver
+    # nélkül állítja le a futó példányt; működő driverrel az Afterburner futhat mellette.
     overlay_core.run_at_startup()
 
     def global_exception_handler(exc_type, exc_value, exc_traceback):

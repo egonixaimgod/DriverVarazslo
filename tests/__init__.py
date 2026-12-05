@@ -115,3 +115,14 @@ def _no_real_filter_write(*a, **k):
 
 
 _flt._write_value = _no_real_filter_write
+
+
+# VÉDŐHÁLÓ (2026-12-05): az RTSS/Afterburner fix eleji tiltása és záró visszakapcsolása a valódi
+# gép ütemezett feladataihoz nyúlna (a fejlesztő gépén mindkettő fent van), és a tiltás-listát
+# a valódi C:\DriverVarazslo-ba írná. A tesztben „nincs telepítve” és eldobható lista-útvonal.
+from app import overlay_core as _ovl  # noqa: E402
+
+_REAL_OVERLAY_INSTALLED = _ovl.overlay_installed
+# A valódi lemezt (os.path.exists) soha nem nézi; egy teszt saját `exists` csonkja átmegy.
+_ovl.overlay_installed = lambda exists=os.path.exists: [] if exists is os.path.exists else _REAL_OVERLAY_INSTALLED(exists)
+_ovl._fix_state_path = lambda path=None: path or os.path.join(tempfile.gettempdir(), 'dv_test_overlay_fix_tiltas.json')

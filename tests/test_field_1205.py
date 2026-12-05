@@ -477,5 +477,144 @@ class BrokenSinceReportTest(_ChainCase):
         self.assertIn('Mind a(z) 1 hardvereszköz', c2.text())
 
 
+# ---- 2026-12-05: RTSS/Afterburner csak a fix idejére (a fejlesztő RTX 5070-es gépe) ----
+from app import overlay_core  # noqa: E402
+
+
+def _q():
+    quiet()                      # a catalog_stub.quiet() hívás, nem kontextuskezelő
+    return contextlib.nullcontext()
+
+from app.common import CommandResult  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+# Élőben olvasva (win32.enumerate_device_nodes), a fejlesztő gépéről.
+NV = {'id': 'PCI\\VEN_10DE&DEV_2F04&SUBSYS_F32710B0&REV_A1\\052411A3062DB04800', 'present': True,
+      'problem': 0, 'desc': 'NVIDIA GeForce RTX 5070', 'cls': 'Display', 'inf': 'oem6.inf'}
+BASIC = {'id': 'ROOT\\BasicDisplay\\0000', 'present': True, 'problem': 0, 'cls': 'System',
+         'desc': 'Microsoft Basic Display Driver', 'inf': 'basicdisplay.inf'}
+MSBDA = dict(NV, desc='Microsoft Basic Display Adapter', inf='display.inf')
+
+
+class OverlayStartupTest(unittest.TestCase):
+    def test_gpu_driver(self):
+        self.assertTrue(overlay_core.gpu_driver_ok([BASIC, NV]))
+        self.assertFalse(overlay_core.gpu_driver_ok([BASIC, MSBDA]))      # driver nélkül, a fix közben
+        self.assertFalse(overlay_core.gpu_driver_ok([BASIC, dict(NV, problem=43)]))
+        self.assertFalse(overlay_core.gpu_driver_ok([BASIC, dict(NV, present=False)]))
+        self.assertFalse(overlay_core.gpu_driver_ok([]))
+
+    def test_ok(self):
+        r = overlay_core.startup_reason
+        self.assertIsNone(r(['x.exe'], lambda: [NV]))
+        self.assertIsNotNone(r(['x.exe', '--resume-autofix'], lambda: [NV]))   # a fix lábán mindig
+        self.assertIsNotNone(r(['x.exe'], lambda: [MSBDA]))
+
+        def boom():
+            raise OSError('cfgmgr32')
+        with _q():
+            self.assertIsNotNone(r(['x.exe'], boom))                           # nem eldönthető -> leállít
+
+    def test_mukodo_driverrel_nem_nyul_hozza(self):
+        run = mock.Mock()
+        with mock.patch('app.common.default_run', run), \
+                mock.patch('app.win32.enumerate_device_nodes', return_value=[NV]), _q():
+            r = overlay_core.run_at_startup(['DriverVarazslo.exe'])
+        run.assert_not_called()
+        self.assertIsNone(overlay_core.startup_notice_text(r))
+
+    def test_fix_laban_csak_leallit(self):
+        out = "KILL|RTSS|9036|\nLEFT|\nDONE\n"
+        run = mock.Mock(return_value=CommandResult(0, out, ''))
+        with mock.patch('app.common.default_run', run), \
+                mock.patch.object(overlay_core, 'overlay_installed', return_value=['x']), _q():
+            r = overlay_core.run_at_startup(['DriverVarazslo.exe', '--resume-step1'])
+        ps = run.call_args[0][0][-1]
+        self.assertIn('if ($false)', ps)                   # az ütemezett feladatokhoz nem nyúl
+        self.assertNotIn('$__DISABLE__', ps)
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['disabled'], [])
+
+
+class OverlayFixTest(unittest.TestCase):
+    OUT = ("TASK|\\MSIAfterburner|Ready|Disabled|C:\\Program Files (x86)\\MSI Afterburner\\MSIAfterburner.exe|\n"
+           "TASK|\\RTSS|Disabled|Disabled|RTSS.exe|\nKILL|RTSS|9036|\nKILL|MSIAfterburner|8176|\nLEFT|\nDONE\n")
+
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix='.json')
+        os.close(fd)
+        os.remove(self.path)
+
+    def tearDown(self):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+    def _disable(self, out=None):
+        run = mock.Mock(return_value=CommandResult(0, out or self.OUT, ''))
+        with _q():
+            return overlay_core.fix_disable(run, self.path, exists=lambda p: True), run
+
+    def test_csak_a_most_letiltottat_jegyzi(self):
+        r, run = self._disable()
+        self.assertIn('if ($true)', run.call_args[0][0][-1])
+        self.assertTrue(r['ok'])
+        with open(self.path, encoding='utf-8') as f:
+            self.assertEqual(json.load(f)['tasks'], ['\\MSIAfterburner'])   # a már tiltott RTSS nem
+
+    def test_felbemaradt_elozo_lista_megmarad(self):
+        with open(self.path, 'w', encoding='utf-8') as f:
+            json.dump({'tasks': ['\\RTSS']}, f)
+        self._disable()
+        with open(self.path, encoding='utf-8') as f:
+            self.assertEqual(json.load(f)['tasks'], ['\\RTSS', '\\MSIAfterburner'])
+
+    def test_visszakapcsolas_visszaolvasva(self):
+        self._disable()
+        run = mock.Mock(return_value=CommandResult(0, "EN|\\MSIAfterburner|Ready|\nDONE\n", ''))
+        with _q():
+            r = overlay_core.fix_restore(run, self.path)
+        ps = run.call_args[0][0][-1]
+        self.assertIn("Enable-ScheduledTask -TaskPath '\\' -TaskName 'MSIAfterburner'", ps)
+        self.assertEqual(r, {'restored': ['\\MSIAfterburner'], 'gone': [], 'problems': []})
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_letiltva_maradt_nem_siker_a_lista_marad(self):
+        self._disable()
+        run = mock.Mock(return_value=CommandResult(0, "EN|\\MSIAfterburner|Disabled|Access is denied\nDONE\n", ''))
+        with _q():
+            r = overlay_core.fix_restore(run, self.path)
+        self.assertEqual(len(r['problems']), 1)
+        self.assertTrue(os.path.exists(self.path))
+
+    def test_nincs_valasz_nem_siker(self):
+        self._disable()
+        with _q():
+            r = overlay_core.fix_restore(mock.Mock(return_value=CommandResult(1, '', 'x')), self.path)
+        self.assertEqual(r['restored'], [])
+        self.assertEqual(len(r['problems']), 1)
+
+    def test_azota_eltavolitott_feladat_nem_hiba(self):
+        self._disable()
+        with _q():
+            r = overlay_core.fix_restore(mock.Mock(return_value=CommandResult(0, "EN|\\MSIAfterburner||x\nDONE\n", '')), self.path)
+        self.assertEqual((r['gone'], r['problems']), (['\\MSIAfterburner'], []))
+
+    def test_nem_tiltott_semmit_nincs_powershell(self):
+        run = mock.Mock()
+        self.assertEqual(overlay_core.fix_restore(run, self.path)['restored'], [])
+        run.assert_not_called()
+
+    def test_a_lanc_vege_a_jelentes_elott_kapcsol_vissza(self):
+        import inspect
+        from app.gui import autofix as af
+        src = inspect.getsource(af)
+        self.assertLess(src.index('self._autofix_overlays_restore()\r\n                    self._emit_autofix_summary(')
+                        if '\r\n' in src else src.index('self._autofix_overlays_restore()\n                    self._emit_autofix_summary('),
+                        src.index('self._emit_autofix_summary(chain_total,'))
+        self.assertIn('self._autofix_overlays_off()', src)
+
+
 if __name__ == '__main__':
     unittest.main()
