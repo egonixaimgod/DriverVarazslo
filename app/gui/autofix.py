@@ -20,6 +20,7 @@ from app import backup_core
 from app import clock_core
 from app import drivers_core
 from app import dupdrivers_core
+from app import filters_core
 from app import wusettings_core
 from app.ghost_core import build_ghost_ps
 from app.ghost_core import parse_ghost_line
@@ -44,7 +45,7 @@ from app.wu_core import _export_net_driver_backup
 from app.wu_core import _restore_net_driver_backup
 from app.wu_core import detect_wifi_state
 from app.wu_core import collect_driver_usage
-from app.driverusage_core import collect_usage_context, summarize_counts, USAGE_UNKNOWN
+from app.driverusage_core import collect_usage_context, summarize_counts, USAGE_UNKNOWN, present_device_map
 from app.wu_core import _parse_driver_version
 from app.wu_core import _iso_date_or_none
 from app.wu_core import STORAGE_RISK_CLASSES
@@ -191,6 +192,38 @@ def chain_duration_text(started_wall, now_wall=None):
 #      az uptime a (kicsit alábecsült) mérete - a kiírás ilyenkor "kb."-t mond.
 # Óraugrás nélkül a kettő összege PONTOSAN a falióra szerinti teljes idő.
 CHAIN_GAP_SHUTDOWN_MAX = 600
+
+
+def _clean_dev_name(name):
+    name = (name or '').strip()
+    return name.split(';', 1)[1].strip() if name.startswith('@') and ';' in name else name
+
+
+def _present_device_ids_by_inf():
+    """{publikált INF kisbetűvel: [a JELENLÉVŐ eszközpéldányok azonosítói]} az eszközfából; hibánál {}."""
+    try:
+        from app.win32 import enumerate_device_nodes
+        out = {}
+        for n in enumerate_device_nodes():
+            if n.get('present') and n.get('inf'):
+                out.setdefault(n['inf'].strip().lower(), []).append(n['id'])
+        return out
+    except Exception as e:
+        logging.warning(f"[AUTOFIX] Az eszközpéldányok nem olvashatók a pillanatképhez: {e}")
+        return {}
+
+
+def _present_devices():
+    """(jelenlévő példány-azonosítók NAGYBETŰVEL, jelenlévő eszköznevek kisbetűvel) - bármilyen
+    driveren; None, ha az eszközfa nem olvasható (akkor nem döntünk róla, 3. elv)."""
+    try:
+        from app.win32 import enumerate_device_nodes
+        nodes = [n for n in enumerate_device_nodes() if n.get('present')]
+    except Exception as e:
+        logging.warning(f"[AUTOFIX] Az eszközfa nem olvasható a „visszakerült-e” jelentéshez: {e}")
+        return None
+    names = {_clean_dev_name(n.get(k)).lower() for n in nodes for k in ('friendly', 'desc')}
+    return {(n.get('id') or '').upper() for n in nodes}, names - {''}
 
 
 def chain_gap_seconds(last_end_wall, now_wall, uptime_s):
@@ -655,11 +688,21 @@ class GuiAutofixMixin:
             # nyomtató-jel néma marad (a spooler az eredeti INF-nevet ismeri), és a
             # nyomtató-csomagok "nem használt"-nak látszanak. Terepen mérve (Dell Latitude
             # 5480, Build 326) a napló ki is mondta, hogy a hívó nem adta át.
-            usage = collect_driver_usage(self._run, drivers or None)
-            cur_pkgs = [{'original': d.get('original', ''), 'provider': d.get('provider', ''),
-                         'version': d.get('version', ''), 'class': d.get('class', ''),
-                         'devices': usage.get((d.get('published') or '').strip().lower(), [])}
-                        for d in drivers if d.get('original')]
+            # A teljes besorolásból a `program` (melyik fent lévő program tette fel) és a jelenlévő
+            # eszközök AZONOSÍTÓI is feljegyződnek: a záró jelentés ezekből dönti el, hogy egy
+            # csomag tényleg „lecserélődött-e, az eszköz működik” (2026-12-05, lásd ott).
+            full_usage = collect_driver_usage(self._run, drivers or None, full=True) or {}
+            usage = present_device_map(full_usage)
+            ids_by_inf = _present_device_ids_by_inf()
+            cur_pkgs = []
+            for d in drivers:
+                if not d.get('original'):
+                    continue
+                pub = (d.get('published') or '').strip().lower()
+                cur_pkgs.append({'original': d.get('original', ''), 'provider': d.get('provider', ''),
+                                 'version': d.get('version', ''), 'class': d.get('class', ''),
+                                 'devices': usage.get(pub, []), 'device_ids': ids_by_inf.get(pub, []),
+                                 'program': (full_usage.get(pub) or {}).get('program')})
             cur_names = {(p.get('original') or '').strip().lower() for p in cur_pkgs}
             carried = [c for c in carry if (c.get('original') or '').strip().lower() not in cur_names]
             if carried:
@@ -1798,8 +1841,12 @@ class GuiAutofixMixin:
         timer['last_end_wall'] = None
         self._autofix_stats_set('chain_timer', timer)
         if est:
+            # Az OKA nem tudható (3. elv): vagy az óra ugrott, vagy a gép közben ki volt kapcsolva /
+            # újraindult / másik rendszert futtatott (2026-12-05: a fejlesztő gépén az óra pontos
+            # volt, a 18 perces rés a másik Windowsban töltött idő volt).
             logging.warning(f"[AUTOFIX-IDŐ] Az újraindulás falióra-rése nem fér össze a rendszer "
-                            f"bekapcsolási idejével (uptime={uptime}) - a rendszeróra elállítódott, "
+                            f"bekapcsolási idejével (uptime={uptime}) - vagy a rendszeróra ugrott, vagy "
+                            f"a gép közben ki volt kapcsolva / többször indult / másik rendszert futtatott; "
                             f"a rés BECSÜLT értéke {gap:.0f} mp.")
         else:
             logging.info(f"[AUTOFIX-IDŐ] Újraindulás: {gap:.0f} mp (uptime {uptime:.0f} mp).")
@@ -1832,6 +1879,15 @@ class GuiAutofixMixin:
 
         Megszakításkor az ütemezett feladatot is töröljük, különben a lánc a következő
         bejelentkezéskor magától folytatódna - vagyis a Mégse csak látszólag állítaná meg."""
+        # Ha egy halott szűrő-bejegyzést nem sikerült kivenni, NEM indulunk újra (utána
+        # billentyűzet/egér nélkül állna a gép a bejelentkezésnél).
+        if not self._autofix_clean_dead_filters(task_id):
+            self.emit('task_progress', {'task': task_id, 'log':
+                      '❗ A gép NEM indul újra, mert utána a fenti eszközök nem működnének. NE indítsd újra '
+                      'kézzel sem: előbb vedd ki a megnevezett szűrő nevét a regisztrációs adatbázisból '
+                      '(HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{…} vagy …\\Enum\\…, UpperFilters / '
+                      'LowerFilters; a pontos kulcs a naplóban: [FILTERS] TÖRLÉS), utána indítsd újra az 1 kattintásos fixet.'})
+            raise Exception("Halott szűrő-bejegyzés maradt - az újraindítás elmarad")
         self.emit('task_complete', {'task': task_id, 'status': status})
         for _ in range(10):          # 10 x 0,5 mp = a régi 5 mp-es ablak
             if getattr(self, '_cancel_flag', False):
@@ -1843,6 +1899,20 @@ class GuiAutofixMixin:
             time.sleep(0.5)
         self._chain_timer_leg_end(reboot=True)
         self._run(['shutdown', '/r', '/t', '0', '/f'])
+
+    def _autofix_clean_dead_filters(self, task_id='autofix'):
+        """A törölt szűrő-driverek osztály- és eszköz-bejegyzéseinek kivétele (app/filters_core.py;
+        2026-12-05, HidHide a HIDClass-on: utána nem volt billentyűzet a bejelentkezésnél, a lánc
+        megállt). MINDEN láncos újraindítás előtt fut, mert a lábak bármelyike törölhet. False =
+        maradt halott bejegyzés (a visszaolvasás szerint); egy elhasalt ellenőrzés nem az (3. elv)."""
+        try:
+            rep = filters_core.clean_dead_filters(
+                log=lambda m: self.emit('task_progress', {'task': task_id, 'log': m}))
+        except Exception as e:
+            logging.warning(f"[FILTERS] A szűrő-bejegyzések ellenőrzése hibára futott: {e}", exc_info=True)
+            self.emit('task_progress', {'task': task_id, 'log': f'⚠️ A szűrő-driver bejegyzések ellenőrzése nem futott le ({e}).'})
+            return True
+        return not rep['failed']
 
     def _autofix_clock_gate(self, mode, keep_packages=None, task_id='autofix'):
         """A rendszeróra ellenőrzése és javítása a láncban (explicit user decision, 2026-11-09:
@@ -2221,6 +2291,7 @@ class GuiAutofixMixin:
                             f"csomópontja már nincs meg - a gép a helyreállásukhoz újraindul, a lánc nem folytatódik.")
             self.emit('task_progress', {'task': 'autofix', 'log': '⏹️ Leállítás kérve. A gép ettől még újraindul, különben az imént eltávolított eszközök nem működnének - a lánc viszont NEM folytatódik.'})
             self._run(["powershell", "-NoProfile", "-Command", 'Unregister-ScheduledTask -TaskName "DriverVarazsloResume" -Confirm:$false -ErrorAction SilentlyContinue'], ok_codes=(0, 1))
+            self._autofix_clean_dead_filters()
             self._run(['shutdown', '/r', '/t', '0', '/f'])
             return True
         try:
@@ -2229,6 +2300,7 @@ class GuiAutofixMixin:
             # Az eltávolított csomópontok miatt az újraindítás itt NEM maradhat el (lásd fent).
             logging.error(f"[AUTOFIX] {e} - a gép a záró újrakötés miatt ettől még újraindul.")
             self.emit('task_progress', {'task': 'autofix', 'log': '⚠️ A folytató feladat nem regisztrálható: a gép újraindul (az imént eltávolított eszközök miatt muszáj), de a lánc NEM folytatódik és a záró jelentés elmarad. Indítás után futtass egy szkennelést a "Driver Keresés és Telepítés" menüben.'})
+            self._autofix_clean_dead_filters()
             self._run(['shutdown', '/r', '/t', '0', '/f'])
             return True
         self._reboot_or_cancel('Záró újrakötés - újraindulás felkészítve...')
@@ -2357,6 +2429,31 @@ class GuiAutofixMixin:
                 self.emit('task_progress', {'task': task_id, 'log':
                           '👉 TEENDŐ: a gép (asztali gépnél az alaplap) gyártójának letöltőoldaláról az '
                           'Audio / hangdriver csomag telepítése, utána a hang kipróbálása.'})
+            # „AZ ESZKÖZ MŰKÖDIK” CSAK BIZONYÍTÉKKAL (2026-12-05, a fejlesztő B450-e): az Xbox-
+            # szolgáltatás két drivere (`synthgpdriver.inf`, `xboxsyntheticdeviceext.inf`) a
+            # „gyártó MÁSIK csomagja került fel … az eszköz működik” alá került, mert a Gaming
+            # Services (egy MÁSIK program) `xvdd`/`gameflt` csomagja ugyanúgy „Xbox” - közben a
+            # szintetikus gamepad eszköz el is tűnt. Ami egy programé, az a program
+            # újratelepítésével jön vissza; aminek az eszköze (példány-azonosító ÉS név szerint
+            # is) nincs a gépben, az nem „működik”. Mindkettő a „NEM került vissza” csoportba megy.
+            pres, demoted = None, []
+            for p in replaced + vendor_other:
+                why = None
+                if p.get('program'):
+                    why = f"programé ({p['program']})"
+                elif p.get('device_ids') or p.get('devices'):
+                    if pres is None:
+                        pres = _present_devices() or ()
+                    if pres and not (any(i.upper() in pres[0] for i in p.get('device_ids') or [])
+                                     or any(_clean_dev_name(n).lower() in pres[1] for n in p.get('devices') or [])):
+                        why = 'az eszköze már nincs a gépben'
+                if why:
+                    demoted.append(p)
+                    logging.info(f"[AUTOFIX] Nem „lecserélődött”: {p.get('original')} ({p.get('provider')}) - {why}.")
+            if demoted:
+                replaced = [p for p in replaced if p not in demoted]
+                vendor_other = [p for p in vendor_other if p not in demoted]
+                missing.extend(demoted)
             if replaced:
                 _emit_bucket(replaced, f'\nℹ️ {len(replaced)} csomag LECSERÉLŐDÖTT ugyanannak a gyártónak egy másik csomagjára (az eszköz működik):')
             if vendor_other:
@@ -3803,26 +3900,35 @@ class GuiAutofixMixin:
                         # minden telepítő láb elején újra be kell állítani.
                         self._autofix_clock_gate('leg')
 
-                # 4. A szünet átmeneti feloldása a saját WU-keresésünkhöz (szüneteltetve a WU
-                # nekünk sem ad semmit). A driver-tiltás 2026-11-24 óta BENT MARAD (set_wu_pause):
-                # így az ablak perceiben az eszköztelepítő sem hozhat magától drivert a WU-ról.
-                self.emit('task_progress', {'task': 'autofix', 'log': 'Windows Update ideiglenes felébresztése a szükséges driverek lekéréséhez (a WU magától továbbra sem telepít drivert)...', 'indeterminate': True})
-                # BIZTOSÍTÉK: Teljesen letiltjuk a háttérben futó Automatikus Frissítéseket (Group Policy)
-                self._run(['reg', 'add', r'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', '/v', 'NoAutoUpdate', '/t', 'REG_DWORD', '/d', '1', '/f'])
-                self._set_wu_pause(pause=False)
+                # A LEZÁRÓ LÁB NEM KERES ÚJRA (2026-12-05), ha az ülepítő újraindítás előtti kör
+                # teljes kereséssel 0 drivert talált: azóta csak egy újraindítás történt, új
+                # telepítés nem. Hiányos keresés után viszont igen (ott ez az újrapróba).
+                if self._autofix_stats_get('settle_done') and self._autofix_stats_get('settle_search_complete'):
+                    logging.info("[AUTOFIX] Lezáró láb: az előző kör teljes kereséssel 0 drivert talált - "
+                                 "nincs új WU-/katalógus-keresés, a lezárás következik.")
+                    self.emit('task_progress', {'task': 'autofix', 'log': '✅ Az előző kör teljes kereséssel már nem talált új drivert - a lezárás következik.'})
+                    installed_count = 0
+                else:
+                    # 4. A szünet átmeneti feloldása a saját WU-keresésünkhöz (szüneteltetve a WU
+                    # nekünk sem ad semmit). A driver-tiltás 2026-11-24 óta BENT MARAD (set_wu_pause):
+                    # így az ablak perceiben az eszköztelepítő sem hozhat magától drivert a WU-ról.
+                    self.emit('task_progress', {'task': 'autofix', 'log': 'Windows Update ideiglenes felébresztése a szükséges driverek lekéréséhez (a WU magától továbbra sem telepít drivert)...', 'indeterminate': True})
+                    # BIZTOSÍTÉK: Teljesen letiltjuk a háttérben futó Automatikus Frissítéseket (Group Policy)
+                    self._run(['reg', 'add', r'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', '/v', 'NoAutoUpdate', '/t', 'REG_DWORD', '/d', '1', '/f'])
+                    self._set_wu_pause(pause=False)
 
-                # 4. Keresés és visszaépítés
-                # A finally garantálja, hogy az 5. lépés (WU letiltás/szüneteltetés visszaállítása)
-                # akkor is lefusson, ha a scan/install kivétellel elszáll - különben a WU
-                # véglegesen (NoAutoUpdate=1) letiltva maradna a gépen, ütemezett feladat nélkül,
-                # ami ezt valaha visszaállítaná.
-                try:
-                    installed_count = self._scan_and_install_wu_sync()
-                finally:
-                    # 5. Végső WU letiltás és szüneteltetés visszaállítása
-                    self._run(['reg', 'delete', r'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', '/v', 'NoAutoUpdate', '/f'])
-                    self._disable_wu_sync()
-                    self._set_wu_pause(pause=True)
+                    # 4. Keresés és visszaépítés
+                    # A finally garantálja, hogy az 5. lépés (WU letiltás/szüneteltetés visszaállítása)
+                    # akkor is lefusson, ha a scan/install kivétellel elszáll - különben a WU
+                    # véglegesen (NoAutoUpdate=1) letiltva maradna a gépen, ütemezett feladat nélkül,
+                    # ami ezt valaha visszaállítaná.
+                    try:
+                        installed_count = self._scan_and_install_wu_sync()
+                    finally:
+                        # 5. Végső WU letiltás és szüneteltetés visszaállítása
+                        self._run(['reg', 'delete', r'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', '/v', 'NoAutoUpdate', '/f'])
+                        self._disable_wu_sync()
+                        self._set_wu_pause(pause=True)
 
                 # Újraindulunk és láncolunk egy újabb telepítő lábat, ha (a) települt valami
                 # (a friss driverek új eszközöket hozhatnak elő), VAGY (b) a kört pending-reboot
@@ -3887,6 +3993,10 @@ class GuiAutofixMixin:
                     logging.info("[AUTOFIX] Záró ülepítő újraindítás: a lezárás és a jelentés a "
                                  "friss boot utáni, végleges állapoton fut le.")
                     gaps = getattr(self, '_autofix_search_gaps', None) or []
+                    # Teljes volt a keresés -> a visszatérő láb NEM keres újra (2026-12-05: a
+                    # fejlesztő gépén a lezáró láb 7,5 percig ugyanazt kereste, 0 eredménnyel).
+                    # Hiányos kereséskor a következő láb újrapróbál (lent).
+                    self._autofix_stats_set('settle_search_complete', not gaps)
                     if gaps:
                         self.emit('task_progress', {'task': 'autofix', 'log': f'\n🔄 Ebben a körben nem települt driver, DE a keresés nem volt teljes ({"; ".join(gaps)}). Újraindítás - a következő kör újra megpróbálja.'})
                     else:
@@ -4118,8 +4228,10 @@ class GuiAutofixMixin:
                     else:
                         chain_time, ok_time = chain_duration_text(chain_started)
                     if ok_time:
-                        megj = (' - a rendszeróra a lánc közben elállítódott, ezért az újraindulások '
-                                'idejét a gép bekapcsolási idejéből becsültük' if chain_time.startswith('kb.') else '')
+                        megj = (' - egy újraindulás ideje nem volt pontosan mérhető (vagy a rendszeróra '
+                                'ugrott, vagy a gép közben ki volt kapcsolva / többször indult / másik '
+                                'rendszert futtatott), ezért azt a gép bekapcsolási idejéből becsültük'
+                                if chain_time.startswith('kb.') else '')
                         self.emit('task_progress', {'task': 'autofix', 'log': f'\n⏱️ A teljes AutoFix {chain_time} alatt futott le (az indítástól, az újraindításokkal együtt{megj}).'})
                         logging.info(f"[AUTOFIX] A lánc teljes ideje: {chain_time}.")
                     else:

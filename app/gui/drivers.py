@@ -460,6 +460,20 @@ class GuiDriversMixin:
             # Post-delete scan
             is_offline = bool(target)
             is_pe = os.environ.get('SystemDrive', 'C:') == 'X:'
+            filters_failed = False
+            if success > 0 and (is_offline or not is_pe):
+                # A törölt szűrő-driver osztály-/eszköz-bejegyzése (2026-12-05, HidHide a HIDClass-on:
+                # újraindítás után nem volt billentyűzet/egér; app/filters_core.py). Másik Windows
+                # lemezén annak a registryjében (betöltve), különben a futó gépen.
+                flog = lambda m: self.emit('task_progress', {'task': 'delete', 'log': m})
+                try:
+                    from app import filters_core
+                    rep = (filters_core.clean_offline_dead_filters(self._run, target, log=flog) if is_offline
+                           else filters_core.clean_dead_filters(log=flog))
+                    filters_failed = bool(rep and rep['failed'])
+                except Exception as e:
+                    logging.warning(f"[FILTERS] A szűrő-bejegyzések ellenőrzése hibára futott: {e}", exc_info=True)
+                    flog(f'⚠️ A szűrő-driver bejegyzések ellenőrzése nem futott le ({e}).')
             if not is_offline and not is_pe and success > 0:
                 self.emit('task_progress', {'task': 'delete', 'log': 'Hardverek újraszkennelése...', 'status': 'Hardverek újraszkennelése...'})
                 self._run(['pnputil', '/scan-devices'])
@@ -490,7 +504,11 @@ class GuiDriversMixin:
                                             'status': f'Kész! Sikeres: {success}, Sikertelen: {fail} · {saved}'})
 
                 # Újraindítás ha kérték
-                if reboot and success > 0:
+                if reboot and success > 0 and filters_failed:
+                    logging.error("[DELETE] Az újraindítás elmarad: halott szűrő-bejegyzés maradt.")
+                    self.emit('task_progress', {'task': 'delete', 'log':
+                              '\n❗ Az újraindítás ELMARAD: a fenti szűrő-bejegyzés nélkül az eszközök nem indulnának el.'})
+                elif reboot and success > 0:
                     self.emit('task_progress', {'task': 'delete', 'log': '\n🔄 Újraindítás 5 másodperc múlva...'})
                     time.sleep(5)
                     self._run(['shutdown', '/r', '/t', '0', '/f'])

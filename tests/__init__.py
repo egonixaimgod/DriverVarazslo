@@ -98,3 +98,20 @@ def _no_real_audiofx_delete(*a, **k):
 
 
 _afx._delete_value = _no_real_audiofx_delete
+
+# VÉDŐHÁLÓ (2026-12-05): a szűrő-takarítás (filters_core) a VALÓDI gép eszközosztályaiba és
+# eszközeibe írna. Minden láncos újraindítás (`_reboot_or_cancel`) és a kézi törlés hívja: a
+# tesztben a gép bejegyzései helyett üres lista jön, az írás hibát dob, betöltött másik
+# Windows-registry pedig nincs.
+from app import filters_core as _flt  # noqa: E402
+
+REAL_READ_ENTRIES = _flt._read_entries
+_flt._read_entries = lambda base=_flt.LIVE_BASE: []
+_flt._mounted = lambda mount: False
+
+
+def _no_real_filter_write(*a, **k):
+    raise RuntimeError(f"Teszt NEM írhat a valódi registrybe (filters_core._write_value): {a}")
+
+
+_flt._write_value = _no_real_filter_write

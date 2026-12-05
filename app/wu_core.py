@@ -3534,7 +3534,7 @@ def _wlan_backup_ssids():
     return out
 
 
-def collect_driver_usage(run_fn, packages=None):
+def collect_driver_usage(run_fn, packages=None, full=False):
     """Melyik driver-csomagot MELYIK JELEN LÉVŐ eszköz használja.
 
     MIÉRT KELL: a törlési előnézetben a puszta INF-név (`oem37.inf`, `nvvad.inf`)
@@ -3554,10 +3554,13 @@ def collect_driver_usage(run_fn, packages=None):
 
     Visszatérés: {publikált_inf_kisbetűvel: [eszköznevek]} - változatlan alak, mert a
     lánc három hívója (törlés előtti pillanatkép, "nem jött vissza" jelentés, törlési
-    előnézet) szemantikailag is a JELENLÉVŐ eszközökre kérdez. Hibánál üres dict."""
+    előnézet) szemantikailag is a JELENLÉVŐ eszközökre kérdez. Hibánál üres dict.
+    `full=True`: a teljes csomagonkénti besorolás (a `program` mezővel is) - a törlés előtti
+    pillanatkép ebből jegyzi fel, melyik csomag programé (2026-12-05)."""
     from app.driverusage_core import collect_package_usage, present_device_map
     try:
-        return present_device_map(collect_package_usage(run_fn, packages))
+        usage = collect_package_usage(run_fn, packages)
+        return usage if full else present_device_map(usage)
     except Exception as e:
         logging.warning(f"[USAGE] A driver-eszköz leképezés lekérdezése sikertelen: {e}")
         return {}
