@@ -107,6 +107,33 @@ class ToolsInstallTest(unittest.TestCase):
         self.assertEqual((ok, fail), (0, 1))                         # az exe ugyan eltűnt, a mappa nem
         self.assertTrue(any('❌' in (d or {}).get('log', '') for e, d in self.api.events if e == 'task_progress'))
 
+    def _real_stop(self, folder, procs):
+        class G(F):
+            _stop_processes_in = GuiToolsInstallMixin._stop_processes_in
+
+            def _run(self, cmd, **k):
+                self.events.append(('run', cmd))
+                return mock.Mock(stdout='\n'.join(procs), returncode=0)
+        g = G(self.tmp)
+        names = g._stop_processes_in(folder)
+        return names, [e[1] for e in g.events if e[0] == 'run' and e[1][0] == 'taskkill']
+
+    def test_csak_a_programmappa_folyamatait_allitja_le(self):
+        # 2026-12-05: idézőjel nélküli útvonal -> üres szűrő -> a gép MINDEN folyamata leállt.
+        tc = os.path.join(self.pf86, 'Total Commander')
+        procs = [r'4|C:\Windows\System32\csrss.exe', r'612|C:\Windows\explorer.exe',
+                 r'777|%s\TOTALCMD64.EXE' % tc, r'778|%s Plus\other.exe' % tc,
+                 r'900|%s\RustDesk\rustdesk.exe' % self.pf86]
+        names, kills = self._real_stop(tc, procs)
+        self.assertEqual(names, ['TOTALCMD64.EXE'])
+        self.assertEqual(kills, [['taskkill', '/F', '/PID', '777']])
+
+    def test_program_files_gyokerre_es_idegen_mappara_semmit(self):
+        procs = [r'4|C:\Windows\System32\csrss.exe', r'777|%s\X\a.exe' % self.pf86]
+        for bad in (self.pf86, self.pf86 + '\\', os.path.join(self.tmp, 'elsewhere'), ''):
+            names, kills = self._real_stop(bad, procs)
+            self.assertEqual((names, kills), ([], []), bad)
+
     def test_refuses_folder_outside_program_files(self):
         exe = self._touch(self.tmp, 'elsewhere', 'furmark.exe')
         ok, fail, _ = self.api._uninstall_tools_sync(['furmark'], {'furmark': (exe, os.path.dirname(exe))}, {})

@@ -234,15 +234,29 @@ class GuiToolsInstallMixin:
         return None
 
     def _stop_processes_in(self, folder):
-        """A mappából futó folyamatok leállítása a törlés előtt (zárolt fájl nélkül töröl)."""
-        ps = (f"$f={_ps_quote(os.path.abspath(folder).rstrip(chr(92)) + chr(92))}; "
-              "Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($f, 'OrdinalIgnoreCase') } | "
-              "Stop-Process -Force -PassThru | ForEach-Object { $_.Name }")
-        res = self._run(['powershell', '-NoProfile', '-Command', ps], timeout=60)
-        names = [ln.strip() for ln in (res.stdout or '').splitlines() if ln.strip()]
-        if names:
-            logging.warning(f"[TOOLSINSTALL] Leállítva a törlés előtt ({folder}): {names}")
-        return names
+        """A mappából futó folyamatok leállítása a törlés előtt (zárolt fájl nélkül töröl).
+
+        2026-12-05, SAJÁT HIBA: az első változat a mappát idézőjel nélkül tette a PowerShell-
+        szűrőbe, a szűrő üres lett, és emelt jogon a gép MINDEN folyamatát leállította (a gép
+        újraindult). Most a szűrés itt, Pythonban megy, csak egy Program Files ALATTI
+        programmappára, és csak a pontosan onnan futó folyamatokat állítjuk le, PID szerint."""
+        prefix = os.path.normcase(os.path.abspath(folder)).rstrip('\\') + '\\'
+        roots = [os.path.normcase(os.path.abspath(r)).rstrip('\\') + '\\' for r in self._tools_scan_roots()]
+        if not any(prefix.startswith(r) and len(prefix) > len(r) for r in roots):
+            logging.error(f"[TOOLSINSTALL] Folyamat-leállítás megtagadva: {folder} nem egy Program Files alatti programmappa.")
+            return []
+        res = self._run(['powershell', '-NoProfile', '-Command',
+                         'Get-Process | Where-Object { $_.Path } | ForEach-Object { "$($_.Id)|$($_.Path)" }'],
+                        timeout=60)
+        hits = []
+        for ln in (getattr(res, 'stdout', '') or '').splitlines():
+            pid, _, path = ln.strip().partition('|')
+            if pid.isdigit() and path and os.path.normcase(path).startswith(prefix):
+                hits.append((pid, os.path.basename(path)))
+        for pid, name in hits:
+            logging.warning(f"[TOOLSINSTALL] Leállítás a törlés előtt: {name} (PID {pid}, {folder})")
+            self._run(['taskkill', '/F', '/PID', pid], ok_codes=(0, 128))
+        return [name for _, name in hits]
 
     def _uninstall_tools_sync(self, keys, found, records):
         """A törlés magja (a worker és a teszt hívja). Visszaad: (ok, hiba, kihagyott)."""
