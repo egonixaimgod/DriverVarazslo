@@ -226,6 +226,42 @@ def _present_devices():
     return {(n.get('id') or '').upper() for n in nodes}, names - {''}
 
 
+_SOFTWARE_ENUMS = ('ROOT\\', 'SWD\\', 'HTREE\\')
+
+
+def working_hardware(nodes):
+    """A jelenlévő, hibakód nélkül futó HARDVER-eszközök ({'id','name'}). A szoftveres (ROOT/SWD)
+    csomópontokat a törölt csomagok maguk hozták létre - az eltűnésük a „nem került vissza”
+    jelentés dolga, nem hiba."""
+    return [{'id': n['id'], 'name': _clean_dev_name(n.get('friendly') or n.get('desc')) or n['id']}
+            for n in nodes or []
+            if n.get('present') and not n.get('problem') and n.get('id')
+            and not n['id'].upper().startswith(_SOFTWARE_ENUMS)]
+
+
+def broken_since(pre_ok, nodes):
+    """A fix előtt működő eszközökből: (eltűntek, [(eszköz, hibakód)]). Ugyanaz az eszköz-azonosító
+    új példánnyal (pl. a kijelző a GPU-driver cseréje után) nem eltűnés. Tiszta függvény."""
+    by_id = {(n.get('id') or '').upper(): n for n in nodes or [] if n.get('present')}
+    stems = {}
+    for i, n in by_id.items():
+        stems.setdefault(i.rsplit('\\', 1)[0], []).append(n)
+    gone, bad = [], []
+    for d in pre_ok or []:
+        i = (d.get('id') or '').upper()
+        n = by_id.get(i)
+        if n is None:
+            twins = stems.get(i.rsplit('\\', 1)[0]) or []
+            if any(not t.get('problem') for t in twins):
+                continue
+            n = twins[0] if twins else None
+        if n is None:
+            gone.append(d)
+        elif n.get('problem'):
+            bad.append((d, n['problem']))
+    return gone, bad
+
+
 def chain_gap_seconds(last_end_wall, now_wall, uptime_s):
     """Egy újraindulás ideje: (másodperc, becsült-e). Tiszta függvény."""
     try:
@@ -744,6 +780,18 @@ class GuiAutofixMixin:
             except Exception as e:
                 logging.warning(f"[AUTOFIX] Az eszköz-driver pillanatkép nem készült el (a záró "
                                 f"regresszió-ellenőrzés kimarad): {e}")
+            # MINDEN HIBÁTLANUL MŰKÖDŐ HARDVEREZKÖZ A TÖRLÉS ELŐTT (2026-12-05, explicit user
+            # decision: *„csinald meg”*): a záró jelentés név szerint kiírja, ami előtte ment, és a
+            # végén eltűnt vagy hibakódos lett - bármi okozta (halott hivatkozás, rossz driver…).
+            try:
+                from app.win32 import enumerate_device_nodes
+                ok_devs = working_hardware(enumerate_device_nodes())
+                self._autofix_stats_set('pre_working_devices', ok_devs)
+                logging.info(f"[AUTOFIX] Törlés előtt {len(ok_devs)} hardvereszköz működött hibátlanul "
+                             f"(a lánc végén összevetjük).")
+            except Exception as e:
+                logging.warning(f"[AUTOFIX] A működő eszközök pillanatképe nem készült el (a záró "
+                                f"összevetés kimarad): {e}")
             deleted_ok = 0
             stalled_streak = 0
             failed = []     # nem törölhető csomagok (pl. használatban lévő INF) - jelentjük
@@ -2969,8 +3017,35 @@ class GuiAutofixMixin:
         except Exception as e:
             logging.warning(f"[AUTOFIX] A nem-kötő katalógus-csomagok jelentése hiba (nem kritikus): {e}")
 
+    def _emit_broken_since(self, pre_working, task_id='autofix'):
+        """Ami a fix előtt hibátlanul működött, és most eltűnt vagy hibakódos lett - név szerint."""
+        if not pre_working:
+            logging.info("[AUTOFIX] Nincs fix előtti működő-eszköz pillanatkép (régebbi build indította "
+                         "a láncot, vagy nem készült el) - a záró összevetés kimarad.")
+            return
+        try:
+            from app.win32 import enumerate_device_nodes
+            nodes = enumerate_device_nodes()
+        except Exception as e:
+            logging.warning(f"[AUTOFIX] Az eszközfa nem olvasható a záró összevetéshez: {e}")
+            self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Nem ellenőrizhető, hogy minden eszköz megvan-e, ami a fix előtt működött ({e}).'})
+            return
+        gone, bad = broken_since(pre_working, nodes)
+        logging.info(f"[AUTOFIX] Záró összevetés: a fix előtt {len(pre_working)} hardvereszköz működött; "
+                     f"eltűnt: {[d['name'] for d in gone]}, hibakódos lett: {[(d['name'], c) for d, c in bad]}")
+        if not gone and not bad:
+            self.emit('task_progress', {'task': task_id, 'log': f'✅ Mind a(z) {len(pre_working)} hardvereszköz, ami a fix előtt működött, most is megvan és hibátlanul fut.'})
+            return
+        self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(gone) + len(bad)} eszköz a fix ELŐTT még hibátlanul működött, most nem:'})
+        for d in gone:
+            self.emit('task_progress', {'task': task_id, 'log': f"   • {d['name']} - nincs meg a gépben ({d['id']})"})
+        for d, code in bad:
+            desc = PNP_ERROR_CODE_DESCRIPTIONS.get(code, f'hibakód {code}')
+            self.emit('task_progress', {'task': task_id, 'log': f"   • {d['name']} - {desc} (kód {code})"})
+        self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: ha közben kihúztál egy eszközt, az rendben van. Ha a gépben van: indítsd újra a gépet, és ha utána is így van, a "Driver Keresés és Telepítés" nézet 🔴 Hibás fülén ott a teendő - és küldd el a naplót.'})
+
     def _emit_autofix_summary(self, chain_total, pre_packages=None, task_id='autofix', no_bind=None,
-                              clock_note=None, search_gaps=None):
+                              clock_note=None, search_gaps=None, pre_working=None):
         """ZÁRÓ ÖSSZEFOGLALÓ a lánc legvégén: hány driver települt a TELJES lánc alatt,
         MELY csomagok nem kerültek vissza, mely katalógus-csomagokat nem vett át az eszköz,
         és mely eszközök maradtak hibakódosak (hogy a maradék lyuk sose legyen néma).
@@ -3018,6 +3093,7 @@ class GuiAutofixMixin:
                 self.emit('task_progress', {'task': task_id, 'log': 'Ezekhez a "Driver Keresés és Telepítés" nézet 🔴 Hibás fülén soronként ott a teendő.'})
             else:
                 self.emit('task_progress', {'task': task_id, 'log': '✅ Nem maradt hibakódos eszköz a rendszerben!'})
+            self._emit_broken_since(pre_working, task_id)
             # Egészségjelentés: mi maradt Windows-alapdriveren (a leg csendesebb hiány).
             if pnp_data is not None:
                 self._emit_driver_health(all_devs, task_id)
@@ -4128,6 +4204,7 @@ class GuiAutofixMixin:
                     # eszköz által át nem vett katalógus-csomagok (lásd _emit_catalog_no_bind).
                     no_bind = self._autofix_stats_get('catalog_no_bind') or []
                     clock_note = self._autofix_stats_get('clock_fixed')
+                    pre_working = self._autofix_stats_get('pre_working_devices')
                     # A lánc alatt telepített driverek száma. VÁLTOZÓBA MENTVE, mert a
                     # `_autofix_stats_total_and_clear()` TÖRLI a stats-fájlt - egy második
                     # hívás már 0-t adna. A napló-feltöltés (lentebb) is ezt az értéket
@@ -4135,7 +4212,8 @@ class GuiAutofixMixin:
                     chain_total = self._autofix_stats_total_and_clear()
                     self._emit_autofix_summary(chain_total,
                                                pre_packages=pre_packages, no_bind=no_bind,
-                                               clock_note=clock_note, search_gaps=search_gaps)
+                                               clock_note=clock_note, search_gaps=search_gaps,
+                                               pre_working=pre_working)
 
                     # A DRIVEREKHEZ TARTOZÓ STORE-ALKALMAZÁSOK (NVIDIA Vezérlőpult, Intel
                     # Graphics Command Center, Realtek Audio Console...) - 2026-09-27.

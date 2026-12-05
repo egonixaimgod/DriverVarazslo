@@ -430,5 +430,52 @@ class SettleLegNoSecondSearchTest(_ChainCase):
         self.assertEqual(leg2.searches, 1)
 
 
+
+KBD = r'HID\VID_046D&PID_C534&MI_00\8&2DD85851&0&0000'
+NODES_BEFORE = [
+    {'id': KBD, 'friendly': 'HID Keyboard Device', 'present': True, 'problem': 0},
+    {'id': r'PCI\VEN_10EC&DEV_8168&SUBSYS_81681849&REV_15\01000000684CE00000',
+     'desc': '@net.inf,%x%;Realtek PCIe GbE Family Controller', 'present': True, 'problem': 0},
+    {'id': r'DISPLAY\AOCA610\5&1&0&UID4352', 'friendly': 'AG276QZD2', 'present': True, 'problem': 0},
+    {'id': r'ROOT\SYSTEM\0009', 'friendly': 'Nefarius HidHide Device', 'present': True, 'problem': 0},
+    {'id': r'USB\VID_0B05&PID_190E\00E04C239987', 'friendly': 'ASUS USB-BT500', 'present': True, 'problem': 24},
+]
+
+
+class BrokenSinceTest(unittest.TestCase):
+    """A fix végén név szerint: ami előtte hibátlanul működött, és most eltűnt / hibakódos lett."""
+
+    def test_csak_a_mukodo_hardver_kerul_a_pillanatkepbe(self):
+        got = af.working_hardware(NODES_BEFORE)
+        self.assertEqual([d['name'] for d in got],
+                         ['HID Keyboard Device', 'Realtek PCIe GbE Family Controller', 'AG276QZD2'])
+
+    def test_a_hidhide_eset(self):
+        pre = af.working_hardware(NODES_BEFORE)
+        after = [dict(NODES_BEFORE[0], problem=19),                                   # billentyűzet: kód 19
+                 dict(NODES_BEFORE[2], id=r'DISPLAY\AOCA610\5&2&0&UID4353')]          # új példány = nem eltűnés
+        gone, bad = af.broken_since(pre, after)
+        self.assertEqual([d['name'] for d in gone], ['Realtek PCIe GbE Family Controller'])
+        self.assertEqual([(d['name'], c) for d, c in bad], [('HID Keyboard Device', 19)])
+
+    def test_minden_megvan(self):
+        self.assertEqual(af.broken_since(af.working_hardware(NODES_BEFORE), NODES_BEFORE), ([], []))
+
+
+class BrokenSinceReportTest(_ChainCase):
+    def test_zaro_jelentes(self):
+        pre = [{'id': KBD, 'name': 'HID Keyboard Device'}]
+        c = self.chain(('ok', 0.0))
+        with mock.patch('app.win32.enumerate_device_nodes', return_value=[]):
+            c._emit_broken_since(pre)
+        self.assertIn('a fix ELŐTT még hibátlanul működött', c.text())
+        self.assertIn('HID Keyboard Device - nincs meg', c.text())
+        c2 = self.chain(('ok', 0.0))
+        with mock.patch('app.win32.enumerate_device_nodes',
+                        return_value=[{'id': KBD, 'present': True, 'problem': 0}]):
+            c2._emit_broken_since(pre)
+        self.assertIn('Mind a(z) 1 hardvereszköz', c2.text())
+
+
 if __name__ == '__main__':
     unittest.main()
