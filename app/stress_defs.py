@@ -38,8 +38,8 @@ STRESS_TOOLS = {
     'macrium': ('Macrium Reflect 8', ['peagent.exe']),
     'treesize': ('TreeSize', ['treesize.exe']),
     'teracopy': ('TeraCopy', ['teracopy*.exe']),
-    'totalcmd': ('Total Commander', ['totalcmd64.exe']),
-    'teamviewer': ('TeamViewer', ['teamviewer.exe']),
+    'totalcmd': ('Total Commander', ['tcrun64.exe']),
+    'rustdesk': ('RustDesk', ['rustdesk*.exe']),
     'wlu': ('Windows Login Unlocker', ['wlu_x64.exe', 'wlu_x86.exe']),
 }
 

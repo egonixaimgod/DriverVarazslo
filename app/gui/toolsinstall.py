@@ -205,7 +205,9 @@ class GuiToolsInstallMixin:
                 found = self._scan_installed_tools(keys)
                 records = self._load_tool_install_records()
                 ok_count, fail_count, skip_count = self._uninstall_tools_sync(keys, found, records)
-                if fail_count == 0:
+                if ok_count == 0 and fail_count == 0:
+                    self.emit('task_complete', {'task': 'toolsinstall', 'status': 'ℹ️ Egyik kijelölt program sem volt telepítve.'})
+                elif fail_count == 0:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': f'✅ {ok_count} program törölve' + (f', {skip_count} nem volt telepítve.' if skip_count else '.')})
                 else:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': f'⚠️ {ok_count} program törölve, {fail_count} törlése nem sikerült (fut még? részletek a fenti naplóban).'})
@@ -214,6 +216,33 @@ class GuiToolsInstallMixin:
                 self.emit('task_error', {'task': 'toolsinstall', 'error': f'Hiba: {str(e)}'})
 
         self._safe_thread('toolsinstall', worker)
+
+    def _tool_vendor_uninstaller(self, folder):
+        """Ha a mappát egy GYÁRTÓI telepítő tette fel (egy Windows-eltávolító bejegyzés erre a
+        mappára mutat): (programnév, eltávolító-parancs, a csendes alak előnyben), különben None
+        - akkor a mi Program Files-másolatunk. 2026-12-05: a gyártói TeamViewer mappáját a gomb
+        egyszerűen kivágta; a futó szolgáltatás bent maradt, az eltávolítója viszont törlődött."""
+        from app import drvowner_core
+        want = os.path.normcase(os.path.abspath(folder)).rstrip('\\')
+        for e in drvowner_core._read_uninstall_entries():
+            cmd = e.get('quiet') or e.get('uninstall')
+            if not cmd:
+                continue
+            for c in (e.get('location'), os.path.dirname(drvowner_core._exe_of(e.get('uninstall') or ''))):
+                if c and os.path.normcase(os.path.abspath(c)).rstrip('\\') == want:
+                    return e.get('name'), cmd
+        return None
+
+    def _stop_processes_in(self, folder):
+        """A mappából futó folyamatok leállítása a törlés előtt (zárolt fájl nélkül töröl)."""
+        ps = (f"$f={_ps_quote(os.path.abspath(folder).rstrip(chr(92)) + chr(92))}; "
+              "Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($f, 'OrdinalIgnoreCase') } | "
+              "Stop-Process -Force -PassThru | ForEach-Object { $_.Name }")
+        res = self._run(['powershell', '-NoProfile', '-Command', ps], timeout=60)
+        names = [ln.strip() for ln in (res.stdout or '').splitlines() if ln.strip()]
+        if names:
+            logging.warning(f"[TOOLSINSTALL] Leállítva a törlés előtt ({folder}): {names}")
+        return names
 
     def _uninstall_tools_sync(self, keys, found, records):
         """A törlés magja (a worker és a teszt hívja). Visszaad: (ok, hiba, kihagyott)."""
@@ -235,8 +264,27 @@ class GuiToolsInstallMixin:
                 logging.error(f"[TOOLSINSTALL] {display_name}: a mappa nem a Program Files alatt van, nem töröljük: {folder}")
                 self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: a mappa ({folder}) nem a Program Files alatt van, nem töröltem.'})
                 continue
+            vendor = self._tool_vendor_uninstaller(folder)
+            if vendor:
+                # Gyártói telepítés: a SAJÁT eltávolítója viszi le (szolgáltatással, bejegyzéssel együtt).
+                name, cmd = vendor
+                logging.warning(f"[TOOLSINSTALL] {display_name}: gyártói telepítés ({name}) - a saját eltávolítója indul: {cmd}")
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'🗑️ {display_name}: a gyártó telepítőjével került fel - a saját eltávolítója indul (ha ablakot nyit, kövesd)...'})
+                self._run(cmd, timeout=1800, ok_codes=(0, 1641, 3010))
+                if os.path.exists(exe):
+                    fail_count += 1
+                    self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: a saját eltávolítója után is fent van (megszakítottad, vagy újraindítás kell).'})
+                    continue
+                records.pop(key, None)
+                self._save_tool_install_records(records)
+                ok_count += 1
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'✅ {display_name} eltávolítva (a saját eltávolítójával).'})
+                continue
             logging.info(f"[TOOLSINSTALL] {display_name}: törlés: {folder}")
             self.emit('task_progress', {'task': 'toolsinstall', 'log': f'🗑️ {display_name}: {folder} törlése...'})
+            stopped = self._stop_processes_in(folder)
+            if stopped:
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'   ⏹️ futott, leállítva: {", ".join(stopped)}'})
             errors = []
             shutil.rmtree(folder, onerror=lambda fn, p, ei: errors.append(f"{p}: {ei[1]}"))
             lnks = [(records.get(key) or {}).get('lnk'), os.path.join(desktop, f"{display_name}.lnk")]
@@ -247,19 +295,16 @@ class GuiToolsInstallMixin:
                         os.remove(lnk)
                     except OSError as e:
                         errors.append(f"{lnk}: {e}")
-            if os.path.exists(exe):
+            # VERDIKT: a visszaolvasás - ami bent maradt, az NEM „törölve” (4. elv).
+            if os.path.exists(exe) or os.path.exists(folder):
                 fail_count += 1
-                logging.error(f"[TOOLSINSTALL] {display_name}: az exe a törlés után is megvan ({exe}); hibák: {errors[:5]}")
-                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: nem sikerült törölni (fut a program?) - {errors[0] if errors else exe}'})
+                logging.error(f"[TOOLSINSTALL] {display_name}: a törlés után is maradt ({folder}); hibák: {errors[:5]}")
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: nem sikerült teljesen törölni, {len(errors)} fájl bent maradt ({errors[0] if errors else folder}).'})
                 continue
             records.pop(key, None)
             self._save_tool_install_records(records)
             ok_count += 1
-            if errors:
-                logging.warning(f"[TOOLSINSTALL] {display_name}: törölve, de maradt fájl: {errors[:5]}")
-                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'⚠️ {display_name}: törölve, de {len(errors)} fájl bent maradt ({errors[0]})'})
-            else:
-                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'✅ {display_name} törölve (mappa + parancsikon).'})
+            self.emit('task_progress', {'task': 'toolsinstall', 'log': f'✅ {display_name} törölve (mappa + parancsikon).'})
         return ok_count, fail_count, skip_count
 
     def _tool_source_root(self, stress_dir, exe_path):

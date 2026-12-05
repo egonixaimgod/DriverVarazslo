@@ -19,7 +19,7 @@ from app.stress_defs import STRESS_TOOLS
 
 # A Sergei-csomagokból jött, licenckulcsos (vagy nem bizonyítottan ingyenes) programok:
 # ezek NEM kerülhetnek a nyilvános GitHub-kiadásba.
-LICENSED = {'aida64', 'hdsentinel', 'treesize', 'teracopy', 'totalcmd', 'teamviewer', 'wlu',
+LICENSED = {'aida64', 'hdsentinel', 'treesize', 'teracopy', 'totalcmd', 'wlu',
             'macrium', 'partitionwizard', 'occt'}
 INTERNAL = ['smartctl', 'sumatrapdf', 'hpdriver']
 

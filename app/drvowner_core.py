@@ -170,7 +170,8 @@ def _read_uninstall_entries():
                             out.append({'name': name, 'publisher': val('Publisher'),
                                         'location': val('InstallLocation'),
                                         'icon': val('DisplayIcon'),
-                                        'uninstall': val('UninstallString')})
+                                        'uninstall': val('UninstallString'),
+                                        'quiet': val('QuietUninstallString')})
                 except OSError:
                     continue
     return out

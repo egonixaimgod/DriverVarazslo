@@ -63,13 +63,15 @@ PACKAGES = {
     # A régi stresstools.zip-ből visszavéve (2026-10-30, explicit user decision), ingyenesek:
     'gpuz': (SOURCE_GITHUB, 'GPU-Z'),
     'zentimings': (SOURCE_GITHUB, 'ZenTimings'),
+    # 2026-12-05 (explicit user decision): a TeamViewer helyett. Nyílt forrású (AGPL), a hivatalos
+    # 1.5.3-as aláírt `rustdesk-1.5.3-x86_64.exe` (SHA256 523ba0ef…ed249) egymagában a zipben.
+    'rustdesk': (SOURCE_GITHUB, 'RustDesk'),
     # A Sergei-csomagokból, licenccel vagy nem bizonyítottan ingyenes kiadásban:
     'aida64': (SOURCE_DRIVE, 'AIDA64'),
     'hdsentinel': (SOURCE_DRIVE, 'HD Sentinel'),
     'treesize': (SOURCE_DRIVE, 'TreeSize'),
     'teracopy': (SOURCE_DRIVE, 'TeraCopy'),
     'totalcmd': (SOURCE_DRIVE, 'Total Commander'),
-    'teamviewer': (SOURCE_DRIVE, 'TeamViewer'),
     'wlu': (SOURCE_DRIVE, 'Windows Login Unlocker'),
     'macrium': (SOURCE_DRIVE, 'Macrium Reflect'),
     'partitionwizard': (SOURCE_DRIVE, 'MiniTool Partition Wizard'),
