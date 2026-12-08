@@ -111,6 +111,9 @@ class GuiReportMixin:
             final_path = report_core.generate_system_report(self._run, smartctl_exe, note,
                                                             skip_system_disk=skip_system_disk, report=info)
             gen_s = time.monotonic() - t0
+            # Ami az akkuról nem mérhető, azt a technikus a lap előtt itt is lássa
+            for n in info.get('battery_notes') or []:
+                self.emit('task_progress', {'task': task, 'log': f'🔋⚠️ Akku: {n}'})
             if skip_system_disk:
                 # Ha nem tudtuk azonosítani, NEM hagytunk ki semmit - ezt ki kell mondani,
                 # különben a technikus azt hinné, a riportban nincs benne a teszt-SSD.

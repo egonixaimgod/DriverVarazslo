@@ -530,38 +530,107 @@ def parse_batteries(stdout):
         return []
     if isinstance(data, dict):  # régi PowerShell egy elemnél kibonthatja a tömböt
         data = [data]
-    out = [{'name': str(b.get('Name') or '').strip(),
-            'manufacturer': str(b.get('Manufacturer') or '').strip(),
-            'design': _int_or_none(b.get('Design')),
-            'full': _int_or_none(b.get('Full')),
-            'cycles': _int_or_none(b.get('Cycles'))}
-           for b in data if isinstance(b, dict)]
+    out = []
+    for b in data:
+        if not isinstance(b, dict):
+            continue
+        raw_full, raw_cycles = _int_or_none(b.get('Full')), _int_or_none(b.get('Cycles'))
+        wmi_full, wmi_cycles = _int_or_none(b.get('WmiFull')), _int_or_none(b.get('WmiCycles'))
+        # A 0 nem mérés (2026-12-08, Dell Latitude 7490, gyári akku: Full=0, Cycles=0;
+        # 2026-11-13, Dell Latitude 5300: valós kapacitás mellett is Cycles=0). Ilyenkor
+        # a WMI-tanú pozitív értéke számít, ha van; különben None = „nem mérhető”.
+        full = raw_full if raw_full else (wmi_full if wmi_full else None)
+        cycles = raw_cycles if raw_cycles else (wmi_cycles if wmi_cycles else None)
+        out.append({'name': str(b.get('Name') or '').strip(),
+                    'manufacturer': str(b.get('Manufacturer') or '').strip(),
+                    'design': _int_or_none(b.get('Design')) or None,
+                    'full': full,
+                    'cycles': cycles,
+                    'remaining': _int_or_none(b.get('Remaining')),
+                    'power_online': b.get('PowerOnline'),
+                    'charging': b.get('Charging')})
+        logging.info(f"[REPORT] Akku nyers: {b.get('Manufacturer')} {b.get('Name')}: batteryreport "
+                     f"Design={b.get('Design')} Full={b.get('Full')} Cycles={b.get('Cycles')} | WMI "
+                     f"FullCharged={b.get('WmiFull')} CycleCount={b.get('WmiCycles')} "
+                     f"Remaining={b.get('Remaining')} PowerOnline={b.get('PowerOnline')} "
+                     f"Charging={b.get('Charging')}")
     logging.info(f"[REPORT] Akkumulátorok: {len(out)} db - " +
                  ("; ".join(f"{b['manufacturer']} {b['name']}: gyári={b['design']} "
                             f"jelenlegi={b['full']} mWh, ciklus={b['cycles']}" for b in out) or "nincs"))
     return out
 
 
-def battery_section_html(batteries):
-    """Az akku-szekció HTML-je: egy oszlop akkunként (egy akkunál nincs fejléc-sor)."""
+def _is_portable():
+    """Hordozható gép-e (laptop/tablet) a firmware szerint; nem eldönthető → False
+    (ilyenkor a régi viselkedés: akku nélkül nincs akku-szekció)."""
+    try:
+        from app import win32
+        role = win32.platform_role()
+    except Exception as e:
+        logging.warning(f"[REPORT] A géptípus (platform role) nem olvasható: {e}")
+        return False
+    logging.info(f"[REPORT] Géptípus (platform role): {role} -> "
+                 f"{'hordozható' if role in (2, 8) else 'nem hordozható / nem eldönthető'}")
+    return role in (2, 8)
+
+
+def _unmeasured_reason(b):
+    """Miért nincs kapacitás-mérés - csak abból, amit a gép ténylegesen jelentett."""
+    r = b.get('remaining')
+    if r:
+        return f"van töltése ({r} mWh), de a gép nem jelent kapacitást"
+    if r == 0:
+        return "0 töltést jelent: lemerült vagy hibás - töltsd, és készítsd újra a riportot"
+    return "a gép nem jelent kapacitást"
+
+
+def battery_notes(batteries, laptop, failed):
+    """A technikusnak kiírandó figyelmeztetések az akkuról (a riport készítésekor)."""
+    if failed:
+        return ["az akku adatai nem olvashatók (a lekérdezés elbukott) - a lapon „nem olvasható”"]
     if not batteries:
-        return ''
+        return (["laptop, de a Windows nem lát akkumulátort - nincs a gépben, vagy nem érintkezik"]
+                if laptop else [])
+    notes = []
+    for i, b in enumerate(batteries, 1):
+        who = f"{i}. akku" if len(batteries) > 1 else "az akku"
+        if b['design'] and not b['full']:
+            notes.append(f"{who} kapacitása nem mérhető: {_unmeasured_reason(b)}")
+    return notes
+
+
+def battery_section_html(batteries, laptop=False, failed=False):
+    """Az akku-szekció HTML-je: egy oszlop akkunként (egy akkunál nincs fejléc-sor).
+
+    A lapra csak mért adat kerül (2026-12-08, explicit user decision: *„szar informaciot
+    ne irjunk rá a lapra … ha nincs benne akksi azt is írja ki”*): a 0/hiányzó kapacitás
+    „nem mérhető”, nem „0 mWh / 0%”; a ciklus-sor csak valódi (>0) számmal jelenik meg;
+    laptopon akku nélkül kiírjuk, hogy nincs akku."""
+    if not batteries:
+        if not (laptop or failed):
+            return ''
+        msg = ("⚠️ Az akku adatai nem olvashatók" if failed else
+               "⚠️ Nincs akkumulátor (a gépben nincs, vagy nem érintkezik)")
+        return f"""
+        <div class="section">
+            <h2>🔋 Akkumulátor Állapot</h2>
+            <table><tr><th>Állapot</th><td>{msg}</td></tr></table>
+        </div>"""
 
     def health(b):
-        if not b['design'] or b['full'] is None:
+        if not b['design']:
             return '<span class="badge health-Warning">nem olvasható</span>'
+        if not b['full']:
+            return (f'<span class="badge health-Warning">nem mérhető</span><br>'
+                    f'<span style="font-size:11px">{html_escape(_unmeasured_reason(b))}</span>')
         pct = round(b['full'] / b['design'] * 100)
         cls = "health-Healthy" if pct > 80 else "health-Warning" if pct > 50 else "health-Unhealthy"
         icon = "🔋" if pct >= 20 else "⚠️"
         return (f'<span style="font-size:18px; vertical-align:middle;">{icon}</span> '
                 f'<span class="badge {cls}" style="font-size:13px; padding:4px 8px;">{pct}%</span>')
 
-    def cycles(b):
-        c = b.get('cycles')
-        return "nem jelenti" if c is None else "0 (vagy a firmware nem számolja)" if c == 0 else str(c)
-
     def mwh(v):
-        return f"{v} mWh" if v is not None else "?"
+        return f"{v} mWh" if v else "nem mérhető"
 
     def row(title, cells):
         return f"<tr><th>{title}</th>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
@@ -571,6 +640,9 @@ def battery_section_html(batteries):
         head = row('', [f"<b>{i}. akku</b><br><span style='color:#888;font-size:11px'>"
                         f"{html_escape(' '.join(x for x in (b['manufacturer'], b['name']) if x))}</span>"
                         for i, b in enumerate(batteries, 1)])
+    # a firmware-ek nagy része nem számolja a ciklust (0-t ad): csak valódi számot írunk ki
+    cycle_row = (row('Töltési ciklusok', [str(b['cycles']) if b['cycles'] else '-' for b in batteries])
+                 if any(b['cycles'] for b in batteries) else '')
     title = f"🔋 Akkumulátor Állapot ({len(batteries)} db)" if len(batteries) > 1 else "🔋 Akkumulátor Állapot"
     return f"""
         <div class="section">
@@ -579,7 +651,7 @@ def battery_section_html(batteries):
                 {head}
                 {row('Gyári kapacitás', [mwh(b['design']) for b in batteries])}
                 {row('Jelenlegi max.', [mwh(b['full']) for b in batteries])}
-                {row('Töltési ciklusok', [cycles(b) for b in batteries])}
+                {cycle_row}
                 {row('Egészség', [health(b) for b in batteries])}
             </table>
         </div>"""
@@ -642,6 +714,27 @@ try {
     $list = @(foreach ($b in @($batt.BatteryReport.Batteries.Battery)) {
         if ($b) { @{Name=$b.Id; Manufacturer=$b.Manufacturer; Design=$b.DesignCapacity; Full=$b.FullChargeCapacity; Cycles=$b.CycleCount} }
     })
+    # Második tanú az akku-driver WMI-osztályaiból (2026-12-08, Dell Latitude 7490: a
+    # batteryreport Full=0-t adott). Csak EGY akkunál párosítható biztosan: több akkunál
+    # a WMI-példányok sorrendje nem bizonyíthatóan egyezik a batteryreportéval.
+    if ($list.Count -eq 1) {
+        try {
+            $st = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -ErrorAction Stop)
+            if ($st.Count -eq 1) {
+                $list[0].Remaining = $st[0].RemainingCapacity
+                $list[0].PowerOnline = $st[0].PowerOnline
+                $list[0].Charging = $st[0].Charging
+            }
+        } catch { [Console]::Error.WriteLine("BATTWMI|BatteryStatus: $_") }
+        try {
+            $fc = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop)
+            if ($fc.Count -eq 1) { $list[0].WmiFull = $fc[0].FullChargedCapacity }
+        } catch { [Console]::Error.WriteLine("BATTWMI|BatteryFullChargedCapacity: $_") }
+        try {
+            $cc = @(Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction Stop)
+            if ($cc.Count -eq 1) { $list[0].WmiCycles = $cc[0].CycleCount }
+        } catch { [Console]::Error.WriteLine("BATTWMI|BatteryCycleCount: $_") }
+    }
     ConvertTo-Json -InputObject $list -Compress
 } catch { [Console]::Error.WriteLine("BATTERR|$_") }
 finally {
@@ -649,10 +742,22 @@ finally {
 }
 """
     res_batt = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", batt_script], encoding='utf-8')
-    if 'BATTERR|' in (res_batt.stderr or ''):
-        logging.warning(f"[REPORT] Az akkumulátor-riport lekérdezése elbukott (akku-szekció kimarad): "
-                        f"{res_batt.stderr.strip()[:300]}")
+    batt_err = res_batt.stderr or ''
+    batt_failed = 'BATTERR|' in batt_err or (res_batt.returncode != 0 and not (res_batt.stdout or '').strip())
+    if batt_failed:
+        logging.warning(f"[REPORT] Az akkumulátor-riport lekérdezése elbukott: rc={res_batt.returncode}, "
+                        f"{batt_err.strip()[:300]}")
+    if 'BATTWMI|' in batt_err:
+        # csak a második tanú hiányzik - a batteryreport adata ettől még érvényes
+        logging.info(f"[REPORT] Akku WMI-tanú nem olvasható: "
+                     f"{' | '.join(l for l in batt_err.splitlines() if 'BATTWMI|' in l)[:300]}")
     batteries = parse_batteries(res_batt.stdout)
+    if not batteries and not batt_failed and (res_batt.stdout or '').strip() not in ('[]', ''):
+        batt_failed = True  # olvashatatlan JSON (parse_batteries már WARNING-ot írt)
+    laptop = _is_portable()
+    report['battery_notes'] = battery_notes(batteries, laptop, batt_failed)
+    for n in report['battery_notes']:
+        logging.warning(f"[REPORT] Akku: {n}")
 
     # Alapvető WMI hardver adatok
     ps_script = r"""
@@ -873,7 +978,7 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
     <div class="col">"""
 
     # Akku szekció ha van (minden akku egy oszlop)
-    html += battery_section_html(batteries)
+    html += battery_section_html(batteries, laptop=laptop, failed=batt_failed)
 
     html += """
         <div class="section">

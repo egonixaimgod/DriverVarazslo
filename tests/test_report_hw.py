@@ -87,13 +87,14 @@ class BatteryCyclesTest(unittest.TestCase):
         html = rc.battery_section_html(bats)
         self.assertIn("100%", html)
         self.assertNotIn("⚠️", html)
-        self.assertIn("firmware nem számolja", html)
+        # 2026-12-08: a 0 ciklus nem mérés - a ciklus-sor ilyenkor nem kerül a lapra
+        self.assertNotIn("Töltési ciklusok", html)
 
     def test_cycles_shown(self):
         html = rc.battery_section_html(rc.parse_batteries(
             '[{"Name":"A","Design":"50000","Full":"41000","Cycles":"312"}]'))
         self.assertIn("312", html)
-        self.assertIn("nem jelenti", rc.battery_section_html(rc.parse_batteries(
+        self.assertNotIn("Töltési ciklusok", rc.battery_section_html(rc.parse_batteries(
             '[{"Name":"A","Design":"50000","Full":"41000"}]')))
 
 
