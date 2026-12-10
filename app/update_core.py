@@ -78,7 +78,6 @@ SOHA nem szabad kikapcsolni (admin-jogú exe-t töltünk le)."""
 # === AUTO-IMPORTS ===
 import os
 import json
-import locale
 import subprocess
 import re
 import time
@@ -442,13 +441,77 @@ def stage_update(log, exe_url=None, expect_build=None):
     #    elromlanak, és a szkript némán nem csinál semmit. Ezért a kódlap + newline=''
     #    (a szövegmód a saját \\r\\n-jeinket \\r\\r\\n-re fordítaná, amitől a cmd nem
     #    találja meg a `goto` címkéket).
-    bat_content = build_swap_bat(new_exe, current_exe, desktop_exe, log_path)
-    logging.info(f"[UPDATE] .bat fájl írása: {bat_path} (kódlap: "
-                 f"{locale.getpreferredencoding(False)})")
-    with open(bat_path, 'w', encoding=locale.getpreferredencoding(False),
-              errors='replace', newline='') as f:
-        f.write(bat_content)
+    #
+    # 4) A 3) VÁLASZA ROSSZ VOLT (2026-12-10, terep: Lenovo 83DH, Build 457 -> 458, a
+    #    felhasználó: `C:\Users\Felhasználó`): a cmd a .bat-ot NEM az ANSI (cp1250), hanem az
+    #    OEM kódlapon (cp852) olvassa. Az `á` (cp1250: 0xE1) így `ß` lett, a `copy` rossz
+    #    útvonalra ment (`SIKERTELEN csere (asztal=0 futo=0)`), és a `start` sem találta a
+    #    programot - háromszor egymás után. Helyben mérve ugyanaz a copy cp1250-es .bat-ból
+    #    elbukik, OEM-esből sikerül. Ha egy útvonal az OEM kódlapon sem írható le, a rövid
+    #    (8.3) alakját írjuk be; ha az sincs, a cserét meg sem kíséreljük (hiba, nem csere).
+    write_swap_bat(bat_path, new_exe, current_exe, desktop_exe, log_path)
     return bat_path
+
+
+def write_swap_bat(bat_path, new_exe, current_exe, desktop_exe, log_path):
+    """A csere-.bat kiírása a cmd kódlapján (lásd a stage_update 4. pontját)."""
+    enc = bat_encoding()
+    cur_b, desk_b, new_b, log_b = (_bat_safe_path(p, enc) for p in (current_exe, desktop_exe, new_exe, log_path))
+    bat_content = build_swap_bat(new_b, cur_b, desk_b, log_b)
+    logging.info(f"[UPDATE] .bat fájl írása: {bat_path} (kódlap: {enc}; futó: {cur_b}, asztali: {desk_b})")
+    with open(bat_path, 'w', encoding=enc, errors='strict', newline='') as f:
+        f.write(bat_content)
+
+
+def bat_encoding():
+    """A kódlap, amin a cmd.exe egy .bat-ot olvas: az OEM kódlap (magyar Windowson cp852),
+    NEM az ANSI (cp1250). Ha nem kérdezhető le, 'oem' (a Python ugyanezt a kódlapot adja)."""
+    try:
+        import ctypes
+        cp = ctypes.windll.kernel32.GetOEMCP()
+        if cp:
+            return f'cp{cp}'
+    except Exception as e:
+        logging.warning(f"[UPDATE] Az OEM kódlap nem kérdezhető le ({e}) - 'oem' kodek.")
+    return 'oem'
+
+
+def _short_path(path):
+    """Egy létező fájl/mappa rövid (8.3) útvonala, vagy None."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024)
+        return buf.value if 0 < n < 1024 else None
+    except Exception:
+        return None
+
+
+def _bat_safe_path(path, enc):
+    """Az útvonal úgy, hogy a .bat-ban (az `enc` kódlapon) változatlanul olvasható legyen.
+    Ha a kódlapon nem írható le: a rövid alakja (a nem létező fájlnál a mappáé + a név);
+    ha az sem: kivétel - egy elrontott útvonallal a csere némán elbukna."""
+    if not path:
+        return path
+    try:
+        path.encode(enc)
+        return path
+    except UnicodeEncodeError:
+        pass
+    short = _short_path(path)
+    if not short:
+        folder, name = os.path.split(path)
+        sf = _short_path(folder)
+        short = os.path.join(sf, name) if sf else None
+    try:
+        if short:
+            short.encode(enc)
+            logging.warning(f"[UPDATE] Az útvonal a(z) {enc} kódlapon nem írható le, rövid alakkal: {path} -> {short}")
+            return short
+    except UnicodeEncodeError:
+        pass
+    raise Exception(f"A frissítés nem tudja kezelni ezt az útvonalat (a(z) {enc} kódlapon nem írható le, "
+                    f"rövid alakja sincs): {path}. Töltsd le kézzel a GitHubról az új exe-t.")
 
 
 def _build_from_file_version(ver):
@@ -552,8 +615,8 @@ def read_update_report():
     try:
         if not os.path.exists(path):
             return
-        with open(path, 'r', encoding=locale.getpreferredencoding(False),
-                  errors='replace') as f:
+        # a fájlt a .bat `echo`-ja írja, tehát a cmd OEM kódlapján
+        with open(path, 'r', encoding=bat_encoding(), errors='replace') as f:
             lines = [ln.strip() for ln in f if ln.strip()]
         for ln in lines:
             level = logging.warning if 'SIKERTELEN' in ln else logging.info

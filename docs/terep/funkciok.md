@@ -340,7 +340,7 @@ Vagyis **ezen a gépen EGYETLEN SMBIOS mező sem hordozza a gyártót**; az egye
 
 **Javítás:** `CreatePrintSettings` → `PageWidth/PageHeight` A4, mind a 4 margó 15 mm, `ScaleFactor` 1 (mérve utána: `210x297 mm`, 1 lap); és `_report_pdf_one_page`: 2+ lapnál ideiglenes másolat `#page-ruler{height:calc(267mm - Nmm)!important}`-tal (N = 6, 12, 20, 30, 45, 70), a riport saját igazítója kicsinyít; élőben kényszerített 2 lappal: 6 mm-nél zoom 0.806, 1 lap, a másolat törölve. Hiba csak a legkisebb lépcső után. A naplóban a lapméret is (`lapméret: 210x297 mm`). `tests/test_field_1210.py`.
 
-**Nem mérve:** a Lenovón magán a javított build. A pendrive (0,9 GB Kingston) a riport háttértárai közé került (smartctl `/dev/sdb`); erről nem döntöttünk.
+**Terepen visszamérve (Build 458, ugyanaz a Lenovo, 09:55):** `PrintToPdf … lapméret: 210x297 mm` → `oldalszáma: 2 (szűkítés: 0 mm)` → `Újra PDF 6 mm-rel kisebb` → `zoom=0.815` → `oldalszáma: 1` → nyomtató felvéve, Sumatra, `✅ Riport kinyomtatva`; a technikus szerint a lap rendben volt. **Tehát a Letter-lap NEM volt a teljes ok ezen a gépen** (az A4 mellett is 2 oldal lett): a képernyős mérés és a nyomtatási tördelés itt ~6 mm-rel eltér (a fejlesztői gépen nem); hogy miért (betűkészlet, DPI, a 946 KB-os PDF-ben beágyazott emoji-betű?), nincs mérve. A célba az újrapróbálás vitte. A pendrive (0,9 GB Kingston) a riport háttértárai közé került (smartctl `/dev/sdb`); erről nem döntöttünk.
 
 #### A RIPORT HARDVER-LISTÁI: VALÓDI GPU, RAID MÖGÖTTI SSD, AKKU-CIKLUS (2026-11-13)
 
