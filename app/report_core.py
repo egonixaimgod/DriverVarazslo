@@ -657,6 +657,42 @@ def battery_section_html(batteries, laptop=False, failed=False):
         </div>"""
 
 
+# A nyomtatott riport lapja: A4, a riport `@page`-ével egyező 15 mm-es margóval. A WebView2
+# PDF-motorja ezt KÜLÖN kapja (a CSS @page size-ot nem veszi figyelembe, alapból Letter).
+PRINT_PAGE_W_MM = 210
+PRINT_PAGE_H_MM = 297
+PRINT_MARGIN_MM = 15
+# Ha a kész PDF mégis 1 lapnál több, ennyi mm-rel kisebb hasznos lapmagassággal generáljuk
+# újra (a riport igazítója ehhez kicsinyít); az első elem a változatlan riport.
+PRINT_FIT_SHRINK_MM = (0, 6, 12, 20, 30, 45, 70)
+
+
+def with_fit_shrink(html, shrink_mm):
+    """A riport HTML-je úgy, hogy az egyoldalas igazító `shrink_mm`-rel kisebb lapmagasságra
+    mérjen (a #page-ruler magasságát írja felül; a stíluslap !important-ja a soron belüli
+    stílust is felülírja). Ha a riportban nincs vonalzó, változatlanul adja vissza (WARNING)."""
+    if 'id="page-ruler"' not in html or '</head>' not in html:
+        logging.warning("[REPORT] A riportban nincs #page-ruler / </head> - a szűkítés nem alkalmazható.")
+        return html
+    usable = PRINT_PAGE_H_MM - 2 * PRINT_MARGIN_MM
+    style = f'<style>#page-ruler {{ height: calc({usable}mm - {float(shrink_mm)}mm) !important; }}</style>'
+    return html.replace('</head>', style + '\n</head>', 1)
+
+
+def pdf_media_box(pdf_path):
+    """A PDF első MediaBox-a mm-ben ('210x297 mm'), naplózáshoz; None, ha nem olvasható."""
+    try:
+        with open(pdf_path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    m = re.search(rb'/MediaBox\s*\[\s*([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s*\]', data)
+    if not m:
+        return None
+    x0, y0, x1, y1 = (float(v) for v in m.groups())
+    return f"{(x1 - x0) * 25.4 / 72:.0f}x{(y1 - y0) * 25.4 / 72:.0f} mm"
+
+
 def pdf_page_count(pdf_path):
     """Egy PDF oldalszáma, külső csomag nélkül. Visszatérés: int, vagy None, ha nem
     állapítható meg (a nemtudás nem 1 oldal - 3. elv).

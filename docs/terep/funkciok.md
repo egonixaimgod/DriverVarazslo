@@ -332,6 +332,16 @@ Vagyis **ezen a gépen EGYETLEN SMBIOS mező sem hordozza a gyártót**; az egye
 
 **Javítás:** a `Full`/`Cycles` 0-ja `None` (nem mérés); második tanú egy akkunál a `root\wmi` (`BatteryFullChargedCapacity`, `BatteryCycleCount`, `BatteryStatus.RemainingCapacity/PowerOnline/Charging`), minden nyers érték az `[REPORT] Akku nyers:` sorba kerül; a lapon „nem mérhető” + ok a töltésből; ciklus-sor csak >0 számmal; hordozható gépen (`platform_role` 2/8) akku nélkül „Nincs akkumulátor (a gépben nincs, vagy nem érintkezik)”, elbukott lekérdezésnél „Az akku adatai nem olvashatók”; a figyelmeztetés a képernyőn is (`🔋⚠️ Akku: …`). **Ellenőrizve:** `tests/test_report_battery.py: UnmeasuredBatteryTest` (a terepi sorral; a régi kódon mind a 6 bukik), a szkript PSParser-rel (0 hiba), élőben a fejlesztői asztali gépen (`[]`, a hiányzó `root\wmi` osztály csak INFO), és egy hamis egyakkus XML-en (a terepi kimenetet adta; a WMI-mezők bekerülnek). **Nincs mérve:** valódi akkus gépen a WMI-tanú értékei — az első ilyen riport `[REPORT] Akku nyers:` sora a bizonyíték. **Visszavonva:** a 2026-11-13-i „0 → „0 (vagy a firmware nem számolja)”” kiírás (lent).
 
+#### RIPORT-PDF: LETTER LAP A WEBVIEW2-BEN, 2 OLDAL → NEM NYOMTATOTT (2026-12-10)
+
+**Terep:** Lenovo 83DH (Legion, Ryzen 7 8845HS, RTX 4060 + 780M, NVMe + bedugott 1 GB-os Kingston pendrive), Build 457, napló: `C:\DriverVarazslo\letoltott_naplok\2026-12-10 09-37 - build457 - DESKTOP-2UVVLOJ - LENOVO 83DH`. Kétszer: riport (megjegyzés nélkül) → bolti nyomtatás → `WebView2: … igazítás: zoom=0.826;removed_note_lines=4` → `PrintToPdf: eredmény=True, 946506 bájt` → `A riport PDF oldalszáma: 2` → `NEM nyomtatjuk`; a nyomtató felvételéig el sem jutott. A technikus szerint böngészőben 1 lapon kifért.
+
+**Mérve (helyben, a napló `[CMD] stdout` soraiból visszajátszott riporttal; a smartctl NVMe-kimenete a naplóban 4000 karakternél csonka, az egészség-blokkot pótoltam):** zoom=0.819 (terepen 0.826), a WebView2 PDF `MediaBox [0 0 612 792]` = **Letter**, nem A4; a riport igazítója 267 mm-re (A4 − 2×15 mm) mér. A fejlesztői gépen épp 1 lap lett, a Lenovón 2 (a különbség okát — betűkészlet/DPI — nem mértem). A headless Edge (`--print-to-pdf`) ugyanerre `210x297 mm`-t ad, tehát csak a WebView2-út volt rossz. A hibaüzenet („Rövidítsd a megjegyzést”) megjegyzés nélkül félrevezető volt.
+
+**Javítás:** `CreatePrintSettings` → `PageWidth/PageHeight` A4, mind a 4 margó 15 mm, `ScaleFactor` 1 (mérve utána: `210x297 mm`, 1 lap); és `_report_pdf_one_page`: 2+ lapnál ideiglenes másolat `#page-ruler{height:calc(267mm - Nmm)!important}`-tal (N = 6, 12, 20, 30, 45, 70), a riport saját igazítója kicsinyít; élőben kényszerített 2 lappal: 6 mm-nél zoom 0.806, 1 lap, a másolat törölve. Hiba csak a legkisebb lépcső után. A naplóban a lapméret is (`lapméret: 210x297 mm`). `tests/test_field_1210.py`.
+
+**Nem mérve:** a Lenovón magán a javított build. A pendrive (0,9 GB Kingston) a riport háttértárai közé került (smartctl `/dev/sdb`); erről nem döntöttünk.
+
 #### A RIPORT HARDVER-LISTÁI: VALÓDI GPU, RAID MÖGÖTTI SSD, AKKU-CIKLUS (2026-11-13)
 
 **Terepi bejelentés (Dell Latitude 5300, Build 414, teszt-SSD-ről, „rendszerlemez kihagyása: IGEN”):**

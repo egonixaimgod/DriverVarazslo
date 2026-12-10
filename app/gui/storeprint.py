@@ -362,6 +362,19 @@ class GuiStorePrintMixin:
                 settings = core.Environment.CreatePrintSettings()
                 settings.ShouldPrintHeaderAndFooter = False
                 settings.ShouldPrintBackgrounds = True
+                # A4 + a riport @page-margója (2026-12-10, terep: Lenovo 83DH, Build 457): a
+                # WebView2 alapból LETTER lapra (8,5x11", MediaBox 612x792) nyomtat, a CSS
+                # @page size-ot figyelmen kívül hagyja. A riport viszont A4-re (267 mm hasznos
+                # magasság) méri magát, így a telerakott riport a ~18 mm-rel alacsonyabb
+                # Letter lapon átcsúszott a 2. oldalra, és a bolti nyomtatás nem indult el.
+                settings.PageWidth = report_core.PRINT_PAGE_W_MM / 25.4
+                settings.PageHeight = report_core.PRINT_PAGE_H_MM / 25.4
+                margin_in = report_core.PRINT_MARGIN_MM / 25.4
+                settings.MarginTop = margin_in
+                settings.MarginBottom = margin_in
+                settings.MarginLeft = margin_in
+                settings.MarginRight = margin_in
+                settings.ScaleFactor = 1.0
                 box['task'] = core.PrintToPdfAsync(pdf_path, settings)
 
             win.native.Invoke(Func[Type](start_print))
@@ -370,7 +383,8 @@ class GuiStorePrintMixin:
                 logging.warning("[STOREPRINT] WebView2: a PrintToPdfAsync 60 mp alatt sem végzett.")
                 return False
             size = os.path.getsize(pdf_path) if os.path.exists(pdf_path) else 0
-            logging.info(f"[STOREPRINT] WebView2 PrintToPdf: eredmény={task.Result}, {size} bájt ({time.monotonic() - t0:.1f}s)")
+            logging.info(f"[STOREPRINT] WebView2 PrintToPdf: eredmény={task.Result}, {size} bájt, "
+                         f"lapméret: {report_core.pdf_media_box(pdf_path) or 'ismeretlen'} ({time.monotonic() - t0:.1f}s)")
             return bool(task.Result) and size > 0
         except Exception as e:
             logging.warning(f"[STOREPRINT] WebView2 PDF-generálás hiba: {e}", exc_info=True)
@@ -425,6 +439,51 @@ class GuiStorePrintMixin:
         except Exception as e:
             logging.debug(f"[STOREPRINT] A böngésző verziója nem olvasható ki: {e}")
 
+    def _report_pdf_one_page(self, report_path, pdf_path):
+        """A riport PDF-je, MINDIG 1 lapon (2026-09-25 és 2026-12-10, explicit user decision:
+        *"mindig minden esetben 1 lapra kerüljön minden"*). Visszatérés: az oldalszám (1),
+        vagy None, ha nem állapítható meg; ha 1 lapra sehogy sem fér, vagy a PDF nem készül
+        el, kivételt dob (4. elv: a verdikt a KÉSZ PDF oldalszáma).
+
+        A riport saját JS-e becsüli a kiférést a képernyős tördeléssel; a nyomtatási tördelés
+        ettől pár mm-rel eltérhet (betűkészlet, DPI, böngészőmotor). Ha a kész PDF 1 lapnál
+        több, egy ideiglenes másolatban kisebb hasznos lapmagasságot adunk a riport
+        igazítójának (report_core.with_fit_shrink), és újra PDF-et készítünk - a riport így
+        maga kicsinyít / veszi el a megjegyzés üres sorait, a beírt szöveg megmarad."""
+        fit_copy = os.path.splitext(report_path)[0] + '_print_fit.html'
+        try:
+            for shrink in report_core.PRINT_FIT_SHRINK_MM:
+                src = report_path
+                if shrink:
+                    with open(report_path, encoding='utf-8') as f:
+                        html = f.read()
+                    with open(fit_copy, 'w', encoding='utf-8') as f:
+                        f.write(report_core.with_fit_shrink(html, shrink))
+                    src = fit_copy
+                    logging.info(f"[STOREPRINT] Újra PDF {shrink} mm-rel kisebb hasznos lapmagassággal: {fit_copy}")
+                if not self._html_to_pdf(src, pdf_path):
+                    raise Exception(
+                        "A riport PDF-be alakítása sikertelen (a böngészőmotor nem hozta létre a PDF-et). "
+                        "A riport HTML-je megnyitható és onnan kézzel is nyomtatható: "
+                        f"{report_path}")
+                pages = report_core.pdf_page_count(pdf_path)
+                logging.info(f"[STOREPRINT] A riport PDF oldalszáma: {pages} (szűkítés: {shrink} mm, "
+                             f"lapméret: {report_core.pdf_media_box(pdf_path) or 'ismeretlen'})")
+                if pages is None or pages <= 1:
+                    return pages
+                logging.warning(f"[STOREPRINT] A riport {pages} oldalas lett {shrink} mm-es szűkítéssel - újra, kisebben.")
+            logging.error(f"[STOREPRINT] A riport a legnagyobb ({report_core.PRINT_FIT_SHRINK_MM[-1]} mm-es) "
+                          f"szűkítéssel is {pages} oldalas - NEM nyomtatjuk ({pdf_path})")
+            raise Exception(
+                f"A riport {pages} oldalas lett 1 helyett, és kicsinyítve sem fért 1 lapra - NEM nyomtattam ki. "
+                f"A PDF megnézhető: {pdf_path}")
+        finally:
+            if os.path.exists(fit_copy):
+                try:
+                    os.remove(fit_copy)
+                except OSError as e:
+                    logging.warning(f"[STOREPRINT] Az ideiglenes riport-másolat nem törölhető ({fit_copy}): {e}")
+
     def print_via_store_printer(self):
         """A legutóbb generált Rendszer Riport kinyomtatása a Microstore bolti hálózati
         nyomtatójára, egyetlen kattintással. Ha a nyomtató még nincs felvéve a Windows
@@ -465,24 +524,7 @@ class GuiStorePrintMixin:
             # 1/b) HTML -> PDF a nyomtató felvétele ELŐTT (2026-11-28): ha ez bukik, ne
             # menjen el 2 perc a nyomtató felvételére és levételére (terep, Build 441).
             pdf_path = os.path.splitext(report_path)[0] + '_print.pdf'
-            if not self._html_to_pdf(report_path, pdf_path):
-                raise Exception(
-                    "A riport PDF-be alakítása sikertelen (a böngészőmotor nem hozta létre a PDF-et). "
-                    "A riport HTML-je megnyitható és onnan kézzel is nyomtatható: "
-                    f"{report_path}"
-                )
-
-            # A riport SOSEM lehet 2 oldalas (2026-09-25, explicit user decision).
-            # A riport saját JS-e becsüli a kiférést; a verdikt viszont a KÉSZ PDF
-            # oldalszáma (4. elv) - egy átlógó megjegyzés-rész nem mehet ki papírra.
-            pages = report_core.pdf_page_count(pdf_path)
-            logging.info(f"[STOREPRINT] A riport PDF oldalszáma: {pages}")
-            if pages is not None and pages > 1:
-                logging.error(f"[STOREPRINT] A riport {pages} oldalas lett - NEM nyomtatjuk ({pdf_path})")
-                raise Exception(
-                    f"A riport {pages} oldalas lett 1 helyett - NEM nyomtattam ki, mert a riportnak "
-                    f"mindig 1 lapon kell lennie. Rövidítsd a megjegyzést, és generáld újra. "
-                    f"A PDF megnézhető: {pdf_path}")
+            pages = self._report_pdf_one_page(report_path, pdf_path)
             if pages is None:
                 logging.warning("[STOREPRINT] A riport PDF oldalszáma nem állapítható meg - nyomtatás ellenőrzés nélkül.")
 
