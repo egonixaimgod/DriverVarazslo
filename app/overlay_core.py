@@ -38,6 +38,7 @@ Tiszta mag: a futtató `run` paraméter (tesztből csonkolható)."""
 import json
 import logging
 import os
+import re
 import sys
 
 from app.common import _ps_quote
@@ -130,8 +131,76 @@ def startup_reason(argv, nodes_fn):
         return 'a GPU-driver állapota nem eldönthető'
 
 
+# Az RTSS profilja a WebView2 motorjára: injektálás (hooking) kikapcsolva. Ugyanaz, amit az
+# RTSS a saját `ProfileTemplates\msedge.exe.cfg` / `chrome.exe.cfg` sablonjában gyárilag ad.
+WEBVIEW_PROFILE = 'msedgewebview2.exe.cfg'
+_HOOK_OFF_RE = re.compile(r'^\s*EnableHooking\s*=\s*0\s*$', re.MULTILINE | re.IGNORECASE)
+_HOOK_LINE_RE = re.compile(r'^(\s*EnableHooking\s*=\s*)\S*', re.MULTILINE | re.IGNORECASE)
+
+
+def _read_text(path):
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return f.read()
+
+
+def ensure_webview_exclusion(dirs=None):
+    """Az RTSS NE injektáljon a WebView2-be (2026-12-16, explicit user decision: *„indulaskor
+    mindig minden esetben zarja ki az rtss overlay … nem kell a programomba rtss overlay
+    amugyse”*). Terep (a fejlesztő gépe, Build 461, működő GPU-driverrel): a WebView2 böngésző-
+    folyamata `0xC0000005`-tel az `RTSSHooks64.dll`-ben (RTSS 7.3.5) omlott össze, fekete/fehér
+    ablak; a WebView2 Runtime előző nap frissült 159-re. Az RTSS a Chrome-ot és az Edge-et
+    gyárilag kizárja (sablon), a WebView2-t nem.
+
+    Minden RTSS-mappában létrehozza / javítja a `Profiles\\msedgewebview2.exe.cfg`-t
+    (`[Hooking] EnableHooking=0`); a fájl többi sorához nem nyúl. Verdikt: a visszaolvasás.
+    Visszatérés: {'changed': [útvonal…], 'problems': [szöveg…]}. Soha nem dob."""
+    out = {'changed': [], 'problems': []}
+    if dirs is None:
+        dirs = overlay_installed()
+    for d in dirs:
+        if 'rivatuner' not in d.lower():
+            continue
+        path = os.path.join(d, 'Profiles', WEBVIEW_PROFILE)
+        try:
+            old = _read_text(path) if os.path.exists(path) else None
+            if old is not None and _HOOK_OFF_RE.search(old):
+                logging.info(f"[OVERLAY] Az RTSS WebView2-kizárása már megvan: {path}")
+                continue
+            if old is None:
+                new = '[Hooking]\nEnableHooking=0\n'
+            elif _HOOK_LINE_RE.search(old):
+                new = _HOOK_LINE_RE.sub(lambda m: m.group(1) + '0', old)
+            else:
+                new = old.rstrip('\r\n') + '\n[Hooking]\nEnableHooking=0\n'
+            logging.info(f"[OVERLAY] Az RTSS WebView2-kizárásának írása: {path} "
+                         f"({'új fájl' if old is None else 'EnableHooking -> 0'})")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(new)
+            if not _HOOK_OFF_RE.search(_read_text(path)):
+                raise OSError('a visszaolvasott fájlban nincs EnableHooking=0')
+            out['changed'].append(path)
+        except Exception as e:
+            logging.warning(f"[OVERLAY] Az RTSS WebView2-kizárása nem írható ({path}): {e}", exc_info=True)
+            out['problems'].append(f"Az RTSS kizárása a programból nem sikerült ({e}) - "
+                                   f"ha a felület fekete/fehér lesz, zárd be az RTSS-t.")
+    return out
+
+
 def run_at_startup(argv=None):
     """Indulási belépési pont (`driver_tool.py`, emelt jogon, a felület ELŐTT). Soha nem dob."""
+    global STARTUP_RESULT
+    excl = ensure_webview_exclusion()
+    try:
+        STARTUP_RESULT = _run_at_startup(argv)
+    except Exception as e:  # a _run_at_startup maga is elkap mindent; ez csak védőháló
+        logging.warning(f"[OVERLAY] Az indulási ellenőrzés kivételt dobott: {e}", exc_info=True)
+        STARTUP_RESULT = {'skipped': False, 'ok': False, 'changed': [], 'problems': [str(e)]}
+    STARTUP_RESULT['problems'] = list(STARTUP_RESULT.get('problems') or []) + excl['problems']
+    return STARTUP_RESULT
+
+
+def _run_at_startup(argv=None):
     global STARTUP_RESULT
     try:
         from app.common import default_run
@@ -152,7 +221,7 @@ def run_at_startup(argv=None):
 
 def startup_notice_text(result):
     """A felületi/CLI-értesítés szövege, vagy None, ha nincs mit mondani."""
-    if not result or result.get('skipped') or not (result.get('changed') or result.get('problems')):
+    if not result or not (result.get('changed') or result.get('problems')):
         return None
     sorok = []
     if result.get('changed'):
