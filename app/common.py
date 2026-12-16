@@ -161,6 +161,22 @@ def logon_gui_retry_args(argv):
     return list(argv) + [GUI_RETRY_FLAG]
 
 
+# Ennyi mp-en belül bezáruló bejelentkezéskori ablak, amiben munka sem indult = nem a
+# technikus zárta be (a fix lábain senki nem ül a gép előtt).
+GUI_QUICK_CLOSE = 60
+
+
+def logon_quick_close(argv, seconds_open, task_busy):
+    """Igaz, ha egy bejelentkezéskori indítás (fix-láb / WU-befejezés) ablaka a felület
+    feljötte után gyorsan, munka nélkül zárult be - ezt ugyanúgy kell kezelni, mint ha a
+    felület fel sem jött volna (újrapróbálás, utána CLI). Terep 2026-12-16 (a fejlesztő
+    B450M-je, Build 462, `--resume-step1`): a DOM kész után 1 mp-cel az ablak dump és
+    Windows-hiba nélkül bezárult, a program kilépett, a lánc a következő bejelentkezésig
+    állt. Az ok NEM ismert (ugyanaz a tünet, mint 2026-11-23-án a Lenovo T14-en)."""
+    return (any(f in argv for f in LOGON_LAUNCH_FLAGS) and not task_busy
+            and seconds_open < GUI_QUICK_CLOSE)
+
+
 class TolerantConsoleWriter:
     """A konzol kimenete (sys.stdout/stderr), amibe írni SOSEM dob kivételt.
 
@@ -1013,6 +1029,11 @@ _CALL_LOG_EXCLUDE = {
     # `log_machine_map` INFO-n kártyánként, DEBUG-on csomagonként INDOKKAL naplóz, és a
     # kivételt a metódus maga kapja el és naplózza WARNING-gal, teljes veremmel.
     '_build_machine_map',
+    # A közös felderítés és a DISM-zár belső segédjei (2026-12-16): a teljes ctx-et / a
+    # csomaglistát adják vissza; a saját döntésüket naplózzák ([SHARED-SCAN], [MACHINEMAP]),
+    # a kifelé látható hívás (`get_driver_usage`, `_get_third_party_drivers`) [CALL]-naplózott.
+    '_build_machine_map_uncached', '_shared_scan', '_shared_usage_context',
+    '_shared_boot_protection', '_get_third_party_drivers_once',
 
     # HARMADSZOR UGYANAZ: a 2026-09-27-i szétbontás új lépés-függvényei (2026-09-28, MÉRVE a
     # Build 344-es ASRock-lánc naplóján: 1,86 MB, 25 perc, 6 láb):

@@ -16,6 +16,12 @@ from app.wu_core import export_drivers_backup
 # === /AUTO-IMPORTS ===
 
 
+def _pkg_key(pkgs):
+    """Egy csomaglista azonosítója a közös felderítéshez: (published, original) párok."""
+    return tuple(sorted(((p.get('published') or '').strip().lower(), (p.get('original') or '').strip().lower())
+                        for p in (pkgs or []) if isinstance(p, dict)))
+
+
 class GuiDriversMixin:
     """Driverek kezelése nézet: listázás (online/offline) és törlés. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
@@ -104,7 +110,7 @@ class GuiDriversMixin:
             # önmagában 15-77 mp, és pontosan ugyanazt adná, ami a képernyőn van
             # (ugyanaz a fogás, mint a törlési előnézetnél).
             pkgs = [d for d in (known_drivers or []) if isinstance(d, dict) and d.get('published')]
-            ctx = duc.collect_usage_context(self._run, pkgs or None)
+            ctx = self._shared_usage_context(pkgs or None)
             usage = ctx['usage'] if ctx else {}
             counts = duc.summarize_counts(usage)
             if not usage:
@@ -130,9 +136,9 @@ class GuiDriversMixin:
         törölhető”*). UGYANAZ a döntés, amit az 1 kattintásos fix törlése használ
         (`wu_core._collect_boot_path_protection`). EZ NEM SZŰRŐ: a kézi törlés továbbra is
         mindent töröl, amit a technikus kipipál (1. elv) - csak kimondjuk a kockázatot."""
-        from app.wu_core import _collect_boot_path_protection, BOOT_MODE_TEXT
+        from app.wu_core import BOOT_MODE_TEXT
         try:
-            _infs, chain, detected = _collect_boot_path_protection(self._run)
+            _infs, chain, detected = self._shared_boot_protection()
         except Exception as e:
             logging.warning(f"[BOOT-PROTECT] A Driverek nézet boot-felderítése elbukott: {e}", exc_info=True)
             return None
@@ -152,6 +158,50 @@ class GuiDriversMixin:
         A térkép hibája SOHA nem viheti el a használat-besorolást: ha itt valami elszáll,
         a táblázat a régi (használat szerinti) csoportosítással működik tovább, és a
         felület kimondja, hogy a térkép nem készült el."""
+        # A közös felderítésen (`_shared_usage_context`) a térkép is egyszer készül csomaglistánként.
+        mm_cache = (ctx or {}).setdefault('_mm', {}) if isinstance(ctx, dict) else {}
+        mm_key = _pkg_key(pkgs)
+        if mm_key in mm_cache:
+            logging.info("[MACHINEMAP] A gép-térkép a közös felderítésből (már elkészült ugyanerre a csomaglistára).")
+            return mm_cache[mm_key]
+        out = self._build_machine_map_uncached(ctx, pkgs)
+        if out.get('machine') is not None:
+            mm_cache[mm_key] = out
+        return out
+
+    # A Driverek nézet és a fix ablaka (törlési előnézet) UGYANAZT a felderítést kéri, szinte
+    # ugyanabban a pillanatban (2026-12-16, explicit user decision: „a fix ablaka ne számoljon
+    # kétszer”; terep, Dell Latitude 7490: a két hívás egymás mellett percekig számolt). Ezért a
+    # második hívó megvárja az elsőt, és SHARED_SCAN_TTL mp-ig annak eredményét kapja - de csak
+    # ugyanarra a csomaglistára, és csak amíg a DriverStore nem változott (`driver_store_gen`).
+    # Bukott felderítést (None) nem őrzünk meg. A fix lábai külön folyamatok: mindig frissek.
+    SHARED_SCAN_TTL = 120
+
+    def _shared_scan(self, name, key, compute):
+        locks = self.__dict__.setdefault('_shared_scan_locks', {})
+        lock = locks.setdefault(name, threading.Lock())
+        with lock:
+            hit = self.__dict__.setdefault('_shared_scan_vals', {}).get(name)
+            if hit and hit[0] == key and time.monotonic() - hit[1] < self.SHARED_SCAN_TTL:
+                logging.info(f"[SHARED-SCAN] {name}: a {time.monotonic() - hit[1]:.0f} mp-es közös "
+                             f"felderítés eredménye (nem számolunk újra).")
+                return hit[2]
+            val = compute()
+            if val is not None:
+                self._shared_scan_vals[name] = (key, time.monotonic(), val)
+            return val
+
+    def _shared_usage_context(self, pkgs):
+        from app import driverusage_core as duc
+        key = (self.driver_store_gen(), _pkg_key(pkgs))
+        return self._shared_scan('usage', key, lambda: duc.collect_usage_context(self._run, pkgs))
+
+    def _shared_boot_protection(self):
+        from app.wu_core import _collect_boot_path_protection
+        return self._shared_scan('boot', (self.driver_store_gen(),),
+                                 lambda: _collect_boot_path_protection(self._run))
+
+    def _build_machine_map_uncached(self, ctx, pkgs):
         nodes = (ctx or {}).get('raw', {}).get('nodes')
         if not nodes:
             logging.warning("[MACHINEMAP] Nincs eszközfa (a használat-felderítés a "
@@ -253,7 +303,16 @@ class GuiDriversMixin:
         `verify_failed_installs`): ha egy telepítés utáni lekérdezés régi listát kapna, a
         chain néma hamis eredményt hozna - pontosan az a hibaosztály, amit ez a projekt
         mindenhol üldöz. A rövid TTL csak másodlagos védőháló arra az esetre, ha valami
-        rajtunk kívül (Windows Update, egy másik program) írná a DriverStore-t."""
+        rajtunk kívül (Windows Update, egy másik program) írná a DriverStore-t.
+
+        EGYIDEJŰ HÍVÁSOK (2026-12-16): a Driverek nézet betöltése és a fix ablaka a fix indításakor
+        másodpercen belül ugyanazt kérte (terep, Dell G15: két DISM 7 mp különbséggel). A zár
+        miatt a második megvárja az elsőt, és a fenti gyorsítótárból kapja ugyanazt - egy
+        közbeni módosítás a gyorsítótárat eldobja, egy bukott lekérdezés nem kerül bele."""
+        with self.__dict__.setdefault('_dv_query_lock', threading.Lock()):
+            return self._get_third_party_drivers_once(problems)
+
+    def _get_third_party_drivers_once(self, problems=None):
         now = time.monotonic()
         cached = getattr(self, '_dv_cache', None)
         if cached and (now - cached[0]) < drivers_core.DRIVER_LIST_TTL:

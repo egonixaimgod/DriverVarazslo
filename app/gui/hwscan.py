@@ -307,6 +307,11 @@ def bind_unchanged_note(name, installed_inf, pnp_id, pnp_out, cur_is_ours=False)
 # Dóra_PC, Realtek ALC1220). Ezért ez az emlék:
 #   - CSAK SOROKAT ADÓ, TELJES (rendezett, minden lapja lejött) választ tart meg; nullát,
 #     hibát, korlátozott lapot SOHA - az üres kulcsot minden kör újra megkérdezi;
+#   - SZŰKÍTVE 2026-12-16 (explicit user decision): a katalógus KIFEJEZETT "nincs találat"
+#     lapja (`ctl00_catalogBody_noResultText`, korlátozás-jelölő NÉLKÜL, rendezett, nem
+#     gyanús) is megmarad (`empty`), mert a lánc 2-3. katalógus-körében ~150 ilyen kérdés
+#     ment ki újra. A korlátozott lapon nincs `noResultText` (mérve, `THROTTLED_HTML`), a
+#     `searchString`-only üres lap és minden hiba továbbra is újrakérdeződik;
 #   - CSAK az 1 kattintásos fix láncában él (a kézi szken mindig tiszta lappal keres);
 #   - a lánc A lábán és a lánc végén törlődik, és CATALOG_CHAIN_MEM_MAX_AGE-nél régebbit
 #     (félbehagyott lánc) nem használunk.
@@ -334,7 +339,7 @@ def catalog_chain_mem_load(now=None):
     """{'created', 'rows': {kulcs: {'rows', 'n'}}, 'hwids': {guid: [..]}} vagy egy üres,
     friss emlék. Olvashatatlan / elavult / más verziójú fájl = üres (és WARNING/INFO)."""
     now = time.time() if now is None else now
-    empty = {'v': CATALOG_CHAIN_MEM_VERSION, 'created': now, 'rows': {}, 'hwids': {}}
+    empty = {'v': CATALOG_CHAIN_MEM_VERSION, 'created': now, 'rows': {}, 'hwids': {}, 'empty': {}}
     p = catalog_chain_mem_path()
     try:
         with open(p, 'r', encoding='utf-8') as f:
@@ -355,6 +360,7 @@ def catalog_chain_mem_load(now=None):
     mem['rows'] = {k: v for k, v in (mem.get('rows') or {}).items()
                    if isinstance(v, dict) and v.get('rows')}
     mem['hwids'] = {k: v for k, v in (mem.get('hwids') or {}).items() if v}
+    mem['empty'] = {k: 1 for k in (mem.get('empty') or {})}
     return mem
 
 
@@ -1811,10 +1817,15 @@ try {
                     self._catalog_rows_cache()[cache_key] = {'t': now, 'rows': [list(r) for r in rows],
                                                              'n': ent.get('n') or len(rows)}
                     self._cat_chain_hits = getattr(self, '_cat_chain_hits', 0) + 1
+                elif cache_key in chain.get('empty', {}):
+                    # A katalógus ebben a láncban kifejezetten "nincs találat"-ot mondott (2026-12-16).
+                    rows = []
+                    self._catalog_rows_cache()[cache_key] = {'t': now, 'rows': [], 'n': 0}
+                    self._cat_chain_empty_hits = getattr(self, '_cat_chain_empty_hits', 0) + 1
                 else:
                     rows = None
-            if rows:
-                self._catalog_note_total(cache_key, len(rows), ent.get('n'))
+            if rows is not None:
+                self._catalog_note_total(cache_key, len(rows), ent.get('n') if rows else 0)
                 return rows
         base = ('https://www.catalog.update.microsoft.com/Search.aspx?q='
                 + urllib.parse.quote(hwid))
@@ -1979,6 +1990,9 @@ try {
                 self._cat_rows_dirty = True
                 if chain is not None and rows:
                     chain['rows'][cache_key] = {'rows': [list(r) for r in rows], 'n': total}
+                elif (chain is not None and not rows and 'ctl00_catalogBody_noResultText' in html
+                      and CATALOG_THROTTLE_MARK not in html):
+                    chain.setdefault('empty', {})[cache_key] = 1
         return rows
 
     def _catalog_rows_elsewhere(self, hwid, cache_key, now):
@@ -2820,10 +2834,12 @@ try {
         # A LÁNCON BELÜLI EMLÉK (2026-12-15, lásd CATALOG_CHAIN_MEM_FILE): csak a fix láncában.
         self._cat_chain = catalog_chain_mem_load() if self._catalog_chain_mode() else None
         self._cat_chain_hits = 0
+        self._cat_chain_empty_hits = 0
         if self._cat_chain is not None:
             logging.info(f"[CATALOG] Láncon belüli emlék: {len(self._cat_chain['rows'])} kulcs és "
                          f"{len(self._cat_chain['hwids'])} részletlap-lista a lánc korábbi köreiből "
-                         f"(csak sorokat adó válaszok; nullát nem tartunk meg).")
+                         f"és {len(self._cat_chain.get('empty') or {})} kifejezett „nincs találat” kulcs "
+                         f"(korlátozott lapot és hibát nem tartunk meg).")
 
         # ÉLŐ VISSZAJELZÉS (2026-08-29, explicit user decision). Ez a kör a szken leghosszabb
         # szakasza: 90+ eszköz, eszközönként max 4 HTTP-lekérdezés, 10 szálon - percekig tart.
@@ -2964,7 +2980,9 @@ try {
         logging.info(f"[CATALOG] A kör katalógus-forgalma: {snap['sent']} keresés, ebből {snap['throttled']} "
                      f"korlátozott válasz" + (f"; ütem a végén {snap['interval']:.1f} mp / keresés" if snap['interval'] else
                                                " (a katalógus nem korlátozott)") + "."
-                     + (f" A lánc korábbi köreiből {self._cat_chain_hits} kulcs válasza jött (nem kellett újrakérdezni)."
+                     + (f" A lánc korábbi köreiből {self._cat_chain_hits} kulcs válasza jött, és "
+                        f"{getattr(self, '_cat_chain_empty_hits', 0)} kulcsra a katalógus már kimondta, hogy "
+                        f"nincs találat (nem kellett újrakérdezni)."
                         if self._cat_chain is not None else ""))
         if self._cat_chain is not None:
             with _CATALOG_ROWS_LOCK, _CATALOG_HWIDS_LOCK:

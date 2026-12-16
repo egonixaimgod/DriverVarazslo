@@ -46,7 +46,7 @@ from app.wu_core import _export_net_driver_backup
 from app.wu_core import _restore_net_driver_backup
 from app.wu_core import detect_wifi_state
 from app.wu_core import collect_driver_usage
-from app.driverusage_core import collect_usage_context, summarize_counts, USAGE_UNKNOWN, present_device_map
+from app.driverusage_core import summarize_counts, USAGE_UNKNOWN, present_device_map
 from app.wu_core import _parse_driver_version
 from app.wu_core import _iso_date_or_none
 from app.wu_core import STORAGE_RISK_CLASSES
@@ -1171,6 +1171,12 @@ class GuiAutofixMixin:
         # gyorsítótára ugyanazt tudja (wu_core.wu_cache_search_ok). Biztosíték: ha a
         # gyorsítótáras kör "nincs több" eredményt ad, a WU-köröket CSAK egy online megerősítés
         # zárhatja le; az utolsó kör mindig online.
+        # Az utolsó WU-kör eszközlistája és telepített-driver állapota, HA az a kör semmit nem
+        # telepített (a „nincs több” kilépés): a katalógus-zárókör ezt használja újra, mert
+        # közte és a zárókör között semmi nem változtat a gépen (2026-12-16, explicit user
+        # decision: ugyanazt ne kérdezze le feleslegesen; terep: Dell G15, lábanként 2 WMI-
+        # lekérdezés másodpercekkel a WU-kör ugyanilyen lekérdezései után).
+        clean_snapshot = None
         wu_online_sig = None          # az utolsó SIKERES online keresés eszköz-azonosítói
         wu_confirm_online = False     # a következő kör kötelezően online (megerősítés)
 
@@ -1178,6 +1184,7 @@ class GuiAutofixMixin:
             if getattr(self, '_cancel_flag', False):
                 break
             self.emit('task_progress', {'task': task_id, 'log': f'\n--- DRIVER KERESÉS KÖR: {loop_idx} / {max_loops} ---'})
+            round_inst = None
             self.emit('task_progress', {'task': task_id, 'log': 'Új eszközök szkennelése PnP Util-lal...', 'indeterminate': True})
             self._run(['pnputil', '/scan-devices'])
             time.sleep(10)
@@ -1296,7 +1303,7 @@ class GuiAutofixMixin:
                 matches, wu_by_uid, getattr(self, '_autofix_allow_firmware', False))
             for d in fw_skipped:
                 self.emit('task_progress', {'task': task_id, 'log': f'🛡️ [KIHAGYVA] {d["title"]} - {d["reason"]}'})
-            installed_info = self._get_installed_driver_info()
+            installed_info = round_inst = self._get_installed_driver_info()
             matches, downgrades = _filter_wu_downgrades(matches, wu_by_uid, installed_info)
             for d in downgrades:
                 self.emit('task_progress', {'task': task_id, 'log': f'[KIHAGYVA] {d.get("label", "Downgrade-védelem")}: {d["title"]} - {d["reason"]}'})
@@ -1350,6 +1357,7 @@ class GuiAutofixMixin:
                     self.emit('task_progress', {'task': task_id, 'log': '✅ Szerveren nincs újabb valós illesztőprogram.'})
                     self.emit('task_progress', {'task': task_id, 'log': 'Minden elérhető driver telepítve! Keresési lánc befejezve.'})
                     logging.info("[AUTOFIX-WU] A WU keresés lefutott és nem ajánl több drivert - a WU körök lezárulnak.")
+                clean_snapshot = (pnp_data, round_inst)   # ez a kör semmit nem telepített
                 break
 
             self.emit('task_progress', {'task': task_id, 'log': f'✅ Telepítendő driverek száma: {len(matched_updates)}'})
@@ -1547,7 +1555,12 @@ class GuiAutofixMixin:
 
         try:
             if not getattr(self, '_cancel_flag', False):
-                pnp_data = self._query_pnp_devices()
+                if clean_snapshot and clean_snapshot[0] is not None:
+                    pnp_data = clean_snapshot[0]
+                    logging.info("[AUTOFIX] Katalógus-zárókör: az eszközlista az utolsó WU-körből (az óta semmi "
+                                 "nem települt) - nem kérdezzük le újra.")
+                else:
+                    pnp_data = self._query_pnp_devices()
                 devices_now = _filter_wu_scan_devices(pnp_data) if pnp_data is not None else devices_to_check
                 if pnp_data is None:
                     self.emit('task_progress', {'task': task_id, 'log':
@@ -1593,7 +1606,12 @@ class GuiAutofixMixin:
                 # A kiválasztás a KÖZÖS wu_core.mark_generic_replace_candidates-szel megy,
                 # pontosan úgy, ahogy a manuális szkennél (app/gui/hwscan.py) - a tároló-
                 # vezérlők és a videokártya szándékosan ki vannak zárva, lásd ott.
-                inst_info = self._get_installed_driver_info()
+                if clean_snapshot and clean_snapshot[1]:
+                    inst_info = clean_snapshot[1]
+                    logging.info("[AUTOFIX] Katalógus-zárókör: a telepített driverek állapota az utolsó WU-körből "
+                                 "(az óta semmi nem települt) - nem kérdezzük le újra.")
+                else:
+                    inst_info = self._get_installed_driver_info()
                 # A két kockázati kapcsoló ezt a kört is vezérli (2026-07-28): korábban a
                 # generikus->gyári csere SAJÁT osztály-tiltólistával dolgozott, amiben a
                 # tároló és a firmware fixen benne volt - vagyis a felhasználó akkor sem
@@ -3328,7 +3346,7 @@ class GuiAutofixMixin:
                 # ninja-eset (távoli asztal drivere, eszköz-csomópont nélkül) maradna
                 # láthatatlan. A térkép hibája SOSEM viheti el a besorolást (a
                 # `_build_machine_map` maga kapja el és naplózza).
-                ctx = collect_usage_context(self._run, drivers)
+                ctx = self._shared_usage_context(drivers)   # közös a Driverek nézettel (2026-12-16)
                 if not ctx:
                     return {}, {'machine': None,
                                 'machine_error': 'A használat-felderítés nem futott le, a gép felépítése nem rajzolható ki.'}
@@ -3340,7 +3358,7 @@ class GuiAutofixMixin:
                 f_usage = pool.submit(_usage_and_map)
                 f_printer = pool.submit(collect_printer_packages, self._run, drivers)
                 f_wifi = pool.submit(collect_wifi_protection, self._run)
-                f_boot = pool.submit(_collect_boot_path_protection, self._run)
+                f_boot = pool.submit(self._shared_boot_protection)
                 usage, mm_out = f_usage.result()
                 printer_pkgs = f_printer.result()
                 wifi_infs, wifi_state = f_wifi.result()

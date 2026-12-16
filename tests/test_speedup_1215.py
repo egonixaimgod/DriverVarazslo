@@ -16,7 +16,7 @@ from unittest import mock
 
 import tests  # noqa: F401
 from tests.test_clock import _ChainCase
-from tests.test_field_1129 import ROW_HTML, REAL_EMPTY_HTML, EMPTY_HTML, HWID, _Resp, quiet
+from tests.test_field_1129 import ROW_HTML, REAL_EMPTY_HTML, EMPTY_HTML, THROTTLED_HTML, HWID, _Resp, quiet
 from app import wu_core
 from app.common import CommandResult
 from app.gui import autofix as af
@@ -64,16 +64,39 @@ class ChainMemTest(unittest.TestCase):
         self.assertEqual(rows2, rows)
         self.assertEqual(cat2._cat_chain_hits, 1)
 
-    def test_nulla_soha_nem_kerul_az_emlekbe(self):
-        # A Dóra_PC-s hiba osztálya: egy eltett "0 sor" vitte el a Realtek-drivert.
-        for empty in (REAL_EMPTY_HTML, EMPTY_HTML):
-            cat = _Cat()
-            rows, _ = self._fetch(cat, [empty])
-            self.assertEqual(rows, [])
-            self.assertEqual(cat._cat_chain['rows'], {}, empty)
-            hw.catalog_chain_mem_save(cat._cat_chain)
-            _, n = self._fetch(_Cat(), [ROW_HTML])
-            self.assertEqual(n, 1)                       # a következő kör újra megkérdezi
+    def test_bizonytalan_nulla_nem_kerul_az_emlekbe(self):
+        # A Dóra_PC-s hiba osztálya: egy eltett hamis "0 sor" vitte el a Realtek-drivert.
+        # A csak `searchString`-et mutató üres lap nem kifejezett "nincs találat" -> újrakérdezzük.
+        cat = _Cat()
+        rows, _ = self._fetch(cat, [EMPTY_HTML])
+        self.assertEqual(rows, [])
+        self.assertEqual((cat._cat_chain['rows'], cat._cat_chain['empty']), ({}, {}))
+        hw.catalog_chain_mem_save(cat._cat_chain)
+        _, n = self._fetch(_Cat(), [ROW_HTML])
+        self.assertEqual(n, 1)                           # a következő kör újra megkérdezi
+
+    def test_a_korlatozott_lapon_nincs_nincs_talalat_jelolo(self):
+        # Erre épül, hogy a korlátozott lap (a Dóra-hiba oka) sosem kerülhet az `empty`-be.
+        self.assertNotIn('noResultText', THROTTLED_HTML)
+        self.assertIn(hw.CATALOG_THROTTLE_MARK, THROTTLED_HTML)
+
+    def test_kifejezett_nincs_talalat_a_lancon_belul_megmarad(self):
+        # 2026-12-16, explicit user decision: a katalógus kimondott "nincs találat"-ját a lánc
+        # további körei nem kérdezik újra; új lánc (A láb) tiszta lappal indul.
+        cat = _Cat()
+        rows, _ = self._fetch(cat, [REAL_EMPTY_HTML])
+        self.assertEqual(rows, [])
+        self.assertEqual(cat._cat_chain['rows'], {})
+        self.assertEqual(len(cat._cat_chain['empty']), 1)
+        hw.catalog_chain_mem_save(cat._cat_chain)
+        cat2 = _Cat()
+        rows2, n2 = self._fetch(cat2, [])
+        self.assertEqual((rows2, n2, cat2._cat_chain_empty_hits), ([], 0, 1))
+        hw.catalog_chain_mem_clear('új lánc indul')
+        _, n3 = self._fetch(_Cat(), [ROW_HTML])
+        self.assertEqual(n3, 1)
+        _, n4 = self._fetch(_Cat(busy='hwscan'), [ROW_HTML])   # a kézi szken sosem használja
+        self.assertEqual(n4, 1)
 
     def test_kezi_szken_tiszta_lappal(self):
         cat = _Cat()

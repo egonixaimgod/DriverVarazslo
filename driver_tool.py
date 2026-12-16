@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 462
+BUILD_NUMBER = 463
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -36,6 +36,7 @@ from app.common import (
     GUI_RETRY_DELAY,
     is_admin,
     logon_gui_retry_args,
+    logon_quick_close,
     relaunch_detached,
     resource_path,
     _app_data_dir,
@@ -698,16 +699,25 @@ if __name__ == "__main__":
         gui_attempt_begin(gui_signature)
         logging.info("[MAIN] webview.start() hívása... (ez a natívan is elszállható szakasz; "
                      "ha a napló itt ér véget, a felület omlott össze)")
+        gui_started_at = time.monotonic()
         webview.start(func=on_start, debug=False)
+        gui_open_sec = time.monotonic() - gui_started_at
         # webview.start() visszatért - ellenőrizzük hogy sikeres volt-e
         if not _webview_ready.is_set() or _webview_error.is_set():
             gui_failed = True
             logging.info("[MAIN] GUI nem indult el sikeresen, CLI mód következik...")
             gui_attempt_failed_cleanly('a webview.start() felület nélkül tért vissza')
+        elif logon_quick_close(sys.argv[1:], gui_open_sec, getattr(api, '_task_busy', None)):
+            # Fix-láb / WU-befejezés ablaka gyorsan, munka nélkül zárult be (2026-12-16):
+            # nem a technikus zárta be - ugyanaz az út, mint ha a felület fel sem jött volna.
+            gui_failed = True
+            logging.warning(f"[MAIN] A bejelentkezéskori indítás ablaka {gui_open_sec:.1f} mp után, "
+                            f"munka nélkül bezárult (nincs összeomlás-jelzés) - nem a technikus "
+                            f"zárta be, újrapróbálás következik.")
         else:
             # A BEZÁRÁS IS NAPLÓZANDÓ (2026-12-03, Lenovo 80XR, Build 447): a szken közben bezárult
             # ablak után a napló némán véget ért, így nem dönthető el, bezárták-e vagy összeomlott.
-            logging.info(f"[MAIN] A felület ablaka bezárult - kilépés (futó feladat: "
+            logging.info(f"[MAIN] A felület ablaka bezárult - kilépés ({gui_open_sec:.0f} mp után; futó feladat: "
                          f"{getattr(api, '_task_busy', None) or 'nincs'}; "
                          f"élő szálak: {[t.name for t in threading.enumerate() if not t.daemon or t.name.startswith(('task-', 'hw-'))]}).")
     except Exception as e:
