@@ -97,7 +97,14 @@ AUTOFIX_MAX_DELETE_ROUNDS = 3
 # driver is frissülhet - a WU ilyet nem ajánl, mert szerinte az eszköz rendben van.
 # Ára: eszközönként max 4 HTTP-lekérdezés a katalógus felé (10 szálon, ~1 perc egy
 # átlagos gépen). A _catalog_find_driver verzió-kapuja miatt downgrade-et nem hozhat.
-AUTOFIX_DEEP_CATALOG = True
+# 2026-12-16 ÓTA KI (explicit user decision: *„ha kapott third party drivert a gép és nem
+# az alap windowsos driveren megy … elértem a célom … az hogy MENNYIRE uj a driver ki a
+# faszt erdekel”*): a 30 napos terepi naplókban a zárókör 77-145 eszközéből 16-67 (15-50%)
+# volt ilyen "mély" eszköz, és a katalógus láncon­ként 10-25 percet vitt el a korlátozás
+# miatt. A hibakódos és a Windows-alapdriveres eszközök keresése marad (12. fejezet); a WU
+# továbbra is minden eszközt megkérdez; a kézi szken "Meglévő driverekhez is keres újabbat"
+# pipája változatlan.
+AUTOFIX_DEEP_CATALOG = False
 
 # Hány TELEPÍTŐ láb futhat egy láncban (a pending-reboot miatti újraindításokkal együtt).
 # A lánc önmagát láncolja tovább, amíg települ valami vagy reboot van függőben, és a

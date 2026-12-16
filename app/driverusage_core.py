@@ -348,11 +348,37 @@ def extension_nodes(inf_hwids, nodes):
     ids = [h for h in (inf_hwids or []) if '&CC_' not in str(h).upper()]
     if not ids:
         return []
-    from app.wu_core import _hwid_matches
+    from app.wu_core import _hwid_matches, _hwid_tokens
+    # INDEX (2026-12-16): a régi "minden INF-azonosító x minden eszköz-azonosító" ciklus
+    # Dell-méretű adaton (2160 csomópont, 15 kiegészítő INF) 112 mp volt egy erős gépen,
+    # terepen ~4 perc a Driverek nézetben és ugyanennyi a gép-térképen. A `_hwid_matches`
+    # csak pontos egyezésre vagy azonos buszon részhalmazra mond igent, ezért elég azokat
+    # az INF-azonosítókat megnézni, amelyek (a) szövegre egyeznek, (b) legkisebb tokenje
+    # az eszköz-azonosítóban van (INF ⊆ eszköz), vagy (c) tartalmazzák az eszköz-
+    # azonosító egy tokenjét (eszköz ⊆ INF). A döntést továbbra is a `_hwid_matches` hozza.
+    exact, by_first, by_tok = {}, {}, {}
+    for i in ids:
+        exact.setdefault(str(i).strip().upper(), []).append(i)
+        tk = _hwid_tokens(i)
+        if tk:
+            by_first.setdefault((tk[0], min(tk[1])), []).append(i)
+            for t in tk[1]:
+                by_tok.setdefault((tk[0], t), []).append(i)
+
+    def _cands(x):
+        out = list(exact.get(str(x).strip().upper(), ()))
+        tk = _hwid_tokens(x)
+        if tk:
+            bus, toks = tk
+            for t in toks:
+                out.extend(by_first.get((bus, t), ()))
+            out.extend(min((by_tok.get((bus, t), ()) for t in toks), key=len))
+        return out
+
     out = []
     for n in nodes or []:
         dev_ids = list(n.get('hwids') or []) + list(n.get('compat') or [])
-        if dev_ids and any(_hwid_matches(i, x) for i in ids for x in dev_ids):
+        if dev_ids and any(_hwid_matches(i, x) for x in dev_ids for i in _cands(x)):
             out.append(n)
     return out
 

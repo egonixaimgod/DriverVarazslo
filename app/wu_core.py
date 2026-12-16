@@ -2673,27 +2673,19 @@ try {
         if ($_.Manufacturer) { $out.Providers += "$($_.Manufacturer)" }
     }
 } catch {}
-try {
-    $devs = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -in @('Printer','PrintQueue','Image') }
-    foreach ($d in $devs) {
-        try {
-            $inf = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_DriverInfPath' -ErrorAction SilentlyContinue).Data
-            if ($inf) { $out.Infs += "$inf" }
-            $prov = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_DriverProvider' -ErrorAction SilentlyContinue).Data
-            if ($prov) { $out.Providers += "$prov" }
-        } catch {}
-    }
-} catch {}
 $out | ConvertTo-Json -Compress
 """
 
+# A jelenlévő nyomtató/szkenner eszközök osztályai (az eszközfából olvasva).
+_PRINTER_NODE_CLASSES = {'printer', 'printqueue', 'image'}
 
-def _collect_printer_protection(run_fn, drivers=None):
+
+def _collect_printer_protection(run_fn, drivers=None, node_fn=None):
     """Összegyűjti, hogy a gépen JELENLÉVŐ nyomtatási/szkennelési komponensek ténylegesen
     melyik driver-csomagokat használják. Visszatérés: (védett INF-nevek halmaza kisbetűvel,
     pl. {'oem113.inf'}, érintett nyomtató-gyártó kulcsszavak halmaza). Forrás: minden felvett
     nyomtató drivere (Get-PrinterDriver InfPath) + minden jelenlévő Printer/PrintQueue/Image
-    eszköz aktív INF-je és szolgáltatója. Hiba esetén üres halmazok - olyankor csak a
+    eszköz aktív INF-je (az eszközfából; `node_fn` teszteléshez cserélhető). Hiba esetén üres halmazok - olyankor csak a
     hagyományos osztály-alapú védelem él.
 
     `drivers`: ha a hívó átadja a csomaglistát, a védett halmazba bekerül minden csomag,
@@ -2725,9 +2717,24 @@ def _collect_printer_protection(run_fn, drivers=None):
             for kw in PRINTER_VENDOR_KEYWORDS:
                 if kw in pl:
                     printing_vendors.add(kw)
-        logging.info(f"[PRINTER-PROTECT] Védett INF-ek: {sorted(protected_infs)}, nyomtató-gyártók: {sorted(printing_vendors)}")
     except Exception as e:
         logging.warning(f"[PRINTER-PROTECT] Védett lista gyűjtése sikertelen (marad az osztály-alapú védelem): {e}")
+    # A jelenlévő Printer/PrintQueue/Image eszközök INF-je AZ ESZKÖZFÁBÓL (2026-12-16):
+    # ugyanaz a `DEVPKEY_Device_DriverInfPath`, amit korábban a PowerShell eszközönként
+    # `Get-PnpDeviceProperty`-vel kérdezett le - egy Dell Latitude 7490-en a lekérdezés
+    # 54-57 mp volt (kétszer, párhuzamosan), az eszközfa 0,2-0,4 mp.
+    try:
+        if node_fn is None:
+            from app.win32 import enumerate_device_nodes as node_fn
+        for n in node_fn() or []:
+            if n.get('present') and (n.get('cls') or '').strip().lower() in _PRINTER_NODE_CLASSES:
+                base = os.path.basename(str(n.get('inf') or '')).strip().lower()
+                if base.endswith('.inf'):
+                    protected_infs.add(base)
+    except Exception as e:
+        logging.warning(f"[PRINTER-PROTECT] Az eszközfa olvasása sikertelen (a jelenlévő nyomtatók "
+                        f"INF-je kimarad, a driverből felismerés fut): {e}", exc_info=True)
+    logging.info(f"[PRINTER-PROTECT] Védett INF-ek: {sorted(protected_infs)}, nyomtató-gyártók: {sorted(printing_vendors)}")
     # A CSOMAGBÓL FELISMERT nyomtatók (bedugott nyomtató nélkül is) - lásd a docstringet.
     if drivers:
         try:
@@ -2763,7 +2770,34 @@ def collect_printer_packages(run_fn, drivers):
     megmarad, de már csak naplóz: azon az alapon védeni, hogy a csomag GYÁRTÓJÁNAK van
     nyomtatója a gépen, mérve 70 fölösleges csomagot hozott (a teljes Samsung
     telefon-driver készlet: modemek, ADB, hálókártyák, COM-portok, kamera, MTP), és
-    NULLA valódi nyomtató-komponenst - azokat mind a fenti három jel fogta meg."""
+    NULLA valódi nyomtató-komponenst - azokat mind a fenti három jel fogta meg.
+
+    ÖSSZEVONT HÍVÁS (2026-12-16): a Driverek nézet szűrője és a fix törlési előnézete
+    ugyanabban a pillanatban, ugyanarra a csomaglistára kérdezi (terep, Dell Latitude 7490:
+    két párhuzamos, egyenként 55-67 mp-es felderítés). Az azonos futtatóval és azonos
+    csomaglistával érkező hívás megvárja az elsőt, és PRINTER_MEMO_TTL mp-ig annak
+    eredményét kapja. A fix törlő lába külön folyamat, mindig frissen kérdez."""
+    key = (run_fn, tuple(sorted(((d.get('published') or '').strip().lower(),
+                                 (d.get('original') or '').strip().lower(), d.get('class', ''))
+                                for d in drivers or [])))
+    with _PRINTER_MEMO_LOCK:
+        hit = _PRINTER_MEMO.get(key)
+        if hit and time.monotonic() - hit[0] < PRINTER_MEMO_TTL:
+            logging.info(f"[PRINTER] {len(hit[1])} nyomtató-csomag (az előző, {time.monotonic() - hit[0]:.0f} mp-es "
+                         f"felderítés eredménye, ugyanarra a {len(drivers or [])} csomagra).")
+            return set(hit[1])
+        out = _collect_printer_packages_uncached(run_fn, drivers)
+        _PRINTER_MEMO.clear()
+        _PRINTER_MEMO[key] = (time.monotonic(), frozenset(out))
+        return out
+
+
+PRINTER_MEMO_TTL = 120
+_PRINTER_MEMO = {}
+_PRINTER_MEMO_LOCK = threading.Lock()
+
+
+def _collect_printer_packages_uncached(run_fn, drivers):
     protected_infs, _printing_vendors = _collect_printer_protection(run_fn, drivers)
     out = set()
     for d in drivers or []:
