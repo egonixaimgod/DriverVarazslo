@@ -397,6 +397,34 @@ def query_pnp_devices(run):
     return None
 
 
+def pnp_id_signature(pnp_data):
+    """A jelenlévő eszközök MINDEN azonosítója (példány, hardver-, kompatibilis), nagybetűsen.
+    Ebből látszik, jelent-e meg új eszköz (vagy új azonosító) két WU-keresés között."""
+    sig = set()
+    for d in (pnp_data if isinstance(pnp_data, list) else [pnp_data] if pnp_data else []):
+        if not isinstance(d, dict):
+            continue
+        for key in ('PNPDeviceID', 'HardwareID', 'CompatibleID'):
+            v = d.get(key)
+            for x in (v if isinstance(v, list) else [v]):
+                if x:
+                    sig.add(str(x).upper())
+    return sig
+
+
+def wu_cache_search_ok(online_sig, pnp_data):
+    """Szabad-e a WU-t a HELYI gyorsítótárából kérdezni (2026-12-15, explicit user decision).
+
+    Igen, ha ugyanebben a lábban (újraindítás nélkül) már volt SIKERES online keresés, és
+    azóta egyetlen új azonosító sem jelent meg: a WU a szerveren az eszközök azonosítóira
+    párosít, tehát ugyanarra az azonosító-halmazra a gyorsítótár ugyanazokat a csomagokat
+    ismeri. Új eszköz (pl. egy busz-driver után felbukkanó gyerek-eszköz) -> online.
+    `online_sig` None (még nem volt online keresés) / elbukott eszközlista -> online."""
+    if online_sig is None or not pnp_data:
+        return False
+    return pnp_id_signature(pnp_data) <= online_sig
+
+
 def _filter_wu_scan_devices(pnp_data):
     """A WU_PNP_QUERY_PS JSON kimenetéből kiszűri a driver-kereséshez érdemi eszközöket
     (virtuális/ROOT/ignorált osztályok nélkül, HWID szerint deduplikálva) és kategorizálja őket."""

@@ -298,6 +298,83 @@ def bind_unchanged_note(name, installed_inf, pnp_id, pnp_out, cur_is_ours=False)
             f"{installed_inf}, ez így helyes).")
 
 
+# A LÁNCON BELÜLI KATALÓGUS-EMLÉK (2026-12-15, explicit user decision: *„az első kettőt
+# csináld meg”* - a 2026-11-29-i „nincs gyorsítótár” szabály SZŰKÍTÉSE, nem visszavonása).
+# Mérve 11 terepi láncon (Build 415-459): a gyorsítótár megszüntetése (Build 444) óta a
+# katalógus-keresés láncon­ként 2-6 percről 10-25 percre nőtt (470-1030 kérés, rendszeres
+# korlátozással), mert a lánc MINDEN köre és lába újrakérdezi ugyanazokat a kulcsokat.
+# A régi 6 órás tár hibája egy ELTETT NULLA volt (a korlátozott lapot "0 sor"-nak vette;
+# Dóra_PC, Realtek ALC1220). Ezért ez az emlék:
+#   - CSAK SOROKAT ADÓ, TELJES (rendezett, minden lapja lejött) választ tart meg; nullát,
+#     hibát, korlátozott lapot SOHA - az üres kulcsot minden kör újra megkérdezi;
+#   - CSAK az 1 kattintásos fix láncában él (a kézi szken mindig tiszta lappal keres);
+#   - a lánc A lábán és a lánc végén törlődik, és CATALOG_CHAIN_MEM_MAX_AGE-nél régebbit
+#     (félbehagyott lánc) nem használunk.
+CATALOG_CHAIN_MEM_FILE = 'catalog_lanc_emlek.json'
+CATALOG_CHAIN_MEM_MAX_AGE = 12 * 3600
+CATALOG_CHAIN_MEM_VERSION = 1
+
+
+def catalog_chain_mem_path():
+    return os.path.join(_app_data_dir(), CATALOG_CHAIN_MEM_FILE)
+
+
+def catalog_chain_mem_clear(why):
+    """A láncon belüli katalógus-emlék törlése (a lánc elején és végén). Naplózva."""
+    p = catalog_chain_mem_path()
+    try:
+        if os.path.exists(p):
+            logging.info(f"[CATALOG] A láncon belüli katalógus-emlék törlése ({why}): {p}")
+            os.remove(p)
+    except OSError as e:
+        logging.warning(f"[CATALOG] A láncon belüli katalógus-emlék nem törölhető ({p}): {e}")
+
+
+def catalog_chain_mem_load(now=None):
+    """{'created', 'rows': {kulcs: {'rows', 'n'}}, 'hwids': {guid: [..]}} vagy egy üres,
+    friss emlék. Olvashatatlan / elavult / más verziójú fájl = üres (és WARNING/INFO)."""
+    now = time.time() if now is None else now
+    empty = {'v': CATALOG_CHAIN_MEM_VERSION, 'created': now, 'rows': {}, 'hwids': {}}
+    p = catalog_chain_mem_path()
+    try:
+        with open(p, 'r', encoding='utf-8') as f:
+            mem = json.load(f)
+    except FileNotFoundError:
+        return empty
+    except Exception as e:
+        logging.warning(f"[CATALOG] A láncon belüli katalógus-emlék olvashatatlan ({e}) - üresen indulunk.")
+        return empty
+    if not isinstance(mem, dict) or mem.get('v') != CATALOG_CHAIN_MEM_VERSION:
+        logging.info("[CATALOG] A láncon belüli katalógus-emlék más formátumú - üresen indulunk.")
+        return empty
+    age = now - float(mem.get('created') or 0)
+    if not (0 <= age < CATALOG_CHAIN_MEM_MAX_AGE):
+        logging.info(f"[CATALOG] A láncon belüli katalógus-emlék {age / 3600:.1f} órás (vagy az óra "
+                     f"ugrott) - nem használjuk, üresen indulunk.")
+        return empty
+    mem['rows'] = {k: v for k, v in (mem.get('rows') or {}).items()
+                   if isinstance(v, dict) and v.get('rows')}
+    mem['hwids'] = {k: v for k, v in (mem.get('hwids') or {}).items() if v}
+    return mem
+
+
+def catalog_chain_mem_save(mem):
+    """Atomikus írás (ideiglenes fájl + os.replace): egy összeomlás nem hagy csonka JSON-t."""
+    p = catalog_chain_mem_path()
+    tmp = p + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(mem, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        return True
+    except OSError as e:
+        logging.warning(f"[CATALOG] A láncon belüli katalógus-emlék nem írható ({p}): {e} - a következő "
+                        f"kör újra lekérdez (lassabb, de helyes).")
+        return False
+
+
 def _remove_legacy_cache(path):
     """A 2026-11-29 előtti lemez-gyorsítótár (`catalog_rows.json` / `catalog_hwids.json`)
     törlése - a saját, eldobható fájlunk; naplózva, a törlés előtt megnevezve."""
@@ -1348,7 +1425,7 @@ class GuiHwScanMixin:
     def _wu_window_path(self):
         return os.path.join(_app_data_dir(), 'wu_search_window.json')
 
-    def _search_wu_api(self):
+    def _search_wu_api(self, online=True):
         """A WU-keresés, SZÜNETELTETETT gépen ideiglenesen feloldott szüneteltetéssel.
 
         MÉRVE (2026-09-27): szüneteltetve a WUA a program kérdésére is letagadja a
@@ -1358,14 +1435,18 @@ class GuiHwScanMixin:
         ilyenkor nincs dolga: ott a szüneteltetés addigra már fel van oldva."""
         win = wusettings_core.open_search_window(self._wu_window_path())
         try:
-            return self._search_wu_api_inner()
+            return self._search_wu_api_inner(online)
         finally:
             wusettings_core.close_search_window(win, self._wu_window_path())
 
-    def _search_wu_api_inner(self):
-        logging.info("[WU_API] _search_wu_api() indult...")
+    def _search_wu_api_inner(self, online=True):
+        # online=False (2026-12-15): a WUA HELYI gyorsítótárából keres (`$Searcher.Online`), a
+        # szerver megkérdezése nélkül - CSAK a lánc egy lábán belül, ha azóta nem jelent meg új
+        # eszköz (lásd wu_core.wu_cache_search_ok). Ugyanaz a mechanizmus, amit a telepítő szkript
+        # 2026-10-21 óta használ (mérve 1,1 mp az online 12,8-68 mp helyett, azonos találatokkal).
+        logging.info(f"[WU_API] _search_wu_api() indult ({'online' if online else 'a WU helyi gyorsítótárából'})...")
         try:
-            ps_cmd = r"""
+            ps_cmd = ("$WuOnline = " + ('$true' if online else '$false') + "\n") + r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {
     $Session = New-Object -ComObject Microsoft.Update.Session
@@ -1376,6 +1457,7 @@ try {
     } catch { [Console]::Error.WriteLine("WUSVC_ERR|" + ('0x{0:X8}' -f $_.Exception.HResult) + "|" + $_.Exception.Message) }
     $Searcher.ServerSelection = 3
     $Searcher.ServiceID = "7971f918-a847-4430-9279-4a52d1efe18d"
+    $Searcher.Online = $WuOnline
     $Result = $Searcher.Search("IsInstalled=0 and Type='Driver'")
     # OPCIONÁLIS (BrowseOnly=1) driverek KIFEJEZETT keresése (2026-09-27). Hogy az alap-
     # feltétel tartalmazza-e őket, a fejlesztői gépen NEM volt mérhető (0 frissítés), ezért
@@ -1642,6 +1724,13 @@ try {
     # ------------------------------------------------------------------
     # A katalógus-sorok gyorsítótára (lásd CATALOG_ROWS_TTL fenti indoklását)
     # ------------------------------------------------------------------
+    def _catalog_chain_mode(self):
+        """Az 1 kattintásos fix láncában fut-e a kör: CSAK a futó feladat neve dönt (GUI és CLI
+        `_safe_thread` is állítja). A `resume_*` jelzőt szándékosan NEM nézzük: az a folyamat
+        végéig igaz marad, így a lánc után ugyanabban az ablakban indított kézi szken is az
+        emléket használná - a kézi szken viszont mindig tiszta lappal keres."""
+        return getattr(self, '_task_busy', None) == 'autofix'
+
     def _catalog_rows_store_path(self):
         return os.path.join(_app_data_dir(), 'catalog_rows.json')
 
@@ -1711,6 +1800,22 @@ try {
         # SUBSYS-kulcsán, élőben 16 sor) a lánc minden további lábára és a kézi szkenre is
         # átvitt, és a Realtek-driver nem jött vissza. A memóriában eltett válaszok CSAK a
         # gyanús-üres ellenőrzéshez kellenek (`_catalog_rows_elsewhere`), sorokat nem adnak vissza.
+        # KIVÉTEL (2026-12-15): a fix LÁNCÁN BELÜL a korábbi körök SOROKAT ADÓ, teljes válasza
+        # (lásd CATALOG_CHAIN_MEM_FILE). Nulla sosem kerül bele, tehát egy üres kulcs itt nem talál.
+        chain = getattr(self, '_cat_chain', None)
+        if chain is not None:
+            with _CATALOG_ROWS_LOCK:
+                ent = chain['rows'].get(cache_key)
+                if ent and ent.get('rows'):
+                    rows = [tuple(r) for r in ent['rows']]
+                    self._catalog_rows_cache()[cache_key] = {'t': now, 'rows': [list(r) for r in rows],
+                                                             'n': ent.get('n') or len(rows)}
+                    self._cat_chain_hits = getattr(self, '_cat_chain_hits', 0) + 1
+                else:
+                    rows = None
+            if rows:
+                self._catalog_note_total(cache_key, len(rows), ent.get('n'))
+                return rows
         base = ('https://www.catalog.update.microsoft.com/Search.aspx?q='
                 + urllib.parse.quote(hwid))
 
@@ -1872,6 +1977,8 @@ try {
                 self._catalog_rows_cache()[cache_key] = {'t': now, 'rows': [list(r) for r in rows],
                                                          'n': total}
                 self._cat_rows_dirty = True
+                if chain is not None and rows:
+                    chain['rows'][cache_key] = {'rows': [list(r) for r in rows], 'n': total}
         return rows
 
     def _catalog_rows_elsewhere(self, hwid, cache_key, now):
@@ -2009,6 +2116,9 @@ try {
                 ids = ent.get('ids') or None
                 if ids:
                     return list(ids)
+            chain = getattr(self, '_cat_chain', None)
+            if chain is not None and chain['hwids'].get(guid):
+                return list(chain['hwids'][guid])
         html = self._catalog_detail_page(guid, ssl_ctx)
         if not html:
             return None
@@ -2060,6 +2170,9 @@ try {
                 self._catalog_hwids_cache()[guid] = {'t': time.time(), 'ids': ids,
                                                      'v': CATALOG_HWIDS_SCHEMA}
                 self._cat_hwids_dirty = True
+                chain = getattr(self, '_cat_chain', None)
+                if chain is not None:
+                    chain['hwids'][guid] = list(ids)
         return ids or None
 
     # ------------------------------------------------------------------
@@ -2704,6 +2817,13 @@ try {
             self._cat_hwids = {}
         self._catalog_detail_cache = {}
         catalog_pace_reset()
+        # A LÁNCON BELÜLI EMLÉK (2026-12-15, lásd CATALOG_CHAIN_MEM_FILE): csak a fix láncában.
+        self._cat_chain = catalog_chain_mem_load() if self._catalog_chain_mode() else None
+        self._cat_chain_hits = 0
+        if self._cat_chain is not None:
+            logging.info(f"[CATALOG] Láncon belüli emlék: {len(self._cat_chain['rows'])} kulcs és "
+                         f"{len(self._cat_chain['hwids'])} részletlap-lista a lánc korábbi köreiből "
+                         f"(csak sorokat adó válaszok; nullát nem tartunk meg).")
 
         # ÉLŐ VISSZAJELZÉS (2026-08-29, explicit user decision). Ez a kör a szken leghosszabb
         # szakasza: 90+ eszköz, eszközönként max 4 HTTP-lekérdezés, 10 szálon - percekig tart.
@@ -2843,7 +2963,13 @@ try {
         snap = catalog_pace_snapshot()
         logging.info(f"[CATALOG] A kör katalógus-forgalma: {snap['sent']} keresés, ebből {snap['throttled']} "
                      f"korlátozott válasz" + (f"; ütem a végén {snap['interval']:.1f} mp / keresés" if snap['interval'] else
-                                               " (a katalógus nem korlátozott)") + ".")
+                                               " (a katalógus nem korlátozott)") + "."
+                     + (f" A lánc korábbi köreiből {self._cat_chain_hits} kulcs válasza jött (nem kellett újrakérdezni)."
+                        if self._cat_chain is not None else ""))
+        if self._cat_chain is not None:
+            with _CATALOG_ROWS_LOCK, _CATALOG_HWIDS_LOCK:
+                snapshot = json.loads(json.dumps(self._cat_chain))
+            catalog_chain_mem_save(snapshot)
         # A "nem eldönthető" eszközök (a telepített driverek lekérdezése bukott el) UGYANEBBE
         # a listába kerülnek: a hívónak mindkét esetben ugyanazt kell mondania - ezekről NEM
         # tudjuk, hogy naprakészek-e -, és a naplóban a két ok külön sorban áll.

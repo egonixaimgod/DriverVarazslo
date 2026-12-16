@@ -558,3 +558,26 @@ Mindkét gépen a HD Audio hangbusz-vezérlő (`PCI\VEN_8086&DEV_A2F0`, `hdaudbu
 **Élő ellenőrzés a végleges kóddal** (ugyanez a gép, a valódi `_catalog_search_collect`, WU és telepítés nélkül, ~10 perc pihent kerettel): 143 eszköz, 244 kulcs; az első 30 mp alatt 92 eszköz kész, a 155. keresés után korlátozás; utána 15 mp-enként egy próba, mind korlátozva ~5 percig (a 23. és a ~320. mp között - az ablak itt ~5 percnek mérődött); a felszabadulás után 1,25 mp/keresés ütemben egyetlen újabb korlátozás nélkül végig. **Eredmény: 471 mp, 143/143, 0 „nem ellenőrizhető”, 283 keresés, ebből 24 korlátozott; a 13 `NYERTES:` döntés szó szerint azonos a felhasználó 16:37-es Build 444-es szkenjéével** (134 eszköz, 451 mp). Vagyis a kör ideje a Microsoft korlátján múlik (a gyorsulás nem jelentős), a nyereség az, hogy kimerült kerettel és lassú lábakon sem veszhet el kulcs, eszköz vagy találat. Kulcsonkénti feladás nincs; a kör csak 10 perc teljes némaság után mondja a maradékot „nem ellenőrizhető”-nek. A szálak várása haladás-alapú (`_catalog_join_progressing`), nem fix plafon. A második menet a részben elhasalt eszközöket is újrakérdezi. A kör végén `[CATALOG] A kör katalógus-forgalma: N keresés, ebből M korlátozott válasz`. Tesztek: `tests/test_field_1129.py: CatalogPaceTest, SecondPassTest, CatalogFalseEmptyTest.test_kulcs_nem_adja_fel_hosszu_korlatozas_utan` (a kulcs-feladás és a részleges második menet a HEAD-kódon elbukik).
 
 **Saját hiba a mérés közben:** a második mérést 59 mp-cel a kimerülés után indítottam, így az ütemezett fázisok (3 és 4 mp) az első kérésnél korlátozást kaptak, és nem mértek tempót; az első becslésem (vödör, ~0,27 kérés/mp, „4 mp-es ütem”) ebből a hiányos adatból született, és a 300 mp-es pont megcáfolta. Egy korlát-mérés minden fázisa előtt várd ki a teljes feltöltődést (≥ 5,5 perc), vagy mérd, hány kérés fér át az induláskor.
+
+## 2026-12-15: láncon belüli katalógus-emlék és WU-keresés a helyi gyorsítótárból (a fix gyorsítása)
+
+Explicit user decision: *„az első kettőt csináld meg”* (a fix *„olyan lassu lett h hasznalhatatlan”*). Mérve 11 terepi láncon (a Drive-ról letöltött naplók, Build 415–459; a fázis-határok naplósorokból becsülve: WU = „firmware-eszköz kihagyva a WU-egyeztetésből” → „Talált frissítések”, katalógus = „Telepített driver-infó” → „[CATALOG] Kész”):
+
+| gép (build) | össz | WU-keresés | katalógus | katalógus-kérés/korlátozott |
+|---|---|---|---|---|
+| MSI MS-7B61 (415) | 26 p | 7,6 p / 8 kör | 2,0 p | nem naplózott |
+| HP EliteBook 830 G8 (420) | 57 p | 15,0 p / 8 | 5,9 p | nem naplózott |
+| Dell G15 5530 (421) | 53 p | 10,1 p / 7 | 4,6 p | nem naplózott |
+| Lenovo 20X4 (447) | 46 p | 6,5 p / 8 | 25,2 p | 1026 / 34 |
+| ASRock B450M (450) | 20 p | 1,7 p / 4 | 19,5 p | 735 / 44 |
+| Dell Latitude 7490 (457) | 51 p | 8,7 p / 7 | 20,9 p | 734 / 34 |
+| B550M-HDV (459) | 18 p | 2,2 p / 4 | 9,8 p | 474 / 5 |
+
+Átlag 35 perc; WU-keresés 19 %, katalógus-keresés 25 %, újraindulások 18 %, minden más 38 %. A katalógus a Build 444 (a gyorsítótár megszüntetése) óta 2–6 percről 10–25 percre nőtt. A Dell 7490-en egy lábon belül 4 WU-kör futott újraindítás nélkül, mindegyik 1–2 perc online kereséssel.
+
+**1. Láncon belüli katalógus-emlék** (`app/gui/hwscan.py`: `catalog_chain_mem_*`, `_catalog_chain_mode`): a 2026-11-29-i „nincs gyorsítótár” szabály szűkítése. A hamis nulla (Dóra_PC, Realtek ALC1220) oka a korlátozott lap volt, amit a régi kód „0 sor”-nak vett és 6 órára eltett; ezért az emlékbe CSAK sorokat adó, teljes válasz kerül (nulla, hiba, korlátozott lap soha), csak a fix láncában, a lánc A lábán és végén törölve, 12 óra után érvénytelen. A kézi szken nem használja (a `resume_*` jelző szándékosan nem elég: a folyamat végéig igaz marad). Hogy mennyit spórol, NINCS mérve (az üres kulcsokat továbbra is minden kör megkérdezi; a nulla-arány a naplókban nem látszik, mert a 0 soros lekérdezést nem naplózzuk).
+
+**2. WU-keresés a helyi gyorsítótárból** (`wu_core.wu_cache_search_ok`, `pnp_id_signature`; `_search_wu_api(online=False)`): a lábon belüli 2.+ kör, ha azóta nem jelent meg új azonosító. A „nincs több” eredményt csak online kör zárhatja le, az utolsó kör mindig online. A `$Searcher.Online=$false` a telepítő szkriptben 2026-10-21 óta él (1,1 mp vs. 12,8–68 mp, azonos találatokkal); a lánc keresésén élőben NINCS mérve.
+
+Tesztek: `tests/test_speedup_1215.py` (a javítás nélküli kódon az új függvények hiányoznak, a hurok-teszt `online, online, …`-t adna).
+

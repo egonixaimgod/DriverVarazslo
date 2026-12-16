@@ -74,12 +74,15 @@ from app.wu_core import HEALTH_REPORT_SKIP_INFS
 from app.wu_core import firmware_declared_port
 from app.wu_core import is_specific_hwid
 from app.wu_core import deep_catalog_candidates
+from app.wu_core import pnp_id_signature
+from app.wu_core import wu_cache_search_ok
 from app.common import spawn_failed
 from app.drivers_core import DELETE_DRIVER_TIMEOUT
 from app.gui.hwscan import PNP_ERROR_CODE_DESCRIPTIONS
 from app.gui.hwscan import _device_stem
 from app.gui.hwscan import _nb_title
 from app.gui.hwscan import NO_BIND_REASON_OS
+from app.gui.hwscan import catalog_chain_mem_clear
 from datetime import datetime
 # === /AUTO-IMPORTS ===
 
@@ -784,9 +787,11 @@ class GuiAutofixMixin:
             # MINDEN HIBÁTLANUL MŰKÖDŐ HARDVEREZKÖZ A TÖRLÉS ELŐTT (2026-12-05, explicit user
             # decision: *„csinald meg”*): a záró jelentés név szerint kiírja, ami előtte ment, és a
             # végén eltűnt vagy hibakódos lett - bármi okozta (halott hivatkozás, rossz driver…).
+            pre_nodes = None    # a tiszta lap ebből tudja, melyik eszköz melyik INF-en futott
             try:
                 from app.win32 import enumerate_device_nodes
-                ok_devs = working_hardware(enumerate_device_nodes())
+                pre_nodes = enumerate_device_nodes()
+                ok_devs = working_hardware(pre_nodes)
                 self._autofix_stats_set('pre_working_devices', ok_devs)
                 logging.info(f"[AUTOFIX] Törlés előtt {len(ok_devs)} hardvereszköz működött hibátlanul "
                              f"(a lánc végén összevetjük).")
@@ -794,6 +799,7 @@ class GuiAutofixMixin:
                 logging.warning(f"[AUTOFIX] A működő eszközök pillanatképe nem készült el (a záró "
                                 f"összevetés kimarad): {e}")
             deleted_ok = 0
+            deleted_names = []  # a sikeresen törölt INF-ek (oemNN.inf) - a tiszta lap ezek eszközeit veszi ki
             stalled_streak = 0
             failed = []     # nem törölhető csomagok (pl. használatban lévő INF) - jelentjük
             deferred = []   # beragadt csomagok - az újraindítás utáni lábon próbáljuk újra
@@ -843,6 +849,10 @@ class GuiAutofixMixin:
                         # némán elveszne.
                         pending = deferred + in_use + [d for d in drivers[i + 1:] if d.get('published')]
                         self._autofix_stats_set('pending_deletes', pending)
+                        if deleted_names:
+                            # A beragadt PnP-veremnél egy /remove-device is beragadna (~143 mp/eszköz).
+                            logging.warning(f"[DEVCLEAN] Beragadt törlés: a tiszta lap KIMARAD {len(deleted_names)} "
+                                            f"már törölt csomag eszközeire: {deleted_names}")
                         self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ A Windows eszközkezelője beragadt (újraindítás nélkül ezek nem távolíthatók el).'})
                         self.emit('task_progress', {'task': task_id, 'log': f'⏭️ A maradék {len(pending)} csomagot NEM erőltetjük most (csomagonként percekbe telne) - az újraindítás után, másodpercek alatt törlődnek.\n'})
                         if failed:
@@ -895,6 +905,7 @@ class GuiAutofixMixin:
                                     f"{drv.get('provider', '?')} [{drv.get('class', '?')}], returncode={res.returncode}")
                 else:
                     deleted_ok += 1
+                    deleted_names.append(name)
                     # Törlés = destruktív művelet, a nevének látszania kell a logban (CLAUDE.md).
                     logging.info(f"[AUTOFIX-DELETE] Törölve ({deleted_ok}/{total}): {name} ({drv.get('original', '')}) - "
                                  f"{drv.get('provider', '?')} [{drv.get('class', '?')}]")
@@ -940,8 +951,11 @@ class GuiAutofixMixin:
                     check_cancel=lambda: bool(self._cancel_flag),
                     timeout=DELETE_DRIVER_TIMEOUT, log_tag='AUTOFIX-DELETE')
                 deleted_ok += len(r['deleted'])
+                deleted_names.extend(d.get('published') for d in r['deleted'])
                 failed.extend(r['failed'])
                 still_in_use = r['still_in_use']
+
+            self._autofix_clean_slate(pre_nodes, deleted_names, boot_chain, boot_detected, task_id)
 
             logging.info(f"[AUTOFIX-DELETE] Törlési fázis vége: {deleted_ok} sikeres, {len(failed)} sikertelen, "
                          f"{len(deferred)} halasztott (összesen {total} csomag).")
@@ -1144,6 +1158,14 @@ class GuiAutofixMixin:
         # a hívó (run_autofix) akkor is újraindít és láncol egy újabb telepítő lábat, ha
         # egyetlen driver sem települt ebben a lábban - a maradék ott fog tisztán felmenni.
         self._autofix_reboot_pending = False
+        # WU-KERESÉS A HELYI GYORSÍTÓTÁRBÓL (2026-12-15, explicit user decision; mérve 11 terepi
+        # láncon: körönként 1-2 perc online keresés, láncon­ként 4-9 kör). A lábon belüli körök
+        # között nincs újraindítás: ha azóta nem jelent meg új eszköz-azonosító, a WU helyi
+        # gyorsítótára ugyanazt tudja (wu_core.wu_cache_search_ok). Biztosíték: ha a
+        # gyorsítótáras kör "nincs több" eredményt ad, a WU-köröket CSAK egy online megerősítés
+        # zárhatja le; az utolsó kör mindig online.
+        wu_online_sig = None          # az utolsó SIKERES online keresés eszköz-azonosítói
+        wu_confirm_online = False     # a következő kör kötelezően online (megerősítés)
 
         for loop_idx in range(1, max_loops + 1):
             if getattr(self, '_cancel_flag', False):
@@ -1200,7 +1222,20 @@ class GuiAutofixMixin:
             # ilyenkor azt írta ki, hogy "Minden elérhető driver telepítve!" - vagyis egy
             # döglött WU Agent után a felhasználó (és a terepi log) SIKERT látott. Ez a
             # legrosszabb fajta hiba: néma, és pont az ellenkezőjét állítja a valóságnak.
-            wu_search_raw = self._search_wu_api()
+            wu_from_cache = (loop_idx < max_loops and not wu_confirm_online
+                             and wu_cache_search_ok(wu_online_sig, pnp_data))
+            wu_confirm_online = False
+            if wu_from_cache:
+                logging.info(f"[AUTOFIX-WU] A(z) {loop_idx}. kör a WU helyi gyorsítótárából keres: a lábon "
+                             f"belül már volt online keresés, és azóta nem jelent meg új eszköz-azonosító.")
+            wu_search_raw = self._search_wu_api(online=False) if wu_from_cache else self._search_wu_api()
+            if wu_from_cache and wu_search_raw is None:
+                logging.warning(f"[AUTOFIX-WU] A gyorsítótáras WU-keresés elbukott a(z) {loop_idx}. körben - "
+                                f"ugyanez online.")
+                wu_from_cache = False
+                wu_search_raw = self._search_wu_api()
+            if not wu_from_cache and wu_search_raw is not None:
+                wu_online_sig = pnp_id_signature(pnp_data)
             wu_search_failed = wu_search_raw is None
             wu_results = wu_search_raw or []
             # ELREJTETT driver-frissítések: nem telepítjük (szándékos blokkolás lehet), de a
@@ -1284,6 +1319,13 @@ class GuiAutofixMixin:
             # ezért a bukott UID kiszűréséhez Title -> UpdateID visszakeresés kell.
             title_to_uid = {m['title']: m['uid'] for m in matches}
 
+            if not matched_updates and wu_from_cache:
+                # A gyorsítótár szerint nincs több - ezt egy ONLINE keresésnek kell megerősítenie,
+                # mielőtt a WU-körök lezárulnak (az utolsó kör mindig online, tehát van rá hely).
+                logging.info(f"[AUTOFIX-WU] A gyorsítótáras keresés ({loop_idx}. kör) szerint nincs több "
+                             f"telepíthető WU-driver - a lezárás előtt online megerősítjük.")
+                wu_confirm_online = True
+                continue
             if not matched_updates:
                 # A megfogalmazás attól függ, MIÉRT nincs találat - egy elbukott keresésre
                 # nem szabad "minden telepítve"-t írni (lásd a wu_search_failed ágat fent).
@@ -1977,6 +2019,30 @@ class GuiAutofixMixin:
         for p in r['problems']:
             self.emit('task_progress', {'task': task_id, 'log': '⚠️ RivaTuner / MSI Afterburner: ' + p})
 
+    def _autofix_clean_slate(self, pre_nodes, deleted_names, boot_chain, boot_detected, task_id='autofix'):
+        """TISZTA LAP (2026-12-16, explicit user decision: *„MINDENT amit töröltünk újrakötünk utána!”*):
+        a most törölt driverű eszközök eltávolítása, hogy a Windows a következő indításkor régi
+        beállítások nélkül derítse fel őket (`devclean_core`). Kivétel csak a rendszerlemez lánca.
+        Hibája nem állítja meg a láncot (a driver már törölve van; a régi beállítás marad)."""
+        if not deleted_names:
+            return
+        if pre_nodes is None:
+            logging.warning("[DEVCLEAN] A törlés előtti eszközfa nincs meg - a tiszta lap kimarad.")
+            self.emit('task_progress', {'task': task_id, 'log':
+                      '⚠️ Tiszta lap kimarad: a törlés előtti eszközlista nem olvasható (a régi eszköz-beállítások megmaradnak).'})
+            return
+        try:
+            from app import devclean_core
+            from app.win32 import enumerate_device_nodes
+            devclean_core.remove_devices(
+                self._run, pre_nodes, deleted_names,
+                {c.get('Id') for c in boot_chain or []}, boot_detected, enumerate_device_nodes,
+                log=lambda m: self.emit('task_progress', {'task': task_id, 'log': m}),
+                check_cancel=lambda: bool(getattr(self, '_cancel_flag', False)))
+        except Exception as e:
+            logging.warning(f"[DEVCLEAN] A tiszta lap hibára futott: {e}", exc_info=True)
+            self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Tiszta lap: nem futott végig ({e}).'})
+
     def _autofix_clean_dead_filters(self, task_id='autofix'):
         """A törölt szűrő-driverek osztály- és eszköz-bejegyzéseinek kivétele (app/filters_core.py;
         2026-12-05, HidHide a HIDClass-on: utána nem volt billentyűzet a bejelentkezésnél, a lánc
@@ -2146,7 +2212,13 @@ class GuiAutofixMixin:
             return 'ok', 0
 
         self.emit('task_progress', {'task': task_id, 'log': f'🗑 Az újraindítás előtt beragadt {len(todo)} driver törlésének befejezése...'})
-        done, left, in_use = 0, [], []
+        pre_nodes = None    # a tiszta lapnak: melyik eszköz melyik INF-en futott a törlés előtt
+        try:
+            from app.win32 import enumerate_device_nodes
+            pre_nodes = enumerate_device_nodes()
+        except Exception as e:
+            logging.warning(f"[DEVCLEAN] A söprés előtti eszközfa nem olvasható: {e}")
+        done, left, in_use, deleted_names = 0, [], [], []
         for i, p in enumerate(todo):
             if getattr(self, '_cancel_flag', False):
                 raise Exception("Magyar_Megszakit_Flag")
@@ -2164,6 +2236,7 @@ class GuiAutofixMixin:
                 return 'wedged', done
             if drivers_core.delete_succeeded(res):
                 done += 1
+                deleted_names.append(name)
             elif drivers_core.delete_blocked_in_use(res):
                 in_use.append(p)
             else:
@@ -2177,7 +2250,11 @@ class GuiAutofixMixin:
                 check_cancel=lambda: bool(self._cancel_flag),
                 timeout=DELETE_DRIVER_TIMEOUT, log_tag='AUTOFIX-DELETE')
             done += len(r['deleted'])
+            deleted_names.extend(d.get('published') for d in r['deleted'])
             left.extend(r['failed'])
+        if deleted_names:
+            _, chain, detected = _collect_boot_path_protection(self._run)
+            self._autofix_clean_slate(pre_nodes, deleted_names, chain, detected, task_id)
         self.emit('task_progress', {'task': task_id, 'log': f'{"✅" if not left else "⚠️"} Befejezve: {done}/{len(todo)} maradék driver törölve.' + ('\n' if not left else '')})
         for f in left:
             self.emit('task_progress', {'task': task_id, 'log': f'   • nem törölhető: {f}'})
@@ -2194,6 +2271,7 @@ class GuiAutofixMixin:
         lánc tiszta lappal indul)."""
         total = sum(int(leg.get('installed') or 0) for leg in self._autofix_stats_get('legs') or [])
         self._autofix_stats_clear()
+        catalog_chain_mem_clear('a lánc véget ért')
         return total
 
     def _fix_driver_regressions(self, pre_drivers, task_id='autofix'):
@@ -3721,6 +3799,8 @@ class GuiAutofixMixin:
                     # átmentjük őket (a törlési fázis olvassa: 'carry_pre_packages').
                     prev_pre = self._autofix_stats_get('pre_packages') or []
                     self._autofix_stats_clear()
+                    # Új lánc = üres katalógus-emlék (egy félbehagyott lánc válaszai nem öröklődnek).
+                    catalog_chain_mem_clear('új lánc indul')
 
                     # A LÁNC INDULÁSÁNAK IDŐPONTJA - a záró összefoglaló ebből számolja a
                     # TELJES időt. A lábak külön processzek, és köztük újraindul a gép,

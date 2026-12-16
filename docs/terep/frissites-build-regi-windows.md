@@ -213,3 +213,5 @@ A 710. sor a CLI-tartalék második `print`-je (`"  ⚠️  GUI nem elérhető -
 - **A fix lánca miatt fontos:** a lábak ugyanígy, bejelentkezéskor indulnak; egy ilyen bukás eddig egy elszálló CLI-t jelentett, vagyis megállt láncot.
 
 **Tesztek:** `tests/test_field_1123.py` (7 eset, mind elbukik a HEAD-kódon, eldobható worktree-ben mérve). **NEM mérve:** élő bejelentkezéskori bukás és újrapróbálás egy valódi gépen (a hibát nem tudjuk előidézni).
+
+**A CLAUDE.md 10. fejezetéből áthelyezve (2026-12-16, helyhiány):** Terep: a fejlesztő gépén az RTSS (saját `\RTSS` feladat, az Afterburner kapcsolójától függetlenül) a fix záró lábán fehér ablakot okozott (dump: `RTSSHooks64.dll`), a lánc félbemaradt; nélküle végigért, és a PUBG is elindult.

@@ -47,6 +47,10 @@ _bc._app_data_dir = lambda: TEST_APP_DATA
 # A wu_core is: a 2026-11-03-i Wi-Fi-teszt a valódi `export_wlan_profiles`-t futtatta, ami a
 # VALÓDI `C:\DriverVarazslo\wlan_backup`-ot törölte és hozta létre (2026-11-04-én vettük észre).
 _wu._app_data_dir = lambda: TEST_APP_DATA
+# A hwscan is (2026-12-15): a láncon belüli katalógus-emlék (`catalog_lanc_emlek.json`) ide ír,
+# és a lánc A lába törli - teszt a valódi `C:\DriverVarazslo`-hoz ne nyúljon.
+from app.gui import hwscan as _hw  # noqa: E402
+_hw._app_data_dir = lambda: TEST_APP_DATA
 
 
 def _no_real_process(cmd, *a, **k):
