@@ -361,7 +361,7 @@ class GuiStressMixin:
             logging.error(f"[STRESSTOOLS] Indítási hiba - {display_name}: {e}")
             return None
 
-    def _download_stresstools(self, progress=None, keys=(), password=''):
+    def _download_stresstools(self, progress=None, keys=(), password='', before_download=None):
         """A kért programok csomagjainak letöltése + kicsomagolása a közös gyökér alá
         (`toollib_core.cache_root`), csomagonként cache-elve. Visszatér a gyökérrel (a
         fájlkeresők - `_find_stress_tool_exes`, `find_bench_tool_exes`, `find_smartctl`,
@@ -375,8 +375,13 @@ class GuiStressMixin:
 
         progress: opcionális callback(fázis, kész, összes) - fázis 'download' (bájtok, az
         összes lehet None) vagy 'extract' (fájldarab). A hívó dolga a megjelenítés. Az
-        utolsó hiba oka a `self._toollib_last_error`-ban (a hívó ebből ír üzenetet)."""
-        import zipfile, shutil
+        utolsó hiba oka a `self._toollib_last_error`-ban (a hívó ebből ír üzenetet).
+
+        2026-12-21 óta a már letöltött csomagot is ELLENŐRIZZÜK (`toollib_core.package_intact`:
+        minden fájl végigolvasva, a ZIP-ből készült ellenőrző listával összevetve); a sérült
+        vagy ellenőrizhetetlen csomag magától újra letöltődik. `before_download`: opcionális
+        callback({csomag: ok}), egyszer, a letöltés ELŐTT (a hívó ebből ír üzenetet)."""
+        import zipfile
         root = toollib_core.cache_root()
         pkgs = toollib_core.packages_for(keys)
         self._toollib_last_error = ''
@@ -384,16 +389,24 @@ class GuiStressMixin:
             self._toollib_last_error = 'nincs megadva letöltendő program'
             logging.error(f"[TOOLLIB] _download_stresstools: nincs csomag a kulcsokhoz ({keys!r})")
             return None
-        missing = [p for p in pkgs if not toollib_core.package_ready(root, p)]
+        status = {p: toollib_core.package_intact(root, p) for p in pkgs}
+        missing = [p for p in pkgs if not status[p][0]]
         if not missing:
             return root
+        logging.info("[TOOLLIB] Letöltendő csomagok: " + ', '.join(f"{p} ({status[p][1]})" for p in missing))
+        if before_download:
+            try:
+                before_download({p: status[p][1] for p in missing})
+            except Exception as cb_err:
+                logging.warning(f"[TOOLLIB] before_download callback hiba (figyelmen kívül hagyva): {cb_err}")
         # Egyszerre több út is idekerülhet (egyenkénti indítás, telepítés): a lock nélkül
         # két szál ugyanabba a mappába csomagolna ki párhuzamosan.
         with self._stresstools_download_lock:
             self._remove_legacy_stresstools()
+            toollib_core.sweep_damaged(root)
             os.makedirs(root, exist_ok=True)
             for pkg in missing:
-                if toollib_core.package_ready(root, pkg):
+                if toollib_core.package_intact(root, pkg, log=False)[0]:
                     continue   # amíg a lockra vártunk, egy másik szál letöltötte
                 zip_path = os.path.join(os.path.dirname(root), 'DV_' + toollib_core.zip_name(pkg))
                 dest = toollib_core.package_dir(root, pkg)
@@ -434,18 +447,29 @@ class GuiStressMixin:
                     if not zipfile.is_zipfile(zip_path):
                         # A Drive megosztás nélkül egy HTML bejelentkező-oldalt ad 200-zal.
                         raise Exception("a letöltött fájl nem zip (Drive-on: a fájl nincs megosztva?)")
-                    if os.path.exists(dest):
-                        logging.info(f"[TOOLLIB] Régi/félbemaradt csomag-mappa törlése: {dest}")
-                        shutil.rmtree(dest, ignore_errors=True)
+                    # A régi (félbemaradt/sérült) mappa NEM maradhat: a sérült fájlokra a
+                    # kicsomagolás nem mindig tud ráírni (2026-12-21).
+                    toollib_core.discard_dir(dest)
+                    entries = {}
                     with zipfile.ZipFile(zip_path, 'r') as zf:
                         members = zf.infolist()
                         for i, member in enumerate(members):
-                            zf.extract(member, dest)
+                            out = zf.extract(member, dest)
+                            if not member.is_dir():
+                                entries[os.path.relpath(out, dest)] = (member.file_size, member.CRC)
                             if progress:
                                 try:
                                     progress('extract', i + 1, len(members))
                                 except Exception as cb_err:
                                     logging.debug(f"[TOOLLIB] extract progress hiba (figyelmen kívül hagyva): {cb_err}")
+                    # Visszaolvasás: a kicsomagolt fájlok egyeznek-e a ZIP-pel. Csak ép csomag
+                    # kap "kész" jelzőt.
+                    toollib_core.write_manifest(dest, entries)
+                    problems = toollib_core.check_dir(dest)
+                    if problems:
+                        raise Exception(f"a kicsomagolt fájlok ellenőrzése nem sikerült "
+                                        f"({toollib_core.summarize(problems)}) - a lemez hibás lehet "
+                                        f"(chkdsk C: /f), vagy a vírusirtó vette ki/zárolta a fájlt")
                     toollib_core.mark_package_ready(root, pkg)
                     logging.info(f"[TOOLLIB] {pkg}: kész ({len(members)} fájl).")
                     if password and toollib_core.package_source(pkg) == toollib_core.SOURCE_DRIVE:
@@ -464,6 +488,18 @@ class GuiStressMixin:
                     except OSError as rm_err:
                         logging.warning(f"[TOOLLIB] A letöltött zip nem törölhető ({zip_path}): {rm_err}")
         return root
+
+    def _download_notice(self, display_name):
+        """`before_download` callback az egyenkénti indításhoz: egy toast arról, MIÉRT jön
+        letöltés (első indítás, vagy a meglévő példány sérült / ellenőrizhetetlen)."""
+        def notice(reasons):
+            if all(r == 'nincs letöltve' for r in reasons.values()):
+                msg, typ = f'⏳ {display_name}: első indítás, a program letöltése következik...', 'info'
+            else:
+                msg, typ = (f'🔧 {display_name}: a letöltött példány sérült vagy nem ellenőrizhető, '
+                            f'újra letöltöm...'), 'warning'
+            self.emit('toast', {'message': msg, 'type': typ})
+        return notice
 
     def _remove_legacy_stresstools(self):
         """A régi, egy-zipes cache (`DriverVarázsló_Stress`, kicsomagolva ~1,3 GB) törlése:
@@ -714,15 +750,16 @@ class GuiStressMixin:
                 # tömeges úton, különben egy más verzió/prime.txt más beállítással futna.
                 exe_path = None if name in STRESS_SINGLE_AS_BULK else self._find_installed_tool_exe(name)
                 if exe_path:
+                    # 2026-12-21: a telepített példány is ellenőrizve indul; a sérült saját
+                    # másolatot magától újratelepíti (`_checked_installed_exe`).
+                    exe_path = self._checked_installed_exe(name, exe_path, password)
+                if exe_path:
                     logging.info(f"[STRESSTOOLS] {display_name}: telepített példány indul: {exe_path}")
                 else:
-                    pkg = toollib_core.package_for(name)
-                    if pkg and not toollib_core.package_ready(toollib_core.cache_root(), pkg):
-                        self.emit('toast', {'message': f'⏳ {display_name}: első indítás, a program letöltése következik...', 'type': 'info'})
-
                     try:
                         stress_dir = self._download_stresstools(progress=self._stress_dl_progress_emitter(display_name),
-                                                                keys=[name], password=password)
+                                                                keys=[name], password=password,
+                                                                before_download=self._download_notice(display_name))
                     finally:
                         self.emit('stress_dl_progress', {'active': False})
                     if not stress_dir:

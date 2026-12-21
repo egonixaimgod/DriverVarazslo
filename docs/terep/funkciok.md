@@ -613,6 +613,18 @@ function getToolFile_(data) {
 
 A „link birtokában bárki” megosztás azért kell, mert a nagy fájlt az Apps Script nem tudja átadni (a válasz-méret korlátja ~50 MB); a link csak jelszóval kerül ki. A hibás jelszó szövege tartalmazza a „jelsz” szót, így a `friendly_upload_error` lefordítja.
 
+### Sérült csomag kényszerű kikapcsolás után: WinError 1392 (2026-12-21, Build 463, Gigabyte Z690 AORUS MASTER)
+
+**A felhasználó jelzése:** *„nem tudom letölten ia hwinfot meg a linpackot … a furmark meg megy stress tesztnel, de a masodik prime95-t amikor be akarta tölteni lefagyott a gép, kikapcsoltam, azota nem tudom letölteni”*; a kérés: *„inditas vagy letoltes gombra ellenorizze a program h megvan e a cucc nem e serult … es ha serult telepitse ujra megfeleloen automatikusan … ne az legyen h ranyomok h telepites es a serult fileokat szedi le 10x egymas utan hiaba torlom ki”*.
+
+**A napló (`letoltott_naplok\2026-12-21 14-34 - build463 - DSPC_2024_16809 - …`, a technikus 14:32:06-kor törölte az előző naplót, a fagyás pillanata ezért nincs meg):**
+- `14:32:12 [CALL] DriverToolApi._download_stresstools -> 'C:\Users\user\AppData\Local\Temp\DriverVarazslo_Programok' (0.00s)` → nem töltött le, a jelző „kész”-t mondott; utána `[STRESSTOOLS] Indítási hiba - Linpack Xtreme: [WinError 1392] A fájl vagy a könyvtár sérült vagy nem olvasható`. Ugyanez a HWiNFO64-re hatszor (14:32:14–14:32:25).
+- `14:32:22` „Kijelöltek telepítése” (HWiNFO): 0,3 mp alatt `✅ HWiNFO64 telepítve: C:\Program Files (x86)\HWiNFO` — a sérült cache-t másolta be; a telepített példány indítása is 1392.
+- A napló 88 175. és 131 016. bájtja között 42 842 NUL-bájt (14:32:25 után), utána `14:34:20 ELINDITVA (Build 463)` → **a gép ekkor IS tisztátalanul állt le** (a kiírt, de lemezre nem került adat helye nullákkal maradt); `14:34:23 [WARNING] installed_tools.json olvasási hiba (üresként kezelve): Expecting value: line 1 column 1` (a 14:32:23-kor írt nyilvántartás is elveszett).
+- Rendszer: Windows 11 10.0.26300, rendszerlemez GIGABYTE GP-ASM2NE6500GTTD (NVMe). **Nem mért:** hogy a sérülést csak a kényszerű kikapcsolás okozta-e, vagy a lemez is hibás (S.M.A.R.T./chkdsk nem volt futtatva); és hogy miért fagyott le a gép a Prime95 betöltésekor.
+
+**A javítás (17c szabály):** ellenőrző lista a ZIP saját CRC32-jéből; minden használat előtt végigolvasás; a sérült vagy lista nélküli csomag magától újra letöltődik; a telepítés ✅-e a visszaolvasás; az indítás a sérült saját telepített példányt magától újratelepíti. Mérve a fejlesztői gépen: `file_crc` 89 MB (TreeSize.exe) 0,22 mp, 10 MB (HWiNFO64.exe) 0,03 mp. **Gép nélkül nem ellenőrzött:** egy valódi 1392-es fájl viselkedése (`open`/`read` dobja-e, törölhető-e) — a tesztek ezt csonkolt `open`-nel modellezik; ha a törlés sem megy, a kód a mappát félreteszi, és ha az sem, `chkdsk C: /f`-et kér.
+
 ### `hdsentinel.zip`: HTTP 404 a Drive-ról (2026-11-10, Build 411, fejlesztői gép)
 
 **A napló:** `[TOOLLIB] Letöltés innen: https://drive.usercontent.google.com/download?id=1vXd…&export=download&confirm=t` → `HTTP Error 404: Not Found`. A jelszó jó volt, a szkript kiadta az azonosítót (méret: 32 272 456 bájt).

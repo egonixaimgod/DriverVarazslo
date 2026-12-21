@@ -24,6 +24,10 @@ kódja a CLAUDE.md 17. fejezetében hivatkozott terep-fájlban van."""
 
 # === AUTO-IMPORTS ===
 import os
+import json
+import shutil
+import time
+import zlib
 import logging
 import tempfile
 # === /AUTO-IMPORTS ===
@@ -147,6 +151,171 @@ def package_ready(root, pkg):
 def mark_package_ready(root, pkg):
     with open(os.path.join(package_dir(root, pkg), MARKER_NAME), 'w', encoding='utf-8') as f:
         f.write(zip_name(pkg))
+
+
+# SÉRÜLT PÉLDÁNY (2026-12-21, terep: Gigabyte Z690 AORUS MASTER, Build 463, explicit user
+# decision: *„inditas vagy letoltes gombra ellenorizze a program h megvan e a cucc nem e serult
+# … es ha serult telepitse ujra … automatikusan”*). A gép a tömeges stresszteszt közben
+# lefagyott, kényszerből kikapcsolták; utána a Linpack és a HWiNFO minden indítása `[WinError
+# 1392] A fájl vagy a könyvtár sérült vagy nem olvasható`-val bukott. A "kész" jelző túlélte a
+# leállást, a fájlok tartalma nem: a letöltő 0,00 mp alatt "kész"-t mondott, a telepítés a sérült
+# fájlokat másolta a Program Files alá, és "✅ telepítve"-t írt. Ezért a kicsomagoláskor a ZIP
+# saját adataiból (méret + CRC32 = az EREDETI tartalom) ellenőrző lista készül, és minden
+# használat előtt végigolvassuk a fájlokat. A lista a telepítéskor a programmal együtt a
+# Program Files alá is átmegy, így a telepített példány is ellenőrizhető.
+MANIFEST_NAME = '.dv_csomag_lista.json'
+# Futtatható kód: ezt a program soha nem írja át, a tartalmát MINDIG összevetjük (akkor is, ha
+# a kemény leállás az időbélyegét is elrontotta).
+CODE_EXTS = ('.exe', '.dll', '.sys', '.ocx', '.cpl', '.drv', '.com')
+# Beállítás-jellegű fájlok: a program (vagy a mi automatizálásunk, pl. a HWiNFO64.INI) maga
+# írja át vagy törli, ezért a hiányuk nem sérülés. A tartalmuk csak akkor számít, ha az
+# időbélyegük a kicsomagoláskori (vagyis senki nem írta át őket, mégis mást tartalmaznak).
+SETTINGS_EXTS = ('.ini', '.cfg', '.conf', '.txt', '.log', '.xml', '.json')
+# Ide kerül egy nem törölhető régi/sérült csomag-mappa: a gyökéren KÍVÜL, mert a fájlkeresők
+# (`_find_stress_tool_exes`) a teljes gyökeret bejárják, és ott a régi exét is megtalálnák.
+DAMAGED_DIRNAME = CACHE_DIRNAME + '_serult'
+_READ_CHUNK = 1 << 20
+
+
+def file_crc(path):
+    """A fájl CRC32-je, végigolvasva (egy sérült fájl itt `OSError`-t dob, pl. WinError 1392)."""
+    crc = 0
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(_READ_CHUNK)
+            if not chunk:
+                return crc
+            crc = zlib.crc32(chunk, crc)
+
+
+def file_unreadable(path):
+    """'' ha a fájl végig olvasható, különben a hiba szövege. Ellenőrző lista nélküli
+    példányhoz (gyártói telepítés, régebbi build másolata): ennél többet nem tudunk róla."""
+    try:
+        file_crc(path)
+        return ''
+    except OSError as e:
+        return f'olvashatatlan: {os.path.basename(path)} ({e})'
+
+
+def write_manifest(base, entries):
+    """Ellenőrző lista a kicsomagolt mappába. `entries`: {relatív út: (méret, CRC32)} a ZIP
+    saját adataiból, a kicsomagolt fájl időbélyegével kiegészítve."""
+    files = {rel: [size, crc, os.stat(os.path.join(base, rel)).st_mtime_ns]
+             for rel, (size, crc) in entries.items()}
+    with open(os.path.join(base, MANIFEST_NAME), 'w', encoding='utf-8') as f:
+        json.dump({'v': 1, 'files': files}, f, ensure_ascii=False)
+
+
+def check_dir(base):
+    """A mappa összevetése a benne lévő ellenőrző listával. None: nincs lista (régebbi build
+    töltötte le / gyártói telepítés), különben a talált hibák listája (üres = ép).
+    A lista minden fájlját végigolvassuk; a tartalmat akkor vetjük össze, ha futtatható kód,
+    vagy ha az időbélyege a kicsomagoláskori (egy beállítást a program legálisan átírhat)."""
+    manifest = os.path.join(base, MANIFEST_NAME)
+    if not os.path.exists(manifest):
+        return None
+    try:
+        with open(manifest, encoding='utf-8') as f:
+            files = json.load(f)['files']
+        items = [(rel, int(size), int(crc), int(mtime)) for rel, (size, crc, mtime) in files.items()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return [f'az ellenőrző lista olvashatatlan ({e})']
+    problems = []
+    for rel, size, crc, mtime in items:
+        path = os.path.join(base, rel)
+        low = rel.lower()
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            if not low.endswith(SETTINGS_EXTS):
+                problems.append(f'hiányzik: {rel}')
+            continue
+        except OSError as e:
+            problems.append(f'olvashatatlan: {rel} ({e})')
+            continue
+        try:
+            got = file_crc(path)
+        except OSError as e:
+            problems.append(f'olvashatatlan: {rel} ({e})')
+            continue
+        if (low.endswith(CODE_EXTS) or st.st_mtime_ns == mtime) and (st.st_size != size or got != crc):
+            problems.append(f'eltér a letöltöttől: {rel}')
+    return problems
+
+
+def summarize(problems, limit=3):
+    more = len(problems) - limit
+    return '; '.join(problems[:limit]) + (f' (+{more} további)' if more > 0 else '')
+
+
+def package_intact(root, pkg, log=True):
+    """Ép-e a letöltött csomag: kész-jelző + ellenőrző lista + minden fájl végigolvasva és
+    összevetve. Visszatér (ép-e, ok). A lista nélküli (régebbi build által letöltött) csomag
+    NEM ép: nem tudjuk ellenőrizni, ezért egyszer újra letöltjük."""
+    if not package_ready(root, pkg):
+        return False, 'nincs letöltve'
+    t0 = time.monotonic()
+    problems = check_dir(package_dir(root, pkg))
+    if problems is None:
+        if log:
+            logging.warning(f"[TOOLLIB] {pkg}: a letöltött példánynak nincs ellenőrző listája (régebbi "
+                            f"build töltötte le) - újra letöltjük, hogy ellenőrizhető legyen.")
+        return False, 'régebbi letöltés, ellenőrző lista nélkül'
+    if problems:
+        reason = summarize(problems)
+        if log:
+            logging.warning(f"[TOOLLIB] {pkg}: a letöltött példány SÉRÜLT ({len(problems)} hiba): {reason} "
+                            f"- újra letöltjük.")
+        return False, reason
+    if log:
+        logging.debug(f"[TOOLLIB] {pkg}: a letöltött példány ép ({time.monotonic() - t0:.2f} mp).")
+    return True, ''
+
+
+def sweep_damaged(root):
+    """A korábban félretett (nem törölhető) csomag-mappák újbóli törlési kísérlete."""
+    aside_root = os.path.join(os.path.dirname(root), DAMAGED_DIRNAME)
+    if not os.path.isdir(aside_root):
+        return
+    logging.info(f"[TOOLLIB] A félretett sérült csomag-mappák törlése: {aside_root}")
+    errors = []
+    shutil.rmtree(aside_root, onexc=lambda fn, p, e: errors.append(f'{p}: {e}'))
+    if errors:
+        logging.warning(f"[TOOLLIB] A félretett sérült csomag-mappák egy része most sem törölhető "
+                        f"({len(errors)} hiba): {errors[:3]}")
+    else:
+        logging.info(f"[TOOLLIB] A félretett sérült csomag-mappák törölve: {aside_root}")
+
+
+def discard_dir(path):
+    """Egy régi/sérült csomag-mappa eltávolítása az új kicsomagolás előtt. Ha nem törölhető
+    teljesen, a gyökéren kívülre tesszük (`DAMAGED_DIRNAME`); ha az sem megy, kivétel, érthető
+    szöveggel (ilyenkor a fájlrendszer hibás)."""
+    if not os.path.exists(path):
+        return
+    logging.info(f"[TOOLLIB] Régi/félbemaradt/sérült csomag-mappa törlése: {path}")
+    errors = []
+    shutil.rmtree(path, onexc=lambda fn, p, e: errors.append(f'{p}: {e}'))
+    if not os.path.exists(path):
+        return
+    logging.warning(f"[TOOLLIB] A régi csomag-mappa nem törölhető teljesen ({len(errors)} hiba): "
+                    f"{errors[:3]} - félretesszük.")
+    aside_root = os.path.join(os.path.dirname(os.path.dirname(path)), DAMAGED_DIRNAME)
+    aside = os.path.join(aside_root, f"{os.path.basename(path)}-{time.strftime('%Y%m%d-%H%M%S')}")
+    n = 1
+    while os.path.exists(aside + (f'-{n}' if n > 1 else '')):
+        n += 1
+    aside += f'-{n}' if n > 1 else ''
+    try:
+        os.makedirs(aside_root, exist_ok=True)
+        os.rename(path, aside)
+    except OSError as e:
+        raise OSError(f"a régi, sérült csomag-mappa se nem törölhető, se nem nevezhető át ({path}: {e}) "
+                      f"- a lemez fájlrendszere hibás lehet: futtasd a 'chkdsk C: /f' parancsot, "
+                      f"és indítsd újra a gépet") from e
+    logging.warning(f"[TOOLLIB] A sérült csomag-mappa félretéve: {aside} (a következő letöltéskor "
+                    f"újra megpróbáljuk törölni).")
 
 
 def github_url(pkg):

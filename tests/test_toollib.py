@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+import zlib
 from unittest import mock
 
 import tests  # noqa: F401
@@ -234,15 +235,28 @@ class Downloader(unittest.TestCase):
     def test_mikor_kell_jelszo(self):
         from app.gui.toolsinstall import GuiToolsInstallMixin
 
+        inst_exe = os.path.join(self.tmp, 'pf', 'Total Commander', 'tcrun64.exe')
+        os.makedirs(os.path.dirname(inst_exe))
+        with open(inst_exe, 'wb') as f:
+            f.write(b'MZ')
+        records = os.path.join(self.tmp, 'installed_tools.json')
+
         class T(GuiToolsInstallMixin):
             def _scan_installed_tools(self, keys):
-                return {'totalcmd': ('x.exe', 'x')}
+                return {'totalcmd': (inst_exe, os.path.dirname(inst_exe))}
+
+            def _tool_install_record_path(self):
+                return records
         store, patches = self._fake_store()
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        os.makedirs(tl.package_dir(self.root, 'treesize'))
-        tl.mark_package_ready(self.root, 'treesize')            # már letöltve: nem kell
+        d = tl.package_dir(self.root, 'treesize')               # már letöltve, ép: nem kell
+        os.makedirs(d)
+        with open(os.path.join(d, 'TreeSize.exe'), 'wb') as f:
+            f.write(b'MZ')
+        tl.write_manifest(d, {'TreeSize.exe': (2, zlib.crc32(b'MZ'))})
+        tl.mark_package_ready(self.root, 'treesize')
         api = T()
         api._toollib_check_password = lambda pw, key: ((True, '') if pw == 'jo' else (False, 'hibás jelszó'))
         keys = ['cpuz', 'aida64', 'treesize', 'totalcmd']
@@ -269,6 +283,249 @@ class Downloader(unittest.TestCase):
         os.makedirs(legacy)
         self.api._download_stresstools(keys=['furmark'])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, tl.LEGACY_CACHE_DIRNAME)))
+
+
+# --- Sérült csomag / telepített példány (2026-12-21, terep: Gigabyte Z690 AORUS MASTER, Build 463) ---
+# A tömeges stresszteszt közben a gép lefagyott, kényszerből kikapcsolták. Utána a Linpack és a
+# HWiNFO minden indítása `[WinError 1392] A fájl vagy a könyvtár sérült vagy nem olvasható`-val
+# bukott: a csomag "kész" jelzője megmaradt, a fájlok tartalma nem. A letöltő 0,00 mp alatt
+# "kész"-t mondott (nem töltött le), a telepítés a sérült fájlokat másolta, és "✅ telepítve"-t írt.
+WINERR_1392 = 'A fájl vagy a könyvtár sérült vagy nem olvasható'
+
+PKG_FILES = {
+    'hwinfo': {'HWiNFO64.exe': b'MZ' + b'h' * 4000, 'HWiNFO64.txt': b'leiras'},
+    'furmark': {'furmark.exe': b'MZ' + b'f' * 4000, 'furmark.cfg': b'beallitas'},
+}
+
+
+def _corrupt_keep_mtime(path):
+    """Ahogy egy kemény leállás hagyja: a méret és az időbélyeg marad, a tartalom nullák."""
+    st = os.stat(path)
+    with open(path, 'r+b') as f:
+        f.write(b'\0' * st.st_size)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _read(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def _unreadable(*bad_paths):
+    """A toollib_core `open`-je a megadott fájlokra WinError 1392-t dob (ahogy a terepen)."""
+    real_open = open
+    bad = {os.path.normcase(p) for p in bad_paths}
+
+    def fake(path, *a, **k):
+        if os.path.normcase(str(path)) in bad:
+            raise OSError(22, WINERR_1392, str(path), 1392)
+        return real_open(path, *a, **k)
+    return mock.patch.object(tl, 'open', fake, create=True)
+
+
+def _make_api(install_root, records_path):
+    from app.gui.toolsinstall import GuiToolsInstallMixin
+
+    class Api(GuiToolsInstallMixin, GuiStressMixin):
+        def __init__(self):
+            self._stresstools_download_lock = threading.Lock()
+            self._run = None
+            self.events, self.launches, self._stress_pids = [], [], {}
+
+        def emit(self, ev, data):
+            self.events.append((ev, data))
+
+        def _safe_thread(self, task, target):
+            target()
+
+        def _tools_install_root(self):
+            return install_root
+
+        def _tools_scan_roots(self):
+            return [install_root]
+
+        def _tool_install_record_path(self):
+            return records_path
+
+        def _create_desktop_shortcut(self, name, exe):
+            return os.path.join(install_root, name + '.lnk')
+
+        def _lock_power_for_stress(self):
+            pass
+
+        def _launch_stress_exe(self, exe, name, **kw):
+            self.launches.append((exe, _read(exe)))   # a valódi indítás is végigolvassa
+            return 4321
+    return Api()
+
+
+class SerultCsomag(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, tl.CACHE_DIRNAME)
+        self.pf = os.path.join(self.tmp, 'pf')
+        os.makedirs(self.pf)
+        self.urls = []
+        for p in (mock.patch.object(tl, 'cache_root', lambda temp_dir=None: self.root),
+                  mock.patch.object(stress_mod, 'download_with_cert_fallback', self._fake_dl)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.api = _make_api(self.pf, os.path.join(self.tmp, 'installed_tools.json'))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _fake_dl(self, run, url, dest, **kw):
+        self.urls.append(url)
+        pkg = next(p for p in PKG_FILES if url.endswith('/' + tl.zip_name(p)))
+        with zipfile.ZipFile(dest, 'w') as z:
+            for name, data in PKG_FILES[pkg].items():
+                z.writestr(name, data)
+
+    def _cache(self, pkg, name):
+        return os.path.join(tl.package_dir(self.root, pkg), name)
+
+    def _start(self, name):
+        with mock.patch('threading.Thread') as T:
+            self.api.start_stress_tool(name)
+            T.call_args.kwargs['target']()   # a worker szinkron
+
+    def _statuses(self):
+        return [d.get('status', '') for ev, d in self.api.events if ev == 'task_complete']
+
+    def test_serult_letoltott_csomagot_ujra_letolti(self):
+        self.assertTrue(self.api._download_stresstools(keys=['furmark']))
+        _corrupt_keep_mtime(self._cache('furmark', 'furmark.exe'))
+        self.assertTrue(self.api._download_stresstools(keys=['furmark']))
+        self.assertEqual(len(self.urls), 2)
+        self.assertEqual(_read(self._cache('furmark', 'furmark.exe')), PKG_FILES['furmark']['furmark.exe'])
+        self.api._download_stresstools(keys=['furmark'])
+        self.assertEqual(len(self.urls), 2)          # a friss példány ép: nincs harmadik letöltés
+
+    def test_exe_serulese_idobelyeg_valtozassal_is_kiderul(self):
+        self.api._download_stresstools(keys=['furmark'])
+        exe = self._cache('furmark', 'furmark.exe')
+        _corrupt_keep_mtime(exe)
+        os.utime(exe, ns=(os.stat(exe).st_atime_ns, os.stat(exe).st_mtime_ns + 5_000_000_000))
+        self.api._download_stresstools(keys=['furmark'])
+        self.assertEqual(len(self.urls), 2)
+
+    def test_olvashatatlan_fajl_1392_ujra_letolti(self):
+        self.api._download_stresstools(keys=['furmark'])
+        exe = self._cache('furmark', 'furmark.exe')
+        real_open, real_discard, bad = open, tl.discard_dir, {'on': True}
+
+        def fake_open(path, *a, **k):   # amíg a sérült fájl a helyén van, 1392
+            if bad['on'] and os.path.normcase(str(path)) == os.path.normcase(exe):
+                raise OSError(22, WINERR_1392, str(path), 1392)
+            return real_open(path, *a, **k)
+
+        def discard(path):              # a régi mappa törlésével a sérült fájl is eltűnik
+            bad['on'] = False
+            return real_discard(path)
+        with mock.patch.object(tl, 'open', fake_open, create=True), \
+                mock.patch.object(tl, 'discard_dir', discard):
+            self.assertTrue(self.api._download_stresstools(keys=['furmark']))
+        self.assertEqual(len(self.urls), 2)
+        self.assertEqual(_read(exe), PKG_FILES['furmark']['furmark.exe'])
+
+    def test_program_altal_atirt_beallitas_nem_serules(self):
+        self.api._download_stresstools(keys=['furmark'])
+        cfg = self._cache('furmark', 'furmark.cfg')
+        with open(cfg, 'wb') as f:
+            f.write(b'a program a sajat beallitasat irta at')
+        os.utime(cfg, ns=(os.stat(cfg).st_atime_ns, os.stat(cfg).st_mtime_ns + 5_000_000_000))
+        self.api._download_stresstools(keys=['furmark'])
+        self.assertEqual(len(self.urls), 1)
+
+    def test_regi_build_letoltese_ellenorzo_lista_nelkul_egyszer_ujratoltodik(self):
+        # A Build 463 így hagyta: jelző van, ellenőrző lista nincs, az exe sérült.
+        d = tl.package_dir(self.root, 'furmark')
+        os.makedirs(d)
+        with open(os.path.join(d, 'furmark.exe'), 'wb') as f:
+            f.write(b'\0' * 4002)
+        tl.mark_package_ready(self.root, 'furmark')
+        self.assertTrue(self.api._download_stresstools(keys=['furmark']))
+        self.assertEqual(len(self.urls), 1)
+        self.assertEqual(_read(self._cache('furmark', 'furmark.exe')), PKG_FILES['furmark']['furmark.exe'])
+        self.api._download_stresstools(keys=['furmark'])
+        self.assertEqual(len(self.urls), 1)
+
+    def test_torolhetetlen_serult_mappa_felrekerul_a_kereso_nem_latja(self):
+        self.api._download_stresstools(keys=['furmark'])
+        _corrupt_keep_mtime(self._cache('furmark', 'furmark.exe'))
+        real_rmtree = shutil.rmtree
+        dest = os.path.normcase(tl.package_dir(self.root, 'furmark'))
+
+        def stubborn(path, *a, **k):
+            if os.path.normcase(str(path)) == dest:
+                err = OSError(22, WINERR_1392, str(path), 1392)
+                if k.get('onexc'):
+                    k['onexc'](os.remove, str(path), err)
+                elif k.get('onerror'):
+                    k['onerror'](os.remove, str(path), (OSError, err, None))
+                return None
+            return real_rmtree(path, *a, **k)
+        with mock.patch('shutil.rmtree', stubborn):
+            self.assertTrue(self.api._download_stresstools(keys=['furmark']))
+        self.assertEqual(len(self.urls), 2)
+        found = self.api._find_stress_tool_exes(self.root, ['furmark'])['furmark']
+        self.assertEqual(os.path.normcase(found), os.path.normcase(self._cache('furmark', 'furmark.exe')))
+        self.assertEqual(_read(found), PKG_FILES['furmark']['furmark.exe'])
+
+    def test_telepites_serult_cachebol_friss_peldanyt_rak(self):
+        # A terepi eset: a "Kijelöltek telepítése" tízszer is a sérült fájlokat másolta volna.
+        self.api._download_stresstools(keys=['hwinfo'])
+        _corrupt_keep_mtime(self._cache('hwinfo', 'HWiNFO64.exe'))
+        self.api.install_service_tools(['hwinfo'])
+        self.assertEqual(len(self.urls), 2)
+        self.assertEqual(_read(os.path.join(self.pf, 'HWiNFO', 'HWiNFO64.exe')), PKG_FILES['hwinfo']['HWiNFO64.exe'])
+        self.assertTrue(self._statuses()[-1].startswith('✅'), self._statuses())
+
+    def test_telepites_hibas_masolat_nem_zold(self):
+        real_copytree = shutil.copytree
+
+        def bad_copy(src, dst, *a, **k):
+            out = real_copytree(src, dst, *a, **k)
+            _corrupt_keep_mtime(os.path.join(dst, 'HWiNFO64.exe'))
+            return out
+        with mock.patch('shutil.copytree', bad_copy):
+            self.api.install_service_tools(['hwinfo'])
+        self.assertTrue(self._statuses()[-1].startswith('❌'), self._statuses())
+        logs = [d.get('log', '') for ev, d in self.api.events if ev == 'task_progress']
+        self.assertFalse(any(l.startswith('✅') for l in logs), logs)
+
+    def test_inditas_serult_telepitett_peldanyt_javit(self):
+        self.api.install_service_tools(['hwinfo'])
+        inst = os.path.join(self.pf, 'HWiNFO', 'HWiNFO64.exe')
+        _corrupt_keep_mtime(inst)
+        self._start('hwinfo')
+        self.assertEqual(len(self.api.launches), 1, self.api.events)
+        exe, data = self.api.launches[0]
+        self.assertEqual(os.path.normcase(exe), os.path.normcase(inst))
+        self.assertEqual(data, PKG_FILES['hwinfo']['HWiNFO64.exe'])
+
+    def test_inditas_serult_gyartoi_telepites_helyett_a_letoltott_indul(self):
+        # Nem a mi másolatunk (nincs jelző/ellenőrző lista): nem írjuk felül, a portable indul.
+        vendor = os.path.join(self.pf, 'HWiNFO', 'HWiNFO64.exe')
+        os.makedirs(os.path.dirname(vendor))
+        with open(vendor, 'wb') as f:
+            f.write(b'MZ gyartoi')
+        with _unreadable(vendor):
+            self._start('hwinfo')
+        self.assertEqual(len(self.api.launches), 1, self.api.events)
+        exe, data = self.api.launches[0]
+        self.assertEqual(os.path.normcase(exe), os.path.normcase(self._cache('hwinfo', 'HWiNFO64.exe')))
+        self.assertEqual(_read(vendor), b'MZ gyartoi')
+
+    def test_serult_telepitett_drive_programhoz_jelszo_kell(self):
+        exe = os.path.join(self.pf, 'Total Commander', 'tcrun64.exe')
+        os.makedirs(os.path.dirname(exe))
+        with open(exe, 'wb') as f:
+            f.write(b'MZ')
+        self.assertEqual(self.api.toollib_password_needed(['totalcmd'], launch=True), [])
+        with _unreadable(exe):
+            self.assertEqual(self.api.toollib_password_needed(['totalcmd'], launch=True), ['Total Commander'])
 
 
 class CallLogRedaction(unittest.TestCase):

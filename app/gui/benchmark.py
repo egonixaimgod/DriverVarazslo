@@ -116,11 +116,9 @@ class GuiBenchmarkMixin:
         letöltést. Visszaad: az exe teljes útvonala, vagy None (a hibát toastként jelzi)."""
         display_name = BENCH_TOOLS[name][0]
         pkg = toollib_core.package_for(name)
-        if pkg and not toollib_core.package_ready(toollib_core.cache_root(), pkg):
-            self.emit('toast', {'message': f'⏳ {display_name}: első indítás, a program letöltése következik...', 'type': 'info'})
-
         try:
-            stress_dir = self._download_stresstools(progress=self._stress_dl_progress_emitter(display_name), keys=[name])
+            stress_dir = self._download_stresstools(progress=self._stress_dl_progress_emitter(display_name), keys=[name],
+                                                    before_download=self._download_notice(display_name))
         finally:
             self.emit('stress_dl_progress', {'active': False})
         if not stress_dir:

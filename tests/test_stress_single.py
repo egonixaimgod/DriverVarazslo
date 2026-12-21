@@ -25,6 +25,9 @@ class _F(GuiStressMixin):
     def _find_installed_tool_exe(self, name):
         return r'C:\Program Files\Telepitett\x.exe'  # nem szabad ezt használnia
 
+    def _checked_installed_exe(self, name, exe, password=''):
+        return exe   # az épség-ellenőrzés tesztje: test_toollib.SerultCsomag
+
     def _download_stresstools(self, **kw):
         return os.path.dirname(self.exe)
 

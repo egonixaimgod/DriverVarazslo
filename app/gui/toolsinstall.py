@@ -17,6 +17,19 @@ from app import benchmark_core, logupload_core, toollib_core
 # === /AUTO-IMPORTS ===
 
 
+def _copy_replacing(src, dst):
+    """`shutil.copy2`, de ha a cél (pl. egy sérült régi fájl, 2026-12-21) nem írható felül,
+    előbb töröljük, és újra próbáljuk. Ha a törlés sem megy, a kivétel megy tovább."""
+    try:
+        return shutil.copy2(src, dst)
+    except OSError as e:
+        if not os.path.exists(dst):
+            raise
+        logging.warning(f"[TOOLSINSTALL] A régi fájl nem írható felül ({dst}: {e}) - törlés, majd újra másolás.")
+        os.remove(dst)
+        return shutil.copy2(src, dst)
+
+
 class GuiToolsInstallMixin:
     """Szervíz Programok telepítése (Program Files + asztali parancsikon). A DriverToolApi része (összerakás: app/gui/api.py)."""
 
@@ -122,15 +135,18 @@ class GuiToolsInstallMixin:
 
     def _toollib_drive_keys(self, keys, launch):
         """A kijelöltek közül a még le nem töltött Drive-os (licences) programok kulcsai.
-        `launch=True` (egyenkénti indítás): a telepített program nem töltődik le."""
+        `launch=True` (egyenkénti indítás): a telepített program nem töltődik le - kivéve, ha
+        sérült (2026-12-21: azt újratelepítjük, ill. a letöltött példány indul helyette).
+        A letöltött csomag is csak akkor számít meglévőnek, ha ép (`package_intact`)."""
         root = toollib_core.cache_root()
         keys = [k for k in (keys or []) if k in STRESS_TOOLS]
-        installed = self._scan_installed_tools(keys) if launch else {}
-        return [k for k in keys
-                if (toollib_core.package_for(k)
-                    and toollib_core.package_source(toollib_core.package_for(k)) == toollib_core.SOURCE_DRIVE
-                    and not toollib_core.package_ready(root, toollib_core.package_for(k))
-                    and k not in installed)]
+        drive = [k for k in keys
+                 if toollib_core.package_for(k)
+                 and toollib_core.package_source(toollib_core.package_for(k)) == toollib_core.SOURCE_DRIVE]
+        installed = self._scan_installed_tools(drive) if (launch and drive) else {}
+        return [k for k in drive
+                if not (k in installed and not self._installed_tool_problem(k, installed[k][0])[0])
+                and not toollib_core.package_intact(root, toollib_core.package_for(k))[0]]
 
     def _toollib_check_password(self, password, key):
         """A jelszó próbája a Drive-nál egy kért csomagon. Visszatérés: (jó-e, hiba)."""
@@ -358,11 +374,131 @@ class GuiToolsInstallMixin:
             raise Exception("a parancsikon létrehozása nem sikerült")
         return lnk_path
 
+    def _install_one_tool(self, key, password='', dl_progress=None, report=None):
+        """Egy program telepítése: ép csomag (a letöltő ellenőrzi, a sérültet újra letölti), a
+        program mappájának másolása a Program Files (x86) alá, VISSZAOLVASÁS, parancsikon,
+        nyilvántartás. Visszatér (célmappa, exe); hibánál kivétel. Újratelepítésnél a fájlokat
+        felülírjuk, de idegen fájlt nem törlünk (copytree dirs_exist_ok).
+
+        2026-12-21 (terep: Z690, Build 463): a sérült csomagot másolta be, és "✅ telepítve"-t
+        írt. Most a ✅ csak a bemásolt példány ellenőrzése után jár (a csomag ellenőrző listája
+        a programmal együtt átmegy, `toollib_core.check_dir`)."""
+        display_name = STRESS_TOOLS[key][0]
+        report = report or (lambda msg: None)
+        report(f'🌐 {display_name}: csomag előkészítése...')
+        stress_dir = self._download_stresstools(progress=dl_progress, keys=[key], password=password)
+        if not stress_dir:
+            raise Exception(f"a letöltés nem sikerült - {self._toollib_last_error}")
+        src_exe = self._find_stress_tool_exes(stress_dir, [key]).get(key)
+        if not src_exe or not os.path.exists(src_exe):
+            raise Exception("nem található a csomagban")
+
+        report(f'📂 {display_name}: másolás a Program Files (x86) alá...')
+        install_root = self._tools_install_root()
+        src_root = self._tool_source_root(stress_dir, src_exe)
+        if src_root:
+            dest_dir = os.path.join(install_root, os.path.basename(src_root))
+            logging.info(f"[TOOLSINSTALL] {display_name}: másolás {src_root} -> {dest_dir}")
+            shutil.copytree(src_root, dest_dir, dirs_exist_ok=True, copy_function=_copy_replacing)
+            dest_exe = os.path.join(dest_dir, os.path.relpath(src_exe, src_root))
+        else:
+            # Az exe közvetlenül a csomag gyökerében volt (nem várt eset) -
+            # csak magát a fájlt másoljuk egy saját nevű mappába.
+            dest_dir = os.path.join(install_root, display_name)
+            os.makedirs(dest_dir, exist_ok=True)
+            dest_exe = os.path.join(dest_dir, os.path.basename(src_exe))
+            logging.info(f"[TOOLSINSTALL] {display_name}: másolás {src_exe} -> {dest_exe}")
+            _copy_replacing(src_exe, dest_exe)
+
+        if not os.path.exists(dest_exe):
+            raise Exception(f"a másolás után nem található az exe: {dest_exe}")
+        problems = toollib_core.check_dir(dest_dir) if src_root else None
+        if problems is None:
+            err = toollib_core.file_unreadable(dest_exe)
+            problems = [err] if err else []
+        if problems:
+            raise Exception(f"a bemásolt példány hibás ({toollib_core.summarize(problems)}) - a lemez hibás "
+                            f"lehet (chkdsk C: /f), vagy a vírusirtó vette ki/zárolta a fájlt")
+        logging.info(f"[TOOLSINSTALL] {display_name}: a bemásolt példány visszaolvasva, ép.")
+
+        if key == 'hwinfo':
+            # Az automatizált stress-teszt futás SensorsOnly INI-je ne
+            # kerüljön be a telepített példányba - telepítve a felhasználó
+            # maga választ módot induláskor.
+            try:
+                ini_path = os.path.join(os.path.dirname(dest_exe), "HWiNFO64.INI")
+                if os.path.exists(ini_path):
+                    with open(ini_path, 'r') as f:
+                        content = f.read()
+                    if content == "[Settings]\nSensorsOnly=1\nCheckForUpdate=0\n":
+                        os.remove(ini_path)
+            except Exception as e:
+                logging.debug(f"[TOOLSINSTALL] HWiNFO64.INI takarítása kihagyva: {e}")
+
+        report(f'🔗 {display_name}: asztali parancsikon készítése...')
+        lnk_path = self._create_desktop_shortcut(display_name, dest_exe)
+        records = self._load_tool_install_records()
+        records[key] = {'dir': dest_dir, 'exe': dest_exe, 'lnk': lnk_path}
+        self._save_tool_install_records(records)
+        return dest_dir, dest_exe
+
+    def _our_install_dir(self, key, exe):
+        """A telepített példány mappája, ha a MI másolatunk (a csomag jelzője vagy ellenőrző
+        listája ott van: a telepítés a csomag teljes mappáját másolja), különben None (gyártói
+        telepítés vagy kézi másolat - ahhoz nem nyúlunk)."""
+        rec = self._load_tool_install_records().get(key) or {}
+        cands = [rec.get('dir'), os.path.dirname(exe), os.path.dirname(os.path.dirname(exe))]
+        for d in cands:
+            if d and (os.path.exists(os.path.join(d, toollib_core.MANIFEST_NAME))
+                      or os.path.exists(os.path.join(d, toollib_core.MARKER_NAME))):
+                return d
+        return None
+
+    def _installed_tool_problem(self, key, exe):
+        """A telepített példány ellenőrzése: (hiba vagy '', a mi mappánk vagy None). Ellenőrző
+        listával minden fájl összevetve; nélküle (régebbi build másolata, gyártói telepítés)
+        csak az, hogy az exe végig olvasható-e."""
+        ours = self._our_install_dir(key, exe)
+        problems = toollib_core.check_dir(ours) if ours else None
+        if problems is None:
+            err = toollib_core.file_unreadable(exe)
+            problems = [err] if err else []
+        return toollib_core.summarize(problems), ours
+
+    def _checked_installed_exe(self, key, exe, password=''):
+        """Indítás előtt (2026-12-21, explicit user decision: *„inditas vagy letoltes gombra
+        ellenorizze … es ha serult telepitse ujra … automatikusan”*): ép példány -> az exe.
+        Sérült SAJÁT másolat -> magától újratelepítjük (ellenőrzött csomagból) és az új exét
+        adjuk vissza; hibánál kivétel. Sérült gyártói telepítés -> None: a hívó a letöltött
+        (portable) példányt indítja, a gyártói telepítéshez nem nyúlunk."""
+        display_name = STRESS_TOOLS[key][0]
+        problem, ours = self._installed_tool_problem(key, exe)
+        if not problem:
+            return exe
+        if not ours:
+            logging.warning(f"[TOOLSINSTALL] {display_name}: a (nem általunk) telepített példány sérült: "
+                            f"{problem} - nem nyúlunk hozzá, a letöltött példány indul.")
+            self.emit('toast', {'message': f'⚠️ {display_name}: a gépre telepített példány sérült, helyette a '
+                                           f'letöltött indul (a telepítettet töröld és tedd fel újra).',
+                                'type': 'warning'})
+            return None
+        logging.warning(f"[TOOLSINSTALL] {display_name}: a telepített példány SÉRÜLT ({problem}) - "
+                        f"automatikus újratelepítés: {ours}")
+        self.emit('toast', {'message': f'🔧 {display_name}: a telepített példány sérült, újratelepítem...',
+                            'type': 'warning'})
+        try:
+            _, new_exe = self._install_one_tool(key, password,
+                                                dl_progress=self._stress_dl_progress_emitter(display_name))
+        finally:
+            self.emit('stress_dl_progress', {'active': False})
+        logging.info(f"[TOOLSINSTALL] {display_name}: újratelepítve, ép: {new_exe}")
+        return new_exe
+
     def install_service_tools(self, keys, password=''):
-        """A kiválasztott programok telepítése: a programok csomagjának letöltése (ha még
-        nincs cache-elve; a Drive-on lévőkhöz `password` kell), a program mappájának másolása a Program Files (x86) alá, asztali
-        parancsikon, nyilvántartás-frissítés. Újratelepítésnél (már létező célmappa) a
-        fájlokat felülírjuk, de idegen fájlt nem törlünk (copytree dirs_exist_ok)."""
+        """A kiválasztott programok telepítése (`_install_one_tool` programonként): ép csomag
+        (a sérült/ellenőrizhetetlen csomagot a letöltő magától újra letölti; a Drive-on
+        lévőkhöz `password` kell), másolás a Program Files (x86) alá, visszaolvasás, asztali
+        parancsikon, nyilvántartás-frissítés."""
         logging.info(f"[API] install_service_tools({keys})")
         keys = [k for k in (keys or []) if k in STRESS_TOOLS]
         if not keys:
@@ -372,12 +508,10 @@ class GuiToolsInstallMixin:
         def worker():
             try:
                 self.emit('task_start', {'task': 'toolsinstall', 'title': 'Szervíz Programok Telepítése'})
-                self.emit('task_progress', {'task': 'toolsinstall', 'log': '🌐 Programok előkészítése (első alkalommal letöltés)...', 'indeterminate': True})
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': '🌐 Programok előkészítése (letöltés, ha nincs meg ép példány)...', 'indeterminate': True})
 
                 dl_progress = self._task_dl_progress('toolsinstall')   # közös a stresszel/RAM TEST-tel
-
-                install_root = self._tools_install_root()
-                records = self._load_tool_install_records()
+                report = lambda msg: self.emit('task_progress', {'task': 'toolsinstall', 'log': msg})
                 ok_count = 0
                 fail_count = 0
 
@@ -386,53 +520,7 @@ class GuiToolsInstallMixin:
                     try:
                         # Programonként: egy elbukott (pl. jelszó nélküli Drive-os) letöltés
                         # nem viheti el a többi program telepítését.
-                        self.emit('task_progress', {'task': 'toolsinstall', 'log': f'🌐 {display_name}: csomag előkészítése...'})
-                        stress_dir = self._download_stresstools(progress=dl_progress, keys=[key], password=password)
-                        if not stress_dir:
-                            raise Exception(f"a letöltés nem sikerült - {self._toollib_last_error}")
-                        src_exe = self._find_stress_tool_exes(stress_dir, [key]).get(key)
-                        if not src_exe or not os.path.exists(src_exe):
-                            self.emit('task_progress', {'task': 'toolsinstall', 'log': f'⚠️ {display_name}: nem található a csomagban, kihagyva.'})
-                            fail_count += 1
-                            continue
-
-                        self.emit('task_progress', {'task': 'toolsinstall', 'log': f'📂 {display_name}: másolás a Program Files (x86) alá...'})
-                        src_root = self._tool_source_root(stress_dir, src_exe)
-                        if src_root:
-                            dest_dir = os.path.join(install_root, os.path.basename(src_root))
-                            shutil.copytree(src_root, dest_dir, dirs_exist_ok=True)
-                            rel_exe = os.path.relpath(src_exe, src_root)
-                            dest_exe = os.path.join(dest_dir, rel_exe)
-                        else:
-                            # Az exe közvetlenül a csomag gyökerében volt (nem várt eset) -
-                            # csak magát a fájlt másoljuk egy saját nevű mappába.
-                            dest_dir = os.path.join(install_root, display_name)
-                            os.makedirs(dest_dir, exist_ok=True)
-                            dest_exe = os.path.join(dest_dir, os.path.basename(src_exe))
-                            shutil.copy2(src_exe, dest_exe)
-
-                        if not os.path.exists(dest_exe):
-                            raise Exception(f"a másolás után nem található az exe: {dest_exe}")
-
-                        if key == 'hwinfo':
-                            # Az automatizált stress-teszt futás SensorsOnly INI-je ne
-                            # kerüljön be a telepített példányba - telepítve a felhasználó
-                            # maga választ módot induláskor.
-                            try:
-                                ini_path = os.path.join(os.path.dirname(dest_exe), "HWiNFO64.INI")
-                                if os.path.exists(ini_path):
-                                    with open(ini_path, 'r') as f:
-                                        content = f.read()
-                                    if content == "[Settings]\nSensorsOnly=1\nCheckForUpdate=0\n":
-                                        os.remove(ini_path)
-                            except Exception as e:
-                                logging.debug(f"[TOOLSINSTALL] HWiNFO64.INI takarítása kihagyva: {e}")
-
-                        self.emit('task_progress', {'task': 'toolsinstall', 'log': f'🔗 {display_name}: asztali parancsikon készítése...'})
-                        lnk_path = self._create_desktop_shortcut(display_name, dest_exe)
-
-                        records[key] = {'dir': dest_dir, 'exe': dest_exe, 'lnk': lnk_path}
-                        self._save_tool_install_records(records)
+                        dest_dir, _ = self._install_one_tool(key, password, dl_progress, report)
                         ok_count += 1
                         self.emit('task_progress', {'task': 'toolsinstall', 'log': f'✅ {display_name} telepítve: {dest_dir}'})
                     except Exception as tool_err:
