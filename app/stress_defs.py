@@ -40,6 +40,7 @@ STRESS_TOOLS = {
     'teracopy': ('TeraCopy', ['teracopy*.exe']),
     'totalcmd': ('Total Commander', ['tcrun64.exe']),
     'rustdesk': ('RustDesk', ['rustdesk*.exe']),
+    'bluescreenview': ('BlueScreenView', ['bluescreenview.exe']),
     'wlu': ('Windows Login Unlocker', ['wlu_x64.exe', 'wlu_x86.exe']),
 }
 

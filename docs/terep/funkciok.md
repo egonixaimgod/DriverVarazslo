@@ -625,6 +625,14 @@ A „link birtokában bárki” megosztás azért kell, mert a nagy fájlt az Ap
 
 **A javítás (17c szabály):** ellenőrző lista a ZIP saját CRC32-jéből; minden használat előtt végigolvasás; a sérült vagy lista nélküli csomag magától újra letöltődik; a telepítés ✅-e a visszaolvasás; az indítás a sérült saját telepített példányt magától újratelepíti. Mérve a fejlesztői gépen: `file_crc` 89 MB (TreeSize.exe) 0,22 mp, 10 MB (HWiNFO64.exe) 0,03 mp. **Gép nélkül nem ellenőrzött:** egy valódi 1392-es fájl viselkedése (`open`/`read` dobja-e, törölhető-e) — a tesztek ezt csonkolt `open`-nel modellezik; ha a törlés sem megy, a kód a mappát félreteszi, és ha az sem, `chkdsk C: /f`-et kér.
 
+### BlueScreenView a könyvtárban (2026-12-21, explicit user decision)
+
+**A kérés:** *„a bluescreenview-t bele tudod rakni a progrmaomba? egy letölthető cuccnak a … szervizprogrmaok konvtaraba?”*, majd *„oldd meg h működjön, szólj amikor kész”* (a Z690-es gép watchdog-kékhalála után).
+
+**A csomag:** `https://www.nirsoft.net/utils/bluescreenview-x64.zip`, 85 380 bájt, SHA256 `df57d4c9418dd2771035f2f7b70952caeb20d2269af683a0ab0665125c821479`; benne `BlueScreenView.exe` (146 528 B), `BlueScreenView.chm`, `readme.txt` (mind 2015-01-29), v1.55. Az exe aláírása `Valid`, `CN=Nir Sofer`, COMODO időbélyeggel. A licenc (readme.txt, szó szerint): *„You are allowed to freely distribute this utility … as long as you don't charge anything for this. If you distribute this utility, you must include all files in the distribution package, without any modification !”* → a zip változatlanul, `bluescreenview.zip` néven ment fel a `programok` kiadásba (`gh release upload`); a visszaolvasott `digest` = a fenti SHA256.
+
+**Élőben mérve (fejlesztői gép, eldobható gyökér, a VALÓDI `_download_stresstools`):** letöltés + kicsomagolás + ellenőrzés 0,5 mp, `package_intact` → ép, a második hívás 0,02 mp (nincs letöltés). Indítás nem emelt Pythonból: `WinError 740` — az exe manifestje `requireAdministrator`; a program emelt jogon fut, és a `_launch_stress_exe` a `runas` ágon a HWiNFO64-et is így indítja. **Nem mért:** az indítás a DriverVarázslóból (UAC-ablak nélkül nem volt kipróbálható a fejlesztői gépen). Ikon: az exéből, 48 px (`PrivateExtractIcons`), a felületen headless Edge-ben renderelve látszik.
+
 ### `hdsentinel.zip`: HTTP 404 a Drive-ról (2026-11-10, Build 411, fejlesztői gép)
 
 **A napló:** `[TOOLLIB] Letöltés innen: https://drive.usercontent.google.com/download?id=1vXd…&export=download&confirm=t` → `HTTP Error 404: Not Found`. A jelszó jó volt, a szkript kiadta az azonosítót (méret: 32 272 456 bájt).

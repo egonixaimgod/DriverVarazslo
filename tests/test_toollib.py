@@ -44,6 +44,28 @@ class Catalog(unittest.TestCase):
         self.assertEqual(set(keys), set(STRESS_TOOLS))
         self.assertEqual(drive_ui, {k for k in keys if tl.package_source(tl.package_for(k)) == tl.SOURCE_DRIVE})
 
+    def test_bluescreenview_a_konyvtarban(self):
+        """2026-12-21 (explicit user decision): BlueScreenView (NirSoft) a könyvtárban. Ingyenes,
+        a GitHub `programok` kiadásból jön, a hivatalos zip VÁLTOZATLANUL (a licence csak így
+        engedi a terjesztést), és a felületen is van kártyája egy csoportban."""
+        self.assertEqual(tl.package_source(tl.package_for('bluescreenview')), tl.SOURCE_GITHUB)
+        self.assertEqual(STRESS_TOOLS['bluescreenview'], ('BlueScreenView', ['bluescreenview.exe']))
+        with open(os.path.join(os.path.dirname(__file__), '..', 'ui.html'), encoding='utf-8') as f:
+            ui = f.read()
+        groups = ui[ui.index('const TOOL_GROUPS = ['):]
+        groups = groups[:groups.index('];')]
+        self.assertIn("'bluescreenview'", groups)
+        self.assertIn('bluescreenview:', ui[ui.index('const TOOL_ICON_IMG = {'):])
+
+    def test_minden_kartya_egy_csoportban(self):
+        """Egy csoportba nem sorolt program kártyája nem jelenne meg a nézetben."""
+        with open(os.path.join(os.path.dirname(__file__), '..', 'ui.html'), encoding='utf-8') as f:
+            ui = f.read()
+        groups = ui[ui.index('const TOOL_GROUPS = ['):]
+        groups = groups[:groups.index('];')]
+        grouped = re.findall(r"'(\w+)'", groups[groups.index('['):])
+        self.assertEqual(sorted(grouped), sorted(STRESS_TOOLS))
+
     def test_felulet_automatikus_jelolese_egyezik(self):
         """2026-11-26: a kártyák „⚙️ automatikus beállítás” jele pontosan az egyenként is a
         tömeges beállításokkal induló programokon (STRESS_SINGLE_AS_BULK) van."""

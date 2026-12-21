@@ -70,6 +70,10 @@ PACKAGES = {
     # 2026-12-05 (explicit user decision): a TeamViewer helyett. Nyílt forrású (AGPL), a hivatalos
     # 1.5.3-as aláírt `rustdesk-1.5.3-x86_64.exe` (SHA256 523ba0ef…ed249) egymagában a zipben.
     'rustdesk': (SOURCE_GITHUB, 'RustDesk'),
+    # 2026-12-21 (explicit user decision): NirSoft BlueScreenView 1.55 x64, a hivatalos
+    # `bluescreenview-x64.zip` VÁLTOZATLANUL (a licence csak így, ingyen és minden fájllal engedi a
+    # terjesztést; az exe Nir Sofer aláírásával, SHA256 df57d4c9…5c821479 a zipre).
+    'bluescreenview': (SOURCE_GITHUB, 'BlueScreenView'),
     # A Sergei-csomagokból, licenccel vagy nem bizonyítottan ingyenes kiadásban:
     'aida64': (SOURCE_DRIVE, 'AIDA64'),
     'hdsentinel': (SOURCE_DRIVE, 'HD Sentinel'),
