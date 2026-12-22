@@ -4,7 +4,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DriverVarázsló</title>
+<link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+/* BETŰTÍPUS (2026-12-22, explicit user decision: „legyen minden inter”; a kódokra a választást
+   rám bízta): a szöveg Inter, a kódok (INF-név, hardver-azonosító, termékkulcs, útvonal)
+   JetBrains Mono, mert ott a 0/O és az 1/l nem keveredhet. Mindkettő a programmal jön
+   (`fonts/`, a .spec is csomagolja): egy frissen telepített gépen nincs net, amikor a felület
+   megnyílik. A fájlok szűkítettek (latin, nyilak, matematikai jelek); az emoji és a többi jel
+   a tartalék betűkből jön. A gépírásos ligatúrák (calt) szándékosan nincsenek bennük.
+   A `size-adjust` MÉRT érték: az Inter azonos méreten 3-7%-kal szélesebb a Segoe UI-nál, a
+   JetBrains Mono 9%-kal a Consolasnál, és enélkül a driver-lista verziói és a fix táblázata
+   levágódott. Az Inter szóköze keskenyebb („1Kattintásos”-nak látszott), ezt a `word-spacing`
+   egyenlíti ki; a gombokra külön kell, mert a böngésző ott visszaállítja. */
+@font-face{font-family:'Inter';src:url('fonts/Inter.woff2') format('woff2');font-weight:400 900;font-style:normal;font-display:block;size-adjust:94%}
+@font-face{font-family:'JetBrains Mono';src:url('fonts/JetBrainsMono.woff2') format('woff2');font-weight:400 800;font-style:normal;font-display:block;size-adjust:92%}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
   --bg-primary:#1a0f2e;--bg-secondary:#261840;
@@ -18,10 +31,11 @@
      így az öröklött fehéret kapták, és eltűnt a 3 fokozatú szöveghierarchia. */
   --muted:rgba(200,180,230,0.7);
   --r:14px;--r-sm:8px;--t:0.25s ease;
-  --font:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
-  --mono:'Cascadia Code','Fira Code','Consolas',monospace;
+  --font:'Inter','Segoe UI',system-ui,sans-serif;
+  --mono:'JetBrains Mono','Cascadia Code','Consolas',monospace;
 }
 html,body{height:100%;overflow:hidden;font-family:var(--font);color:var(--text);font-size:13px;line-height:1.5}
+body,button,input,select,textarea{word-spacing:.06em}
 body{
   background:linear-gradient(145deg,#130b20 0%,#1e1030 25%,#2b1544 50%,#200e33 75%,#160a22 100%);
 }
@@ -281,7 +295,7 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
   background:rgba(60,200,120,0.08);border:1px solid rgba(80,220,140,0.45)}
 .winact-oem-title{font-size:13px;font-weight:700;color:#5fe0a0;margin-bottom:8px;
   display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.winact-oem-key{font-family:ui-monospace,Consolas,monospace;font-size:15px;font-weight:700;
+.winact-oem-key{font-family:var(--mono);font-size:15px;font-weight:700;
   letter-spacing:1.5px;color:#eaffe7;background:rgba(0,0,0,0.28);padding:3px 10px;border-radius:6px;
   user-select:all;word-break:break-all}
 .winact-oem-sub{font-size:12px;color:var(--text2);line-height:1.55}
@@ -315,7 +329,7 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
 .winact-badge.warning{background:rgba(255,180,60,0.18);color:#ffc95f}
 .winact-badge.error{background:rgba(255,90,90,0.18);color:#ff8080}
 .winact-badge.unknown{background:rgba(160,160,180,0.18);color:var(--text2)}
-.winact-key{font-family:ui-monospace,Consolas,monospace;letter-spacing:1px;background:rgba(20,12,38,0.6);padding:2px 8px;border-radius:6px}
+.winact-key{font-family:var(--mono);letter-spacing:1px;background:rgba(20,12,38,0.6);padding:2px 8px;border-radius:6px}
 .winact-note{margin-top:12px;font-size:12px;color:var(--text3);line-height:1.6}
 
 /* Danger-zone wrapper for the "list all/inbox drivers" toggle */
@@ -346,7 +360,7 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
   background:rgba(90,140,255,0.08);border:1px solid rgba(120,160,255,0.28)}
 .scan-live-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .scan-phase{flex:1;font-size:13px;font-weight:700;color:var(--text)}
-.scan-elapsed{font-family:ui-monospace,Consolas,monospace;font-size:13px;font-weight:700;
+.scan-elapsed{font-family:var(--mono);font-size:13px;font-weight:700;
   color:var(--yellow);min-width:48px;text-align:right}
 .scan-detail{margin-top:8px;font-size:11px;color:var(--text3);min-height:15px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -788,7 +802,7 @@ tr.drv-row.selected td{background:rgba(180,100,255,0.24)!important}
 #driver-table-wrap th:nth-child(3),#mc-del-list th:nth-child(3){width:31%}
 #driver-table-wrap td.c-drv,#mc-del-list td.c-drv{white-space:normal;max-width:none}
 #driver-table-wrap .drv-n,#mc-del-list .drv-n{font-weight:600;color:var(--text);font-size:11.5px;line-height:1.3;word-break:break-word}
-#driver-table-wrap .drv-s,#mc-del-list .drv-s{font-family:Consolas,'Cascadia Mono',ui-monospace,monospace;font-size:10px;color:var(--text3);
+#driver-table-wrap .drv-s,#mc-del-list .drv-s{font-family:var(--mono);font-size:10px;color:var(--text3);
   line-height:1.3;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #driver-table-wrap td.what-cell,#mc-del-list td.what-cell{max-width:none;white-space:normal}
 #driver-table-wrap .what-main,#mc-del-list .what-main{font-size:11.5px;line-height:1.3}

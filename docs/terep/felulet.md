@@ -533,3 +533,15 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 **Javítás:** lásd `.claude/rules/15-felulet-cli.md` (a folyamatablak és az akció-kártya pontja). A modal ablakok háttere (`rgba(15,35,28)`, egy régi zöld téma maradéka) lila lett. A Feladatkezelő-név (`version_info.txt` `FileDescription`) „DriverVarázsló”.
 
 **Ellenőrizve:** `node --check`, undefined-name scan (acorn, 0 új név; egy beültetett hibás névre jelez), `tests/progress_modal_harness.js` (15 szó szerinti terepi sor fajtája és HTML-je, behúzás, sáv–kör, 40 lépéses egyenetlen ütemű ETA ugrás nélkül, monoton idő), a teljes készlet; headless Chrome-képek: a folyamatablak mintasorokkal, az OS nézet 1920 és 1186 px-en (4 / 2×2), a Fix, Stress és Benchmark nézet. **NEM mérve:** valódi pywebview-ablak és valódi fix-futás; a Benchmark ranglista valódi adattal.
+
+## 2026-12-22: Inter és JetBrains Mono a Segoe UI / Cascadia Code helyett
+
+**Kérés:** *„elsosorban akkor az intert-et rakd bele”*, *„legyen minden inter”*, a naplóról: *„ha szted jobb akk nyomjuk azt”* (JetBrains Mono). Döntésem: a mondatok Interrel, a kódok JetBrains Mono-val.
+
+**Forrás:** a hivatalos GitHub-kiadások, Inter v4.1 (`Inter-4.1.zip`, sha256 `9883fdd4…756b11e`) és JetBrains Mono v2.304 (sha256 `6f6376c6…2f7bbf`), mindkettő SIL OFL 1.1. Szűkítve fontTools-szal: Inter `wght` 400–900 + `opsz` 14–32, latin + latin-ext A + írásjelek + nyilak + matematikai jelek (54,5 KB); JetBrains Mono `wght` 400–800, latin (17,2 KB). A `calt`/`liga` kimaradt, hogy a szöveg jelei ne változzanak.
+
+**Mérve (headless Chrome, ugyanaz a mondat):** az Inter a Segoe UI-hoz képest 400-as súlyon 7,5%, 600-ason 6,6%, 700-ason 3,3% többlet; a JetBrains Mono a Consolashoz képest 9,1%. Az Inter szóköze 13 px-en 3,08 px a Segoe 3,58-a helyett („1Kattintásos”-nak látszott). Ezért `size-adjust` 94% / 92% és `word-spacing:.06em`.
+
+**Ellenőrizve:** 14 képernyő (12 nézet, folyamatablak, fix-dialógus) 1186×773-on és 1920×1040-en, a régi és az új betűvel összemérve (levágott és túllógó szövegek, gombmagasság), a gép valódi 19 driverével. Igazítás nélkül a verziók és a kategória-nevek levágódtak; igazítva csak olyan szöveg vágódik, ami a régi betűvel is (3–16 px-szel jobban), plusz egyetlen új, 2 px-es vágás a fix táblázatának egy alsorában. Az 1920-as kör még `word-spacing:.04em`-mel futott, a végleges .06em-mel az 1186-os. Az oldalsáv tartalma nem lett magasabb (819 → 799 px). A valódi pywebview-ablakban (WebView2 159) mindkét betű betöltődött.
+
+**NEM mérve:** a kész exe (a csomagolást csak a `.spec`-ből ellenőrzi teszt). A HTML-riport betűje változatlan (Segoe UI / Roboto), mert külön fájl, és a böngésző nyitja meg.
