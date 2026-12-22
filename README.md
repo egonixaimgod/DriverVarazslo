@@ -456,7 +456,7 @@ DriverVarazslo/
 │   ├── common.py            # közös infrastruktúra: parancsfuttatás, letöltés, naplózás
 │   ├── gui/                 # a grafikus felület API-ja, funkciónként egy modul
 │   └── cli/                 # parancssoros felület: menü, konzol-megjelenítés, esemény-híd
-├── fonts/                   # a felület betűtípusai (Inter, JetBrains Mono; SIL OFL)
+├── fonts/                   # a felület betűtípusai (Exo 2, JetBrains Mono; SIL OFL)
 ├── tests/                   # offline regressziós tesztkészlet
 ├── docs/terep/              # terepi bizonyítékok: mérések, naplórészletek, döntések indoklása
 ├── DriverVarazslo.spec      # PyInstaller build-leírás

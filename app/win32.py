@@ -564,6 +564,49 @@ def platform_role():
         return None
 
 
+def wait_pnp_idle(max_s=30, check_cancel=None, _wait=None, _sleep=None):
+    """Megvárja, amíg a Windowsnak nincs függőben lévő eszköztelepítése (`pnputil /scan-devices`
+    után a frissen felderített eszközök drivere még települhet).
+
+    Visszatérés: 'idle' (a sor üres), 'busy' (`max_s` múlva is dolgozik), None (nem kérdezhető le -
+    a hívó a régi, fix várakozással megy tovább).
+
+    EGYETLEN "üres" válasz nem elég: a felderítés után a sor pár tizedmásodpercig még üres lehet, és
+    egy busz-driver után új gyerek-eszközök jönnek. Ezért 2 mp után nézzük először, és két egymás
+    utáni, 1 mp-re lévő üres válasz kell."""
+    import logging
+    import time
+    sleep = _sleep or time.sleep
+    if _wait is None:
+        try:
+            fn = ctypes.WinDLL('cfgmgr32').CMP_WaitNoPendingInstallEvents
+            fn.argtypes, fn.restype = [ctypes.wintypes.DWORD], ctypes.wintypes.DWORD
+        except (OSError, AttributeError) as e:
+            logging.warning(f"[PNP-WAIT] Az eszköztelepítési sor nem kérdezhető le ({e}).")
+            return None
+        _wait = fn
+    sleep(2)
+    spent, clean = 2.0, 0
+    while spent < max_s:
+        if check_cancel and check_cancel():
+            return 'busy'
+        r = _wait(1000)
+        if r == 0:                      # WAIT_OBJECT_0: nincs függő telepítés
+            clean += 1
+            if clean >= 2:
+                logging.info(f"[PNP-WAIT] Az eszköztelepítési sor üres (~{spent:.0f} mp után).")
+                return 'idle'
+            sleep(1)
+        elif r == 258:                  # WAIT_TIMEOUT: 1 mp alatt nem ürült ki
+            clean = 0
+        else:
+            logging.warning(f"[PNP-WAIT] Az eszköztelepítési sor lekérdezése hibát adott (0x{r & 0xFFFFFFFF:X}).")
+            return None
+        spent += 1
+    logging.warning(f"[PNP-WAIT] A Windows {max_s} mp után is telepít eszközt - a kör ezzel az állapottal megy tovább.")
+    return 'busy'
+
+
 def system_uptime_seconds():
     """A rendszer bekapcsolása óta eltelt idő másodpercben (`GetTickCount64`), vagy None.
     Óraugrás-független: a lánc-idő mérése ezzel ellenőrzi a lábak közti falióra-rést."""

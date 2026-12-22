@@ -1034,7 +1034,11 @@ def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
       eszközökhöz köthető HWID-jük).
     Egy WU-csomag legfeljebb egyszer szerepel (UpdateID szerint deduplikálva), de egy eszközhöz
     több csomag is tartozhat. A párosítatlan (ghost) találatok kimaradnak.
-    Visszatérés: [{'uid', 'title', 'device'}] lista."""
+    A `candidates` MINDEN eszköz, amelyre a csomag a legerősebb egyezési szinten illik (2026-12-22):
+    korábban csak az első maradt meg, és ha azon már fent volt a driver, a csomag "már telepítve"
+    címkével kiesett, miközben a másik, driver nélküli eszköznek is kellett volna. Hogy melyiküknek
+    kell, azt a telepített driverek ismeretében a `wu_match_target_device` dönti el.
+    Visszatérés: [{'uid', 'title', 'device', 'candidates'}] lista."""
     exclude_uids = exclude_uids or set()
     matches = []
     seen_uids = set()
@@ -1049,19 +1053,17 @@ def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
         hwids_upper = [str(h).upper() for h in hwids]
         title = wu.get('Title', '') or ''
 
-        matched_dev = None
+        found = []
         for dev in devices:
             dev_hwids_upper = [str(dh).upper() for dh in dev.get('all_hwids', [])]
             dev_pnp_upper = (dev.get('pnp_id') or '').upper()
             for wu_h in hwids_upper:
                 if any(_hwid_matches(wu_h, dh) for dh in dev_hwids_upper) or \
                    _pnp_prefix_match(wu_h, dev_pnp_upper):
-                    matched_dev = dev
+                    found.append(dev)
                     break
-            if matched_dev:
-                break
 
-        if matched_dev is None:
+        if not found:
             # KOMPATIBILIS AZONOSÍTÓ, PONTOS egyezéssel (2026-11-24, Dell G15 5530): a WU a
             # "HID PCI Minidriver for ISS"-t `{dea5…436}\ish_miniport`-ra ajánlotta, ami az
             # Intel_Sensor_00 (`{…436}\Vid_8087&Pid_0AC2`, kód 28) kompatibilis azonosítója -
@@ -1069,21 +1071,20 @@ def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
             # is pontos egyezéssel köt kompatibilis azonosítóra, ezért itt nincs token-szabály.
             for dev in devices:
                 if any(str(c).upper() in hwids_upper for c in dev.get('compat_ids') or []):
-                    matched_dev = dev
-                    break
+                    found.append(dev)
 
-        if matched_dev is None:
+        if not found:
             w_title = title.lower()
             for dev in devices:
                 n_lower = (dev.get('name') or '').lower()
                 if n_lower and n_lower != "ismeretlen eszköz" and len(n_lower) > 3 and \
                    (n_lower in w_title or w_title in n_lower):
-                    matched_dev = dev
-                    break
+                    found.append(dev)
 
-        if matched_dev is not None:
+        if found:
             seen_uids.add(uid)
-            matches.append({'uid': uid, 'title': title, 'device': matched_dev})
+            matches.append({'uid': uid, 'title': title, 'candidates': found,
+                            'device': next((d for d in found if d.get('err_code')), found[0])})
         else:
             unmatched.append(f"{title} {hwids}")
     if unmatched:
@@ -1840,6 +1841,44 @@ def mark_generic_replace_candidates(devices, installed_info,
     return out
 
 
+def _wu_skip_reason(title, wu, dev, inst):
+    """Kihagyható-e a WU-csomag EZEN az eszközön? None = nem (fel kell tenni), különben a kihagyás
+    {'title','reason'[,'label']} leírása. A szabályok indoklása: `_filter_wu_downgrades`."""
+    if dev.get('err_code') or _is_inbox_driver(inst):
+        return None
+    wu_ver = _parse_driver_version(title or wu.get('Title'))
+    inst_ver = _parse_driver_version(inst.get('version'))
+    if wu_ver and inst_ver and wu_ver == inst_ver:
+        return {'title': title or '', 'label': 'Már telepítve',
+                'reason': f"azonos kiadás fut az eszközön ({inst.get('version')})"}
+    wu_date, inst_date = _iso_date_or_none(wu.get('DriverVerDate')), _iso_date_or_none(inst.get('date'))
+    if wu_date and inst_date and wu_date < inst_date:
+        return {'title': title or '',
+                'reason': f"WU driver dátuma ({wu_date}) régebbi a telepítettnél ({inst_date})"}
+    return None
+
+
+def wu_match_target_device(match, wu, installed_info):
+    """A csomaghoz illő eszközök (`candidates`) közül az, amelyiknek a LEGINKÁBB kell (2026-12-22,
+    "minden eszköz kapjon drivert"): hibakódos, aztán amelyiknek nincs gyári drivere (semmi vagy
+    Windows-alapdriver), aztán amelyiken a csomag nem felesleges; ha mindegyiken az, az első.
+    A lánc és a kézi szken közös döntése."""
+    devs = match.get('candidates') or [match.get('device') or {}]
+
+    def _need(dev):
+        inst = (installed_info or {}).get((dev.get('pnp_id') or '').upper()) or {}
+        if dev.get('err_code'):
+            return 0
+        if not inst or _is_inbox_driver(inst):
+            return 1
+        return 2 if _wu_skip_reason(match.get('title'), wu or {}, dev, inst) is None else 3
+    best = min(devs, key=_need)
+    if len(devs) > 1 and best is not match.get('device'):
+        logging.info(f"[WU-MATCH] '{match.get('title')}' {len(devs)} eszközre illik - ennek kell: "
+                     f"{best.get('name')} [{best.get('pnp_id')}] (nem ennek: {(match.get('device') or {}).get('name')})")
+    return best
+
+
 def _filter_wu_downgrades(matches, wu_by_uid, installed_info):
     """DOWNGRADE-VÉDELEM (AutoFix): kiszűri azokat a párosított WU-találatokat, amelyek
     bizonyíthatóan RÉGEBBIEK az eszköz éppen telepített driverénél. Terepi kockázat:
@@ -1872,28 +1911,16 @@ def _filter_wu_downgrades(matches, wu_by_uid, installed_info):
     kept = []
     skipped = []
     for m in matches:
-        dev = m.get('device') or {}
-        if dev.get('err_code'):
-            kept.append(m)
-            continue
         wu = wu_by_uid.get(m.get('uid')) or {}
-        wu_date = _iso_date_or_none(wu.get('DriverVerDate'))
+        dev = wu_match_target_device(m, wu, installed_info)
+        if dev is not m.get('device'):
+            m = dict(m, device=dev)
         inst = installed_info.get((dev.get('pnp_id') or '').upper()) or {}
-        inst_date = _iso_date_or_none(inst.get('date'))
-        if _is_inbox_driver(inst):
+        why = _wu_skip_reason(m.get('title'), wu, dev, inst)
+        if why:
+            skipped.append(why)
+        else:
             kept.append(m)
-            continue
-        wu_ver = _parse_driver_version(m.get('title') or wu.get('Title'))
-        inst_ver = _parse_driver_version(inst.get('version'))
-        if wu_ver and inst_ver and wu_ver == inst_ver:
-            skipped.append({'title': m.get('title', ''), 'label': 'Már telepítve',
-                            'reason': f"azonos kiadás fut az eszközön ({inst.get('version')})"})
-            continue
-        if wu_date and inst_date and wu_date < inst_date:
-            skipped.append({'title': m.get('title', ''),
-                            'reason': f"WU driver dátuma ({wu_date}) régebbi a telepítettnél ({inst_date})"})
-            continue
-        kept.append(m)
     return kept, skipped
 
 

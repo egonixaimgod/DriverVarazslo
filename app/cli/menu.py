@@ -759,6 +759,9 @@ def _menu_autofix(api):
         logging.debug(f"[CLI] Hálózat-állapot lekérdezés: {e}")
     if net.get('wifi'):
         ui.warn(f"A gép Wi-Fi-n van ({net.get('ssid') or 'ismeretlen hálózat'}).")
+    logon_warn = (api.get_autofix_logon_state() or {}).get('text')
+    if logon_warn:
+        ui.warn(logon_warn)
 
     skip_printer = ui.confirm('Nyomtató-driverek MEGTARTÁSA (ne törölje őket)?', True)
     wifi_mode = ui.confirm('Wi-Fi-s telepítés (a Wi-Fi driver védve, hosszabb hálózat-várakozás)?',

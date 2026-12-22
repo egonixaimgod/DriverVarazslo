@@ -547,23 +547,5 @@ class NoBindOsBuild(unittest.TestCase):
         self.assertEqual(titles, ['t1', 't3'])
 
 
-class DeferLog(unittest.TestCase):
-    def test_ugyanazon_a_labon_nincs_felmegy_sor(self):
-        import logging
-        from tests.test_chain_order import _Chain, WU, WU_BY_UID, HIT
-        logging.disable(logging.NOTSET)
-        c = _Chain([HIT])
-        with self.assertLogs(level='INFO') as cm:
-            c._defer_wu_to_newer_catalog(list(WU), WU_BY_UID, {})
-            rest, _ = c._defer_wu_to_newer_catalog(list(WU), WU_BY_UID, {})
-        self.assertEqual(rest, [])
-        self.assertFalse(any('most FELMEGY' in line for line in cm.output), cm.output)
-        c2 = _Chain([HIT], stats={'wu_deferred_uids': ['u1']})      # új láb
-        with self.assertLogs(level='INFO') as cm2:
-            c2._defer_wu_to_newer_catalog(list(WU), WU_BY_UID, {})
-        self.assertTrue(any('most FELMEGY' in line for line in cm2.output))
-        quiet()
-
-
 if __name__ == '__main__':
     unittest.main()

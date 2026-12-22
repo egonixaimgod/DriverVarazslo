@@ -4,19 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DriverVarázsló</title>
-<link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Exo2.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-/* BETŰTÍPUS (2026-12-22, explicit user decision: „legyen minden inter”; a kódokra a választást
-   rám bízta): a szöveg Inter, a kódok (INF-név, hardver-azonosító, termékkulcs, útvonal)
-   JetBrains Mono, mert ott a 0/O és az 1/l nem keveredhet. Mindkettő a programmal jön
-   (`fonts/`, a .spec is csomagolja): egy frissen telepített gépen nincs net, amikor a felület
-   megnyílik. A fájlok szűkítettek (latin, nyilak, matematikai jelek); az emoji és a többi jel
-   a tartalék betűkből jön. A gépírásos ligatúrák (calt) szándékosan nincsenek bennük.
-   A `size-adjust` MÉRT érték: az Inter azonos méreten 3-7%-kal szélesebb a Segoe UI-nál, a
-   JetBrains Mono 9%-kal a Consolasnál, és enélkül a driver-lista verziói és a fix táblázata
-   levágódott. Az Inter szóköze keskenyebb („1Kattintásos”-nak látszott), ezt a `word-spacing`
-   egyenlíti ki; a gombokra külön kell, mert a böngésző ott visszaállítja. */
-@font-face{font-family:'Inter';src:url('fonts/Inter.woff2') format('woff2');font-weight:400 900;font-style:normal;font-display:block;size-adjust:94%}
+/* BETŰTÍPUS (2026-12-22, explicit user decision: „A d jol nez ki igen, mehet”; előtte egy
+   kiadásnyi ideig, a Build 466-ban Inter volt, ami alig különbözött a Segoe UI-tól): a szöveg
+   Exo 2, a kódok (INF-név, hardver-azonosító, termékkulcs, útvonal) JetBrains Mono, mert ott a
+   0/O és az 1/l nem keveredhet. Mindkettő a programmal jön (`fonts/`, a .spec is csomagolja):
+   egy frissen telepített gépen nincs net, amikor a felület megnyílik. A fájlok szűkítettek
+   (latin + írásjelek); a nyíl, az emoji és a többi jel a tartalék betűkből jön.
+   A JetBrains Mono `size-adjust`-ja MÉRT érték: 9%-kal szélesebb a Consolasnál, és enélkül a
+   driver-lista verziói levágódtak. Az Exo 2 számjegyei eltérő szélességűek (a Segoe UI-é nem),
+   ezért a másodpercenként változó számlálók `tabular-nums`-ot kapnak, különben ugrálnának. */
+@font-face{font-family:'Exo 2';src:url('fonts/Exo2.woff2') format('woff2');font-weight:400 900;font-style:normal;font-display:block}
 @font-face{font-family:'JetBrains Mono';src:url('fonts/JetBrainsMono.woff2') format('woff2');font-weight:400 800;font-style:normal;font-display:block;size-adjust:92%}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -31,11 +30,11 @@
      így az öröklött fehéret kapták, és eltűnt a 3 fokozatú szöveghierarchia. */
   --muted:rgba(200,180,230,0.7);
   --r:14px;--r-sm:8px;--t:0.25s ease;
-  --font:'Inter','Segoe UI',system-ui,sans-serif;
+  --font:'Exo 2','Segoe UI',system-ui,sans-serif;
   --mono:'JetBrains Mono','Cascadia Code','Consolas',monospace;
 }
 html,body{height:100%;overflow:hidden;font-family:var(--font);color:var(--text);font-size:13px;line-height:1.5}
-body,button,input,select,textarea{word-spacing:.06em}
+.mp-stat,.modal-time,#mp-pct{font-variant-numeric:tabular-nums}
 body{
   background:linear-gradient(145deg,#130b20 0%,#1e1030 25%,#2b1544 50%,#200e33 75%,#160a22 100%);
 }
@@ -3400,6 +3399,10 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
      <div id="mc-cols" style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap">
       <div id="mc-left" style="flex:1 1 420px;min-width:0">
       <div id="mc-message" style="line-height:1.8;font-size:13px;white-space:pre-line"></div>
+      <!-- JELSZAVAS GÉP (2026-12-22, explicit user decision): a folytató feladat bejelentkezéskor
+           indul, tehát a lánc minden újraindításnál a bejelentkező képernyőn áll. Csak figyelmeztet,
+           az Igen gombot nem tiltja; a szöveg a Pythoné (app/logon_core.py: warning_text). -->
+      <div id="mc-logon-warn" style="display:none;margin-top:14px;padding:11px 14px;border-radius:var(--r-sm);border:1px solid rgba(255,179,71,0.5);background:rgba(255,179,71,0.12);color:var(--text);font-size:12.5px;line-height:1.55"></div>
       <!-- FŐ OPCIÓ: Wi-Fi-s telepítés. Szándékosan NAGYOBB és kiemelt a három kis
            kapcsolónál - ez nem finomhangolás, hanem azt mondja meg, milyen hálózaton
            fut a gép, és ettől függ, hogy a lánc egyáltalán túléli-e az újraindításokat.
@@ -9135,7 +9138,7 @@ const MP_KIND = [
   [/^\s*-?\d+\.\s*LÉPÉS\b/,   'phase'],
   [/^\s*(---|===|═══)/,       'head'],
   [/FOLYAMAT SIKERESEN BEFEJEZŐDÖTT/, 'banner'],
-  [/^\s*(✅|✔)|^\s*\[OK\]|^\s*Minden elérhető driver telepítve/, 'ok'],
+  [/^\s*(✅|✔)|^\s*\[OK\]|^\s*A Windows Update minden ajánlata telepítve/, 'ok'],
   [/^\s*(❌|🛑|❗|⛔)|^\s*\[(HIBA|FAIL|ERROR)\]|^\s*HIBA:/, 'bad'],
   [/^\s*(⚠️|⚠|⏱️|⏱|🔁)/,      'warn'],
   [/^\s*(↷|⏭|•)|^\s*\[KIHAGYVA\]/, 'mute'],
@@ -9881,6 +9884,7 @@ function showAutoFixConfirm(title, message) {
       yb.style.cursor = '';
       document.getElementById('mc-wu-pause-row').style.display = 'none';
       document.getElementById('mc-use-catalog-row').style.display = 'none';
+      document.getElementById('mc-logon-warn').style.display = 'none';
       document.getElementById('mc-wifi-mode-row').style.display = 'none';
       document.getElementById('mc-rebuild-wifi-row').style.display = 'none';
       document.getElementById('mc-rebuild-wifi-info').style.display = 'none';
@@ -10029,6 +10033,13 @@ function showAutoFixConfirm(title, message) {
     rebuildBox.onchange = () => { syncRebuildWifi(); renderDeletePreview(); };
     document.getElementById('mc-skip-printers').onchange = renderDeletePreview;
     document.getElementById('mc-keep-software').onchange = renderDeletePreview;
+    const logonBox = document.getElementById('mc-logon-warn');
+    logonBox.style.display = 'none';
+    api().get_autofix_logon_state().then(st => {
+      if (pvSeq !== delPreviewSeq || !st || !st.text) return;
+      logonBox.textContent = '🔑 ' + st.text;
+      logonBox.style.display = 'block';
+    }).catch(e => api().js_log('WARN', '[UI] A bejelentkezés-vizsgálat sikertelen: ' + e));
     // A Wi-Fi mód pipája ebből jön: amíg nincs meg, az Igen csak megjegyezhető (mcSyncYes).
     const netDone = () => { if (pvSeq === delPreviewSeq) { mcNetPending = false; mcSyncYes(); } };
     api().get_autofix_net_state().then(st => {

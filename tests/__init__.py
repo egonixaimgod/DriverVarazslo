@@ -121,6 +121,22 @@ def _no_real_filter_write(*a, **k):
 _flt._write_value = _no_real_filter_write
 
 
+# 2026-12-22: a lánc WU-köre a VALÓDI gép eszköztelepítési sorára várna; a bejelentkezés-vizsgálat
+# pedig a valódi felhasználó nevében próbálna üres jelszóval belépni.
+from app import logon_core as _lg  # noqa: E402
+from app import win32 as _w32  # noqa: E402
+
+REAL_WAIT_PNP_IDLE = _w32.wait_pnp_idle
+_w32.wait_pnp_idle = lambda *a, **k: 'idle'
+
+
+def _no_real_logon(*a, **k):
+    raise RuntimeError("Teszt NEM próbálhat valódi belépést (logon_core._blank_password_probe)")
+
+
+_lg._blank_password_probe = _no_real_logon
+_lg._read_basic_facts = lambda: {'user': ''}      # a fix indulása is megkérdezi: „nem megállapítható”
+
 # VÉDŐHÁLÓ (2026-12-05): az RTSS/Afterburner fix eleji tiltása és záró visszakapcsolása a valódi
 # gép ütemezett feladataihoz nyúlna (a fejlesztő gépén mindkettő fent van), és a tiltás-listát
 # a valódi C:\DriverVarazslo-ba írná. A tesztben „nincs telepítve” és eldobható lista-útvonal.

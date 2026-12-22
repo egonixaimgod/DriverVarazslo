@@ -65,9 +65,8 @@ class WuLoopGuardTest(_ChainCase):
         c._autofix_remember_wu_ok(uid, set())
         self.assertEqual(c._autofix_stats_get('wu_ok_uids'), [uid])
         c._query_pnp_devices = lambda: []
-        c._search_wu_api = lambda: [{'UpdateID': uid, 'Title': DISPLAY}]
+        c._search_wu_api = lambda **k: [{'UpdateID': uid, 'Title': DISPLAY}]
         c._get_installed_driver_info = lambda: {}
-        c._defer_wu_to_newer_catalog = lambda m, *a: (m, [])
         seen = []
         with mock.patch.object(af, '_match_wu_updates_to_devices',
                                side_effect=lambda res, devs, exclude_uids=None: (seen.append(set(exclude_uids or ())), [])[1]), \

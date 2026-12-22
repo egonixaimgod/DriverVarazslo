@@ -260,7 +260,7 @@ class SmallFixesTest(_TempState):
     """7-es és 8-as pont."""
 
     def test_regressions_always_three_values(self):
-        self.assertEqual(_Chain()._fix_driver_regressions({}), (0, 0, 0))
+        self.assertEqual(_Chain()._fix_driver_regressions({}), (0, 0))
 
     def test_leg_count_uses_shared_reader(self):
         c = _Chain()

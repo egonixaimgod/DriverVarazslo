@@ -187,9 +187,8 @@ class WuLoopCacheTest(_ChainCase):
         rounds = iter(devices_per_round)
         res = iter(results_per_call)
         c._query_pnp_devices = lambda: next(rounds)
-        c._search_wu_api = lambda online=True: (calls.append('online' if online else 'cache'), next(res))[1]
+        c._search_wu_api = lambda online=True, extras=True: (calls.append('online' if online else 'cache'), next(res))[1]
         c._get_installed_driver_info = lambda: {}
-        c._defer_wu_to_newer_catalog = lambda m, *a: (m, [])
         c._driver_list_checked = lambda *a, **k: ([], '')
 
         def _match(results, devs, exclude_uids=None):
@@ -227,7 +226,7 @@ class WuLoopCacheTest(_ChainCase):
     def test_valtozatlan_eszkozok_gyorsitotarbol_majd_online_megerosites(self):
         calls, c = self._run_leg([[DEV]] * 4, [[self.U1], [self.U1], [self.U1]])
         self.assertEqual(calls, ['online', 'cache', 'online'])
-        self.assertIn('Minden elérhető driver telepítve', c.text())   # csak az online kör zárhat
+        self.assertIn('A Windows Update minden ajánlata telepítve', c.text())   # csak az online kör zárhat
 
     def test_uj_eszkoz_utan_online(self):
         calls, _ = self._run_leg([[DEV], [DEV, NEW], [DEV, NEW], [DEV, NEW]],

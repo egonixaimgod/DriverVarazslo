@@ -240,7 +240,7 @@ class GuiRebindMixin:
     # ------------------------------------------------------------------
     # KÖZÖS MAG - ezt hívja az AutoFix regresszió-javítója ÉS a kézi gomb is
     # ------------------------------------------------------------------
-    def _rebind_device(self, pnp, inf_path, dev_name, dev_class, task_id, verify=True):
+    def _rebind_device(self, pnp, inf_path, dev_name, dev_class, task_id, verify=True, allow_remove=True):
         """Egy eszköz visszakötése a stage-elt gyári driverre.
 
         Visszatérés: 'fixed' | 'needs_reboot' | 'failed'.
@@ -259,6 +259,9 @@ class GuiRebindMixin:
              már NINCS meg, tehát a következő induláskor a Windows frissen felderíti - ez a
              lemez visszadugásának pontos megfelelője.
 
+        `allow_remove=False` (2026-12-22): csak az 1) lépcső. A regresszió-javítás hívja így, mert utána
+        nem mindig jön újraindítás, és a rendszerlemez láncát sem ellenőrzi.
+
         A tárolóvezérlőket/lemezeket SOSEM távolítjuk el: ott a csomópont eltűnése a futó
         rendszert viheti el. Beviteli/egyéb eszköznél ez ártalmatlan."""
         if inf_path:
@@ -270,6 +273,9 @@ class GuiRebindMixin:
                 logging.warning(f"[REBIND] SIKER (újratelepítéssel): {dev_name}")
                 return 'fixed'
 
+        if not allow_remove:
+            logging.info(f"[REBIND] {dev_name}: az újratelepítés nem kötött rá - eltávolítás ezen a ponton nincs.")
+            return 'failed'
         cls = (dev_class or '').strip().upper()
         if cls in STORAGE_RISK_CLASSES or cls in FIRMWARE_RISK_CLASSES:
             logging.info(f"[REBIND] {dev_name} [{cls}]: tároló/firmware - eltávolítás KIHAGYVA "

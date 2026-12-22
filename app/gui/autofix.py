@@ -21,7 +21,9 @@ from app import clock_core
 from app import drivers_core
 from app import dupdrivers_core
 from app import filters_core
+from app import logon_core
 from app import overlay_core
+from app import win32
 from app import wusettings_core
 from app.ghost_core import build_ghost_ps
 from app.ghost_core import parse_ghost_line
@@ -117,6 +119,14 @@ AUTOFIX_DEEP_CATALOG = False
 # amit a hwscan._install_catalog_sync "already exists" no-op-ként kezel - a jelölt így a
 # következő körben már nem hoz telepítést, és a lánc magától lezárul.
 AUTOFIX_MAX_INSTALL_LEGS = 10
+
+# Meddig várunk egy WU-kör elején, hogy a Windows befejezze a most felderített eszközök telepítését
+# (win32.wait_pnp_idle). Üres sornál ~3 mp; beragadt sornál ennyi után a kör továbbmegy.
+PNP_SETTLE_MAX_SECONDS = 30
+
+# A `shutdown` "már folyamatban" kódjai: 1115 = a leállítás már tart, 1190 = már ütemezve van.
+SHUTDOWN_OK_CODES = (0, 1115, 1190)
+SHUTDOWN_ATTEMPTS = 3
 
 # Meddig várunk a hálózat felállására egy-egy láb elején (_wait_for_internet).
 # Wi-Fi-s telepítésnél lényegesen tovább: a WLAN szolgáltatás indulása + asszociáció +
@@ -779,12 +789,7 @@ class GuiAutofixMixin:
                 for d in drivers:
                     for used in (usage.get((d.get('published') or '').strip().lower()) or []):
                         dev_class[used.strip().lower()] = (d.get('class') or '')
-                snap = {}
-                for pnp, info in (self._get_installed_driver_info() or {}).items():
-                    if info and not _is_inbox_driver(info):
-                        snap[pnp] = {'inf': info.get('inf') or '', 'provider': info.get('provider') or '',
-                                     'version': info.get('version') or '',
-                                     'class': dev_class.get((info.get('name') or '').strip().lower(), '')}
+                snap = self._snapshot_vendor_drivers(drivers, dev_class)
                 self._autofix_stats_set('pre_device_drivers', snap)
                 logging.info(f"[AUTOFIX] Törlés előtti pillanatkép: {len(snap)} eszköz futott GYÁRI driveren "
                              f"(ezeket vetjük össze a lánc végén).")
@@ -1027,86 +1032,33 @@ class GuiAutofixMixin:
         return n_wrong, n_other, (f'↷ {len(kihagyott or [])} katalógus-csomag kihagyva - '
                                   + '; '.join(okok) + '. Nem töltjük le újra.')
 
-    def _defer_wu_to_newer_catalog(self, matches, wu_by_uid, installed_info, task_id='autofix'):
-        """A WU-ajánlatok közül azok HALASZTÁSA, amelyekből a katalógusban UGYANOLYAN FAJTA,
-        ÚJABB kiadás van - azt a lánc katalógus-zárókörе telepíti (2026-09-27, explicit
-        user decision: "profi legyen").
+    def _snapshot_vendor_drivers(self, drivers, dev_class):
+        """Melyik eszköz futott GYÁRI driveren a törlés előtt: {PnP: {inf, original, provider, version, class}}.
 
-        MIÉRT (terepen mérve, Build 339, ASRock B450M): a lánc első WU-köre 5 régi,
-        2017-2021-es AMD chipset-csomagot tett fel (SMBus 5.12.0.38, GPIO 2.0.1.0 ...), két
-        perccel később a katalógus-zárókör mind az ötöt 2025-2026-os kiadásra cserélte, a
-        régiek pedig a DriverStore-ban maradtak (egyikük "nem használt"-ként a Driverek
-        nézetben, átnevezett INF miatt). A döntés UGYANAZ a közös egyeztetés, mint a kézi
-        szkené (`_reconcile_wu_catalog`: azonos GUID -> egyszer; azonos fajta -> dátum dönt;
-        más fajta -> mindkettő) - a kettő így nem mondhat mást ugyanarról a gépről.
+        Az EREDETI INF-név is kell (2026-12-22): az `oemNN` szám a törlés után mást jelent, a DriverStore
+        mappája pedig az eredeti nevet viseli - csak az `oemNN`-nel a záró javítás soha nem találta meg a
+        csomagot (terep: Dóra_PC 2026-11-28, HP 830 G8 2026-11-23, „oem16.inf csomag nincs stage-elve”)."""
+        by_inf = {(d.get('published') or '').strip().lower(): d for d in drivers or []}
+        snap = {}
+        for pnp, info in (self._get_installed_driver_info() or {}).items():
+            if not info or _is_inbox_driver(info):
+                continue
+            pkg = by_inf.get((info.get('inf') or '').strip().lower()) or {}
+            snap[pnp] = {'inf': info.get('inf') or '', 'original': pkg.get('original') or '',
+                         'provider': info.get('provider') or '', 'version': info.get('version') or '',
+                         'class': dev_class.get((info.get('name') or '').strip().lower(), '')
+                         or pkg.get('class') or ''}
+        return snap
 
-        HÁROM BIZTOSÍTÉK, hogy egy eszköz se maradjon driver nélkül:
-          - hibakódos eszköznél NINCS halasztás (ott most azonnal kell valami);
-          - gyors módban (katalógus kikapcsolva) nincs halasztás;
-          - a halasztott UpdateID-k a lánc-állapotba kerülnek (`wu_deferred_uids`): ha a
-            katalógus-telepítés mégsem sikerül, egy KÉSŐBBI lábon a WU-csomag már felmegy.
-            Ugyanazon a lábon viszont a halasztás érvényben marad (a lábon belüli
-            következő WU-kör nem rakhatja fel mégis a régit).
-        Visszatérés: (megmaradt matches, halasztott [(cím, katalógus-cím)])."""
-        if not matches or not getattr(self, '_autofix_use_catalog', True):
-            return matches, []
-        most = getattr(self, '_wu_deferred_now', None)
-        if most is None:
-            most = self._wu_deferred_now = set()
-        korabbi = set(self._autofix_stats_get('wu_deferred_uids', []) or [])
-        marad = [m for m in matches if m['uid'] in most]
-        if marad:
-            logging.info(f"[AUTOFIX-WU] {len(marad)} WU-ajánlat ezen a lábon már halasztva: "
-                         f"{[m['title'] for m in marad]}")
-        cand = [m for m in matches if m['uid'] not in most and m['uid'] not in korabbi
-                and not (m.get('device') or {}).get('err_code')]
-        # CSAK A VALÓBAN KORÁBBI LÁBON halasztottak (2026-09-28, terepi napló, Build 344): a
-        # lánc-állapotba EZ a láb is beírja a saját halasztásait, tehát a lábon belüli 2. WU-
-        # körben a `korabbi` már a mostaniakat is tartalmazta, és a napló egymás alatt azt
-        # írta, hogy "5 ezen a lábon már halasztva" ÉS "5 korábbi lábon... most FELMEGY" -
-        # miközben (helyesen) egyik sem ment fel. A viselkedés jó volt, a napló hazudott.
-        felmegy = (korabbi - most) & {m['uid'] for m in matches}
-        if felmegy:
-            logging.info(f"[AUTOFIX-WU] {len(felmegy)} WU-ajánlatot egy korábbi lábon halasztottunk, "
-                         f"de a katalógus nem oldotta meg - most FELMEGY: "
-                         f"{[m['title'] for m in matches if m['uid'] in felmegy]}")
-        halasztott = []
-        if cand:
-            devs, seen = [], set()
-            for m in cand:
-                d = m.get('device') or {}
-                if d.get('id') and d['id'] not in seen:
-                    seen.add(d['id'])
-                    devs.append(d)
-            # A gyári-csere jelölés ugyanaz, mint a zárókörben (Windows-alapdriveres eszköznél
-            # a katalógus-döntés csak így veti össze a gyári csomagot a generikussal).
-            mark_generic_replace_candidates(
-                devs, installed_info,
-                allow_storage=getattr(self, '_autofix_allow_storage', False),
-                allow_firmware=getattr(self, '_autofix_allow_firmware', False))
-            try:
-                hits = self._catalog_search_collect(devs, installed_info) or []
-            except Exception as e:
-                logging.warning(f"[AUTOFIX-WU] A katalógus-összevetés elhasalt ({e}) - a WU-csomagok "
-                                f"halasztás nélkül mennek fel.", exc_info=True)
-                hits = []
-            pool = [{'update_id': m['uid'], 'hwid': (m.get('device') or {}).get('id'),
-                     'wu_title': m['title'], 'name': (m.get('device') or {}).get('name'),
-                     'wu_date': _iso_date_or_none((wu_by_uid.get(m['uid']) or {}).get('DriverVerDate')) or ''}
-                    for m in cand]
-            maradt = {p.get('update_id') for p in self._reconcile_wu_catalog(pool, hits, wu_by_uid)
-                      if p.get('update_id')}
-            hit_by_hwid = {h.get('hwid'): h for h in hits}
-            for m in cand:
-                if m['uid'] not in maradt:
-                    most.add(m['uid'])
-                    h = hit_by_hwid.get((m.get('device') or {}).get('id')) or {}
-                    halasztott.append((m['title'], (h.get('wu_title') or '').replace('MS Katalógus: ', '')))
-            if halasztott:
-                self._autofix_stats_set('wu_deferred_uids', sorted(korabbi | most))
-                logging.info(f"[AUTOFIX-WU] {len(halasztott)} WU-ajánlat HALASZTVA, mert a katalógusban "
-                             f"ugyanabból újabb kiadás van (a zárókör telepíti): {halasztott}")
-        return [m for m in matches if m['uid'] not in most], halasztott
+    def _wait_pnp_settled(self):
+        """`pnputil /scan-devices` után megvárja a most felderített eszközök telepítését (2026-12-22,
+        explicit user decision; a fix 10 mp lánconként ~1 perc volt, egy lassan települő eszköznek
+        viszont kevés). Ha a sor nem kérdezhető le: a régi 10 mp."""
+        state = win32.wait_pnp_idle(max_s=PNP_SETTLE_MAX_SECONDS,
+                                    check_cancel=lambda: getattr(self, '_cancel_flag', False))
+        if state is None:
+            time.sleep(10)
+        return state
 
     def _autofix_remember_wu_ok(self, uid, ok_uids):
         """Egy SIKERESEN felment WU-csomag a lánc-állapotba (`wu_ok_uids`) - hurok-védelem,
@@ -1177,6 +1129,11 @@ class GuiAutofixMixin:
         # decision: ugyanazt ne kérdezze le feleslegesen; terep: Dell G15, lábanként 2 WMI-
         # lekérdezés másodpercekkel a WU-kör ugyanilyen lekérdezései után).
         clean_snapshot = None
+        # KÉRT, DE LE NEM JÖTT / EL SEM INDULT WU-csomagok: UpdateID -> cím (2026-12-22). Ami a láb
+        # végéig itt marad, arról nem mondhatjuk, hogy "minden driver fent van" - `_autofix_search_gaps`.
+        # Kikerül innen, ha egy későbbi kör felteszi, bizonyítottan megbukik a TELEPÍTÉSE (az a saját
+        # listáján él: wu_failed_uids), vagy egy online keresés már nem ajánlja.
+        wu_missing = {}
         wu_online_sig = None          # az utolsó SIKERES online keresés eszköz-azonosítói
         wu_confirm_online = False     # a következő kör kötelezően online (megerősítés)
 
@@ -1187,7 +1144,7 @@ class GuiAutofixMixin:
             round_inst = None
             self.emit('task_progress', {'task': task_id, 'log': 'Új eszközök szkennelése PnP Util-lal...', 'indeterminate': True})
             self._run(['pnputil', '/scan-devices'])
-            time.sleep(10)
+            self._wait_pnp_settled()
             self.emit('task_progress', {'task': task_id, 'log': 'Hivatalos driverek keresése és egyeztetése (Windows Update). Ez percekig is eltarthat...'})
 
             # Eszköz-lekérdezés és párosítás a KÖZÖS magból (_filter_wu_scan_devices +
@@ -1198,6 +1155,8 @@ class GuiAutofixMixin:
                 # NEM "0 eszköz, minden telepítve": a lekérdezés bukott el. A WU-körök itt
                 # lezárulnak, a katalógus-zárókör újra megpróbálja a lekérdezést.
                 self.emit('task_progress', {'task': task_id, 'log': '⚠️ A Windows eszközlistája most nem kérdezhető le (WMI nem válaszolt) - a Windows Update-egyeztetés ebben a körben kimarad.'})
+                self._autofix_search_gaps.append(
+                    'az eszközlista nem volt lekérdezhető, a Windows Update-egyeztetés kimaradt')
                 break
             devices_to_check = _filter_wu_scan_devices(pnp_data)
             # TÁROLÓVEZÉRLŐ-KAPU: a fix indításakor bejelölt engedély nélkül a
@@ -1242,16 +1201,27 @@ class GuiAutofixMixin:
             if wu_from_cache:
                 logging.info(f"[AUTOFIX-WU] A(z) {loop_idx}. kör a WU helyi gyorsítótárából keres: a lábon "
                              f"belül már volt online keresés, és azóta nem jelent meg új eszköz-azonosító.")
-            wu_search_raw = self._search_wu_api(online=False) if wu_from_cache else self._search_wu_api()
+            # A két KIEGÉSZÍTŐ keresés (opcionális, elrejtett) lábanként EGYSZER, az első körben fut
+            # (2026-12-22, explicit user decision; mérve 8,3 + 8,3 mp egy 11,3 mp-es alap-keresés
+            # mellett, 73 terepi keresésből 73-szor 0 találat). Nem marad ki semmi: 2. kör csak akkor
+            # van, ha az 1. telepített (vagy próbált) valamit, telepítés után pedig új láb jön, ami
+            # az első körében újra megkérdezi. SZÁNDÉKOSAN nem gyorsítótárból.
+            extras = {} if loop_idx == 1 else {'extras': False}
+            wu_search_raw = (self._search_wu_api(online=False, **extras) if wu_from_cache
+                             else self._search_wu_api(**extras))
             if wu_from_cache and wu_search_raw is None:
                 logging.warning(f"[AUTOFIX-WU] A gyorsítótáras WU-keresés elbukott a(z) {loop_idx}. körben - "
                                 f"ugyanez online.")
                 wu_from_cache = False
-                wu_search_raw = self._search_wu_api()
+                wu_search_raw = self._search_wu_api(**extras)
             if not wu_from_cache and wu_search_raw is not None:
                 wu_online_sig = pnp_id_signature(pnp_data)
             wu_search_failed = wu_search_raw is None
             wu_results = wu_search_raw or []
+            if wu_missing and not wu_from_cache and not wu_search_failed:
+                offered = {w.get('UpdateID') for w in wu_results}
+                for uid in [u for u in wu_missing if u not in offered]:
+                    logging.info(f"[AUTOFIX-WU] A korábban le nem jött csomagot a WU már nem ajánlja: {wu_missing.pop(uid)}")
             # ELREJTETT driver-frissítések: nem telepítjük (szándékos blokkolás lehet), de a
             # láncban is kimondjuk - körönként csak az elsőnél, hogy ne ismétlődjön.
             _hid = getattr(self, '_wu_hidden', None) or []
@@ -1317,14 +1287,11 @@ class GuiAutofixMixin:
                 for d in older_dups:
                     logging.debug(f"[AUTOFIX] Régebbi verzió kihagyva: {d['title']} - {d['reason']}")
 
-            # RÉGI WU-CSOMAG HELYETT A KATALÓGUS ÚJABBJA (2026-09-27) - lásd a függvényt.
-            had_matches = bool(matches)
-            matches, halasztott = self._defer_wu_to_newer_catalog(matches, wu_by_uid, installed_info, task_id)
-            if halasztott:
-                self.emit('task_progress', {'task': task_id, 'log':
-                          f'⏭️ {len(halasztott)} Windows Update-csomag helyett a katalógus ÚJABB kiadása kerül fel '
-                          f'(a zárókörben): ' + ', '.join(f"{c or w}" for w, c in halasztott[:4])
-                          + (', …' if len(halasztott) > 4 else '')})
+            # (2026-09-27 és 2026-12-22 között itt a WU-csomagok HALASZTÁSA állt, ha a katalógusban
+            #  ugyanabból újabb volt. VISSZAVONVA, explicit user decision: „nem feltétlen kell a legujabb
+            #  driver … inkabb legyen mindenen egy driver”. Mérve: 10 terepi láncból 10-ben lefutott, egy
+            #  HP-n 7 driver várt rá 9 percet, és ha a katalógus csomagja nem kötött rá, a WU-csomag
+            #  elveszhetett. Ne tedd vissza: docs/terep/lanc-autofix.md, grep: `2026-12-22`.)
 
             matched_updates = [m['uid'] for m in matches]
             for uid in matched_updates:
@@ -1343,19 +1310,21 @@ class GuiAutofixMixin:
             if not matched_updates:
                 # A megfogalmazás attól függ, MIÉRT nincs találat - egy elbukott keresésre
                 # nem szabad "minden telepítve"-t írni (lásd a wu_search_failed ágat fent).
-                if had_matches and not wu_search_failed:
-                    # Minden ajánlat halasztva: van újabb driver, csak a katalógusból jön.
-                    self.emit('task_progress', {'task': task_id, 'log': '✅ A Windows Update többi ajánlatához a katalógusban újabb kiadás van - a zárókör telepíti.'})
-                    logging.info("[AUTOFIX-WU] Minden WU-ajánlat halasztva a katalógus újabb kiadása javára - a WU körök lezárulnak.")
-                elif wu_search_failed:
+                if wu_search_failed:
                     self.emit('task_progress', {'task': task_id, 'log': '⚠️ A Windows Update keresés nem adott eredményt (nem válaszolt) - a WU-s driverek egy része HIÁNYOZHAT.'})
                     self.emit('task_progress', {'task': task_id, 'log': 'A katalógus-zárókör még megpróbálja pótolni; utána érdemes kézi szkennelést futtatni a "Driver Keresés és Telepítés" menüben.'})
                     logging.warning("[AUTOFIX-WU] A kör WU-találat nélkül zárul, mert a keresés elbukott (NEM azért, mert minden telepítve van).")
                     self._autofix_search_gaps.append(
                         f"a Windows Update keresése elbukott ({code or 'nem válaszolt'})")
+                elif wu_missing:
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              f'⚠️ {len(wu_missing)} Windows Update-csomag most nem jött le - a következő kör újra megpróbálja: '
+                              + ', '.join(list(wu_missing.values())[:4]) + (', …' if len(wu_missing) > 4 else '')})
+                    logging.warning(f"[AUTOFIX-WU] A WU-körök lezárulnak, de {len(wu_missing)} kért csomag nem jött le: "
+                                    f"{list(wu_missing.values())}")
                 else:
                     self.emit('task_progress', {'task': task_id, 'log': '✅ Szerveren nincs újabb valós illesztőprogram.'})
-                    self.emit('task_progress', {'task': task_id, 'log': 'Minden elérhető driver telepítve! Keresési lánc befejezve.'})
+                    self.emit('task_progress', {'task': task_id, 'log': 'A Windows Update minden ajánlata telepítve, a WU-keresés lezárul.'})
                     logging.info("[AUTOFIX-WU] A WU keresés lefutott és nem ajánl több drivert - a WU körök lezárulnak.")
                 clean_snapshot = (pnp_data, round_inst)   # ez a kör semmit nem telepített
                 break
@@ -1373,6 +1342,28 @@ class GuiAutofixMixin:
             consecutive_failures = 0
             reboot_pending = False
             check_reboot_after_line = False
+            # Amíg a szkript nem mond róla mást, minden kért csomag "nem jött le".
+            wu_missing.update({m['uid']: m['title'] for m in matches})
+            script_error, script_ended = None, False
+
+            uids_by_title, settled = {}, {}
+            for m in matches:
+                uids_by_title.setdefault(m['title'], []).append(m['uid'])
+
+            def _settle(title, ok):
+                """Egy csomag sorsa eldőlt (felment / a telepítése bukott el): nem hiányzik többé.
+                A szkript CÍMET ír vissza, a WU viszont ugyanazt a címet több UpdateID-val is adhatja
+                (terep: iigd_ext 26.20.100.7262 kétszer). Hogy melyikük ment fel, a sorból nem derül ki,
+                ezért ilyenkor csak akkor jegyezzük be őket, ha mindegyik sorsa eldőlt - különben a le nem
+                jött példány "már felment"-ként némán kiesne; a következő online keresés dönti el."""
+                uids = uids_by_title.get(title) or []
+                settled.setdefault(title, []).append(ok)
+                if len(settled[title]) < len(uids):
+                    return
+                for u in uids:
+                    wu_missing.pop(u, None)
+                    if all(settled[title]):
+                        self._autofix_remember_wu_ok(u, wu_ok_uids)
 
             def _abort_check():
                 """Az _iter_process_lines soronként hívja. A (PowerShell-es, ~0,5 mp)
@@ -1423,12 +1414,12 @@ class GuiAutofixMixin:
                         # tovább; a megszakítás jele a HIBA (lásd a FAIL ágat), nem a reboot-igény.
                         total_installed_in_session += 1
                         consecutive_failures = 0
-                        self._autofix_remember_wu_ok(title_to_uid.get(line[5:].strip()), wu_ok_uids)
+                        _settle(line[5:].strip(), True)
                         self.emit('task_progress', {'task': task_id, 'log': f'[OK] SIKERES (újraindítás után él): {line[5:].strip()}'})
                     elif line.startswith("OK:"):
                         total_installed_in_session += 1
                         consecutive_failures = 0
-                        self._autofix_remember_wu_ok(title_to_uid.get(line[3:].strip()), wu_ok_uids)
+                        _settle(line[3:].strip(), True)
                         self.emit('task_progress', {'task': task_id, 'log': f'[OK] SIKERES: {line[3:].strip()}'})
                     elif line.startswith("FAIL:"):
                         fail_text = line[5:].strip()  # pl. "[kód=4] Intel..." vagy "[LETÖLTÉS HIBA] ..."
@@ -1438,15 +1429,19 @@ class GuiAutofixMixin:
                         # A letöltési hiba átmeneti lehet, azt az attempt_counts 1-retry-ja fedi.
                         if 'LETÖLTÉS HIBA' not in fail_text:
                             round_failed_titles.append(re.sub(r'^\[[^\]]*\]\s*', '', fail_text))
+                            _settle(round_failed_titles[-1], False)
                             consecutive_failures += 1
                             check_reboot_after_line = True
                         self.emit('task_progress', {'task': task_id, 'log': f'[HIBA] SIKERTELEN: {fail_text}'})
                     elif line.startswith("EMPTY:"):
+                        script_ended = True
                         self.emit('task_progress', {'task': task_id, 'log': f'[FIGYELMEZTETES] {line[6:].strip()}'})
                     elif line.startswith("ERROR:"):
-                        logging.error(f"[AUTOFIX-WU] PowerShell hiba: {line[6:].strip()}")
+                        script_error = line[6:].strip() or 'ismeretlen hiba'
+                        logging.error(f"[AUTOFIX-WU] PowerShell hiba: {script_error}")
                         self.emit('task_progress', {'task': task_id, 'log': f'[HIBA] {line[6:].strip()}'})
                     elif line.startswith("DONE:"):
+                        script_ended = True
                         self.emit('task_progress', {'task': task_id, 'log': f'--- {line[5:].strip()} ---'})
                     elif line.startswith("FOUND:"):
                         # Csak gyűjtjük: a kör végén ebből derül ki, ha egy KÉRT csomag
@@ -1474,13 +1469,23 @@ class GuiAutofixMixin:
                     # Watchdog: a WU telepítő 30 percig néma volt. Nincs értelme újabb WU
                     # körnek (az is beragadna) - kilépünk a körökből, jöhet a katalógus-zárókör.
                     watchdog_tripped = True
+                    self._autofix_search_gaps.append(
+                        'a Windows Update telepítője 30 percig nem adott életjelet, ezért leállítottuk')
                     self.emit('task_progress', {'task': task_id, 'log': '\n[HIBA] A WU telepítő 30 percen át nem adott életjelet - a watchdog leállította. Áttérés a katalógus-keresésre...'})
 
             # --- ELTŰNT CSOMAGOK: amit kértünk, de a script már nem talált meg ---
             # E nélkül a "Telepítendő driverek száma: 3" után némán 2 települt (terepi log).
-            if not aborted_reason:
+            # Egy hibával (ERROR) vagy zárósor (DONE/EMPTY) nélkül leállt szkript után a hiányzó
+            # csomag NEM "már telepített": nem tudjuk, mi lett vele, a `wu_missing`-ben marad.
+            if not aborted_reason and not script_error and not script_ended:
+                script_error = 'a telepítő szkript zárósor nélkül leállt'
+                logging.error(f"[AUTOFIX-WU] {script_error} (rc={getattr(process, 'returncode', '?')})")
+                self.emit('task_progress', {'task': task_id, 'log': '⚠️ A Windows Update telepítője idő előtt leállt - a következő kör újra megpróbálja.'})
+            if not aborted_reason and not script_error:
                 unoffered = unoffered_requested_titles(title_to_uid.keys(), round_found_titles)
                 for t in unoffered:
+                    for u in uids_by_title.get(t) or []:
+                        wu_missing.pop(u, None)
                     self.emit('task_progress', {'task': task_id, 'log': f'[KIHAGYVA] {t} - a Windows Update már telepítettként látja, nincs mit telepíteni.'})
 
             # --- KÖR UTÁNI UTÓELLENŐRZÉS: mi bukott el VALÓJÁBAN? ---
@@ -1528,6 +1533,13 @@ class GuiAutofixMixin:
             if aborted_reason == 'hang':
                 break
 
+        if wu_missing:
+            names = list(wu_missing.values())
+            logging.warning(f"[AUTOFIX-WU] {len(names)} kért WU-csomag a láb végéig nem települt (letöltési "
+                            f"hiba vagy félbeszakadt telepítő): {names}")
+            self._autofix_search_gaps.append(f"{len(names)} Windows Update-csomag nem jött le vagy nem települt ("
+                                             + ', '.join(names[:3]) + (', …' if len(names) > 3 else '') + ')')
+
         # --- KATALÓGUS-ZÁRÓKÖR ---
         # A WU API után a Microsoft Update Catalog-ot is ráengedjük a MÉG MINDIG hibakódos
         # (driver nélküli / hibás) eszközökre - a manuális szken hibrid kiegészítésének
@@ -1568,6 +1580,9 @@ class GuiAutofixMixin:
                                f'eszközlistájával dolgozik ({len(devices_to_check)} eszköz).') if devices_to_check else
                               '⚠️ Az eszközlista nem kérdezhető le (WMI nem válaszolt) - a katalógus-zárókör kimarad. '
                               'A lánc végén futtass egy szkennelést a "Driver Keresés és Telepítés" menüben!'})
+                    if not devices_to_check:
+                        self._autofix_search_gaps.append(
+                            'az eszközlista nem volt lekérdezhető, a katalógus-keresés kimaradt')
                 # TÁROLÓ-/FIRMWARE-KAPU A ZÁRÓKÖR EGÉSZÉRE (2026-07-28).
                 #
                 # Eddig ez a kapu csak a mély szkenre (deep_catalog_candidates) volt
@@ -1781,6 +1796,8 @@ class GuiAutofixMixin:
                         dl_bad = [_k(d.get('pnp_id'), d.get('wu_title'))
                                   for d in (getattr(self, '_catalog_dl_failed', None) or [])]
                         if dl_bad:
+                            self._autofix_search_gaps.append(
+                                f"{len(dl_bad)} katalógus-csomag nem jött le (hálózati hiba)")
                             keep = [t for t in (self._autofix_stats_get('catalog_done') or [])
                                     if _k(t.get('pnp', ''), t.get('title', '')) not in set(dl_bad)]
                             self._autofix_stats_set('catalog_done', keep)
@@ -1808,6 +1825,7 @@ class GuiAutofixMixin:
                         self.emit('task_progress', {'task': task_id, 'log': 'ℹ️ A katalógusban sincs telepíthető driver ezekre az eszközökre.'})
         except Exception as e:
             logging.warning(f"[AUTOFIX] Katalógus-zárókör hiba (nem kritikus): {e}", exc_info=True)
+            self._autofix_search_gaps.append(f"a katalógus-keresés hibára futott ({e})")
             self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Katalógus-zárókör hiba (a folyamat megy tovább): {e}'})
 
         # ================================================================
@@ -2014,7 +2032,28 @@ class GuiAutofixMixin:
                 raise Exception("Magyar_Megszakit_Flag")
             time.sleep(0.5)
         self._chain_timer_leg_end(reboot=True)
-        self._run(['shutdown', '/r', '/t', '0', '/f'])
+        self._restart_now(task_id)
+
+    def _restart_now(self, task_id='autofix', continues=True):
+        """Azonnali újraindítás a visszatérési kód ELLENŐRZÉSÉVEL (2026-12-22): eddig egy elutasított
+        `shutdown` után a képernyőn „újraindulás…” maradt, a gép pedig állt.
+
+        Tartós bukásnál NEM dobunk kivételt: a hibaág törölné a folytató feladatot, pedig egy kézi
+        újraindítás után a lánc onnan folytatódik. `continues=False`: nincs folytató feladat."""
+        for attempt in range(1, SHUTDOWN_ATTEMPTS + 1):
+            res = self._run(['shutdown', '/r', '/t', '0', '/f'], ok_codes=SHUTDOWN_OK_CODES)
+            rc = getattr(res, 'returncode', 0)
+            if rc in SHUTDOWN_OK_CODES:
+                return True
+            logging.error(f"[AUTOFIX] A shutdown elutasítva (rc={rc}), {attempt}/{SHUTDOWN_ATTEMPTS}. próba: "
+                          f"{(getattr(res, 'stderr', '') or getattr(res, 'stdout', '') or '').strip()[:200]}")
+            if attempt < SHUTDOWN_ATTEMPTS:
+                time.sleep(5)
+        self.emit('task_progress', {'task': task_id, 'log':
+                  f'❗ A gép NEM indult újra (a Windows elutasította, kód: {rc}). Indítsd újra kézzel'
+                  + (' - a fix utána magától folytatódik.' if continues else '.')})
+        self.emit('task_complete', {'task': task_id, 'status': '❗ Indítsd újra a gépet kézzel!'})
+        return False
 
     def _autofix_overlays_off(self, task_id='autofix'):
         """A fix idejére az RTSS/Afterburner automatikus indítása letiltva + leállítva
@@ -2244,6 +2283,14 @@ class GuiAutofixMixin:
         except Exception as e:
             logging.warning(f"[DEVCLEAN] A söprés előtti eszközfa nem olvasható: {e}")
         done, left, in_use, deleted_names = 0, [], [], []
+
+        def _wedged(i):
+            # A "használatban" csomagok is maradnak a listán (2026-12-22): a Spooler-kör rájuk még nem
+            # futott le, és eddig némán kiestek; ami pedig bizonyítottan nem törölhető, az névvel látszik.
+            self._autofix_stats_set('pending_deletes', in_use + todo[i:])
+            for f in left:
+                self.emit('task_progress', {'task': task_id, 'log': f'   • nem törölhető: {f}'})
+            return 'wedged', done
         for i, p in enumerate(todo):
             if getattr(self, '_cancel_flag', False):
                 raise Exception("Magyar_Megszakit_Flag")
@@ -2251,14 +2298,12 @@ class GuiAutofixMixin:
             res = drivers_core.delete_driver_package(self._run, name, timeout=DELETE_DRIVER_TIMEOUT)
             if spawn_failed(res):
                 self.emit('task_progress', {'task': task_id, 'log': f'⚠️ {name}: a Windows nem tud több folyamatot indítani - a törlés itt megáll.'})
-                self._autofix_stats_set('pending_deletes', todo[i:])
-                return 'wedged', done
+                return _wedged(i)
             if drivers_core.delete_stalled(res):
                 # Megint beragadt egy csomagon: a maradékot ismét félretesszük, a hívó
                 # dönti el, hogy megéri-e még egy reboot-kör (lásd AUTOFIX_MAX_DELETE_ROUNDS).
-                self.emit('task_progress', {'task': task_id, 'log': f'⏱️ {name}: ismét beragadt eszközverem - a maradék {len(todo) - i} csomag későbbre marad.'})
-                self._autofix_stats_set('pending_deletes', todo[i:])
-                return 'wedged', done
+                self.emit('task_progress', {'task': task_id, 'log': f'⏱️ {name}: ismét beragadt eszközverem - a maradék {len(in_use) + len(todo) - i} csomag későbbre marad.'})
+                return _wedged(i)
             if drivers_core.delete_succeeded(res):
                 done += 1
                 deleted_names.append(name)
@@ -2321,10 +2366,10 @@ class GuiAutofixMixin:
              "mentsük el a régit és rakjuk vissza" minta: a MOST telepített, aktuális
              csomag telepítésének befejezése, nem a fix előtti állapot konzerválása.
 
-        Visszatérés: (javítva, megmaradt_regresszió, újraindításra_vár) darabszám."""
-        fixed = regressed = pending = 0
+        Visszatérés: (javítva, megmaradt_regresszió) darabszám."""
+        fixed = regressed = 0
         if not pre_drivers:
-            return 0, 0, 0
+            return 0, 0
         try:
             now = self._get_installed_driver_info() or {}
             names = {}
@@ -2342,16 +2387,26 @@ class GuiAutofixMixin:
                 suspects.append((pnp, before, info))
             if not suspects:
                 logging.info("[REGRESSZIO] Nincs olyan eszköz, ami gyáriról alapdriverre esett vissza.")
-                return 0, 0, 0
+                return 0, 0
 
             self.emit('task_progress', {'task': task_id, 'log': f'\n🔧 {len(suspects)} eszköz a fix ELŐTT gyári driveren futott, most Windows-alapdriveren van - javítási kísérlet...', 'indeterminate': True})
             for pnp, before, info in suspects:
                 dev_name = names.get((pnp or '').upper()) or pnp
-                orig = (before.get('inf') or '')
+                orig = (before.get('original') or before.get('inf') or '')
                 logging.warning(f"[REGRESSZIO] {dev_name}: ELŐTTE {orig} ({before.get('provider')} "
                                 f"{before.get('version')}) -> MOST {info.get('inf')} ({info.get('provider')})")
-                path = driverstore_package_inf(orig) if orig else None
-                if not path and (before.get('class') or '').strip().lower() in ('scsiadapter', 'hdc'):
+                cls = (before.get('class') or '').strip().upper()
+                if cls in FIRMWARE_RISK_CLASSES:
+                    # A firmware-csomag nem driver: a lánc sosem telepíti (nem felejtő memóriát ír).
+                    regressed += 1
+                    self._note_lost_vendor_driver(
+                        dev_name, before, 'szándékos: a fix firmware-csomagot nem telepít', intended=True)
+                    logging.info(f"[REGRESSZIO] {dev_name}: firmware-osztály, a fix szándékosan nem telepíti ({orig}).")
+                    continue
+                # A tárolónál a csomag megléte sem számít (2026-12-22): amíg a keresés az `oemNN` számmal
+                # ment, itt soha nem volt útvonal; a jó névvel megtalált csomagot a lánc akkor sem teheti fel.
+                path = driverstore_package_inf(orig) if orig and cls not in STORAGE_RISK_CLASSES else None
+                if cls in STORAGE_RISK_CLASSES:
                     # SZÁNDÉKOS ÁLLAPOT (2026-11-04, szűkített boot-védelem): egy szabványos
                     # NVMe/AHCI vezérlő gyári driverét a fix törli, a Windows sajátja viszi
                     # tovább, tárolót pedig a lánc soha nem telepít. A jelentésben MARAD (az
@@ -2373,14 +2428,11 @@ class GuiAutofixMixin:
                 # A javítás KÖZÖS MAGON megy (app/gui/rebind.py): újratelepítés, majd - ha
                 # az nem elég - a csomópont eltávolítása. Ugyanazt a kódot használja a kézi
                 # "Eszközök újrakötése" gomb is, hogy a kettő sose csússzon szét.
-                state = self._rebind_device(pnp, path, dev_name, before.get('class') or '', task_id)
-                if state == 'needs_reboot':
-                    # A csomópont eltűnt; a kötés a KÖVETKEZŐ induláskor épül fel. Ez a
-                    # lánc záró ülepítő újraindítása előtt fut, tehát a reboot pár
-                    # másodperc múlva úgyis jön - pontosan úgy, mint a lemez visszadugásakor.
-                    pending += 1
-                    self.emit('task_progress', {'task': task_id, 'log': f'   🔄 {dev_name}: eltávolítva - az újraindítás után derül fel újra, és akkor kapja meg a gyári drivert.'})
-                    continue
+                # ITT CSAK AZ ÚJRATELEPÍTÉS (2026-12-22): a záró lábon ez után már nincs újraindítás, és a
+                # rendszerlemez láncát sem nézi - egy eltávolított eszköz halott maradna. Az eltávolítás a
+                # záró újrakötő kör dolga (`_rebind_sweep`: boot-lánc védelem + saját újraindítás).
+                state = self._rebind_device(pnp, path, dev_name, before.get('class') or '', task_id,
+                                            allow_remove=False)
                 after = (self._get_installed_driver_info() or {}).get(pnp) or {}
                 if state == 'fixed' and after and not _is_inbox_driver(after):
                     fixed += 1
@@ -2388,20 +2440,17 @@ class GuiAutofixMixin:
                     logging.warning(f"[REGRESSZIO] SIKER: {dev_name} -> {after.get('inf')} ({after.get('provider')})")
                 else:
                     regressed += 1
-                    self._note_lost_vendor_driver(dev_name, before, 'a gyári driver nem indul el ezen a gépen')
+                    self._note_lost_vendor_driver(dev_name, before, 'a gyári driver a gépen van, de az eszköz nem vette át')
                     # EZT KI KELL MONDANI. Pont az a néma hiba, ami miatt a technikus egy
                     # látszólag hibátlan gépet vesz át, aztán az ügyfélnél derül ki.
-                    self.emit('task_progress', {'task': task_id, 'log': f'   ❌ {dev_name}: a gyári driver nem indul el ezen a gépen - a Windows alapdriverén marad.'})
+                    self.emit('task_progress', {'task': task_id, 'log': f'   ⚠️ {dev_name}: a gyári driver ({orig}) a gépen van, de az eszköz most a Windows alapdriverén fut.'})
                     self.emit('task_progress', {'task': task_id, 'log': f'      Ez működik, de gyengébb (pl. tapipadnál szaggatás, elveszett tracking). Teendő: a gyártó letöltőoldaláról telepítsd kézzel.'})
                     logging.error(f"[REGRESSZIO] MEGMARADT: {dev_name} - a gyári {orig} nem kötött rá, "
                                   f"marad {after.get('inf')}.")
-            if pending:
-                self.emit('task_progress', {'task': task_id, 'log': f'🔄 {pending} eszköz a most következő újraindítás után kapja meg a gyári drivert.'})
         except Exception as e:
             logging.warning(f"[REGRESSZIO] A regresszió-ellenőrzés hibára futott (nem kritikus): {e}", exc_info=True)
-        logging.info(f"[REGRESSZIO] Eredmény: {fixed} azonnal javítva, {pending} újraindításra vár, "
-                     f"{regressed} megmaradt.")
-        return fixed, regressed, pending
+        logging.info(f"[REGRESSZIO] Eredmény: {fixed} azonnal javítva, {regressed} megmaradt.")
+        return fixed, regressed
 
     def _note_lost_vendor_driver(self, dev_name, before, why, intended=False):
         """Egy ELVESZETT gyári driver feljegyzése a ZÁRÓ JELENTÉSHEZ (2026-09-07).
@@ -2473,7 +2522,7 @@ class GuiAutofixMixin:
             self._run(["powershell", "-NoProfile", "-Command", 'Unregister-ScheduledTask -TaskName "DriverVarazsloResume" -Confirm:$false -ErrorAction SilentlyContinue'], ok_codes=(0, 1))
             self._autofix_overlays_restore()
             self._autofix_clean_dead_filters()
-            self._run(['shutdown', '/r', '/t', '0', '/f'])
+            self._restart_now('autofix', continues=False)
             return True
         try:
             self._schedule_autofix_resume('--resume-autofix')
@@ -2482,7 +2531,7 @@ class GuiAutofixMixin:
             logging.error(f"[AUTOFIX] {e} - a gép a záró újrakötés miatt ettől még újraindul.")
             self.emit('task_progress', {'task': 'autofix', 'log': '⚠️ A folytató feladat nem regisztrálható: a gép újraindul (az imént eltávolított eszközök miatt muszáj), de a lánc NEM folytatódik és a záró jelentés elmarad. Indítás után futtass egy szkennelést a "Driver Keresés és Telepítés" menüben.'})
             self._autofix_clean_dead_filters()
-            self._run(['shutdown', '/r', '/t', '0', '/f'])
+            self._restart_now('autofix', continues=False)
             return True
         self._reboot_or_cancel('Záró újrakötés - újraindulás felkészítve...')
         return True
@@ -3642,6 +3691,17 @@ class GuiAutofixMixin:
             logging.warning(f"[WIFI] A dialógus hálózat-felismerése sikertelen: {e}")
             return {'wifi': False, 'wired': False, 'adapter': '', 'ssid': '', 'suggest': False}
 
+    def get_autofix_logon_state(self):
+        """A megerősítő ablak (GUI, CLI) és a fix indulása hívja: kér-e jelszót/PIN-t a gép
+        bejelentkezéskor. {'asks': True/False/None, 'why', 'text'} - a `text` csak biztos esetben nem
+        üres. FIGYELMEZTETÉS, nem kapu: a fixet nem tiltja (lásd app/logon_core.py)."""
+        try:
+            state = logon_core.logon_prompt_state()
+        except Exception as e:
+            logging.warning(f"[LOGON] A bejelentkezés vizsgálata nem sikerült: {e}", exc_info=True)
+            state = {'asks': None, 'why': 'nem megállapítható'}
+        return dict(state, text=logon_core.warning_text(state))
+
     def _autofix_recover_wifi(self, task_id='autofix'):
         """Utolsó esély Wi-Fi módban: a mentett WLAN-profilok visszaimportálása és
         csatlakozás, majd újabb várakozás. Csak akkor fut, ha a türelmes várakozás után
@@ -3806,6 +3866,9 @@ class GuiAutofixMixin:
 
                 # ÚJ LÉPÉS (-1. LÉPÉS)
                 if not is_resume_mode and not is_resume_step1:
+                    logon_warn = self.get_autofix_logon_state()['text']
+                    if logon_warn:
+                        self.emit('task_progress', {'task': 'autofix', 'log': f'⚠️ {logon_warn}'})
                     self.emit('task_progress', {'task': 'autofix', 'log': '-1. LÉPÉS: WU driver-tiltás, Windows Update szüneteltetése és újraindítás...'})
                     # A WU DRIVER-TILTÁS A LEGELSŐ, AMIT A GÉPEN ÁTÍRUNK (2026-11-24, explicit user
                     # decision: *„mindenek előtt az 1 katt fix első lépése legyen az, hogy driver

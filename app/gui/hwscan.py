@@ -28,6 +28,7 @@ from app.wu_core import _is_inbox_driver
 from app.wu_core import _iso_date_or_none
 from app.wu_core import _iter_process_lines
 from app.wu_core import _match_wu_updates_to_devices
+from app.wu_core import wu_match_target_device
 from app.wu_core import _parse_driver_version
 from app.wu_core import is_newer_release
 from app.wu_core import release_rank
@@ -1027,7 +1028,7 @@ class GuiHwScanMixin:
                 matched_hwids = set()
                 matched_uids = set()
                 for m in matches:
-                    dev = m['device']
+                    dev = wu_match_target_device(m, wu_by_uid.get(m['uid']) or {}, inst_info)
                     # A `matched_uids` itt frissül (a csomag TÉNYLEG párosult, akkor is, ha
                     # utána kiszűrjük), a `matched_hwids` viszont csak lentebb, a
                     # firmware-kapu UTÁN: az kizárja az eszközt a katalógus-körből, és egy
@@ -1431,7 +1432,7 @@ class GuiHwScanMixin:
     def _wu_window_path(self):
         return os.path.join(_app_data_dir(), 'wu_search_window.json')
 
-    def _search_wu_api(self, online=True):
+    def _search_wu_api(self, online=True, extras=True):
         """A WU-keresés, SZÜNETELTETETT gépen ideiglenesen feloldott szüneteltetéssel.
 
         MÉRVE (2026-09-27): szüneteltetve a WUA a program kérdésére is letagadja a
@@ -1441,18 +1442,23 @@ class GuiHwScanMixin:
         ilyenkor nincs dolga: ott a szüneteltetés addigra már fel van oldva."""
         win = wusettings_core.open_search_window(self._wu_window_path())
         try:
-            return self._search_wu_api_inner(online)
+            return self._search_wu_api_inner(online, extras)
         finally:
             wusettings_core.close_search_window(win, self._wu_window_path())
 
-    def _search_wu_api_inner(self, online=True):
+    def _search_wu_api_inner(self, online=True, extras=True):
+        # extras=False (2026-12-22, explicit user decision): a két KIEGÉSZÍTŐ keresés (BrowseOnly=1
+        # és IsHidden=1) kimarad - a lánc lábanként csak az első körben kéri őket (indoklás és mérés
+        # a hívónál: autofix._scan_and_install_wu_sync). A kézi szken mindig mindhármat futtatja.
         # online=False (2026-12-15): a WUA HELYI gyorsítótárából keres (`$Searcher.Online`), a
         # szerver megkérdezése nélkül - CSAK a lánc egy lábán belül, ha azóta nem jelent meg új
         # eszköz (lásd wu_core.wu_cache_search_ok). Ugyanaz a mechanizmus, amit a telepítő szkript
         # 2026-10-21 óta használ (mérve 1,1 mp az online 12,8-68 mp helyett, azonos találatokkal).
-        logging.info(f"[WU_API] _search_wu_api() indult ({'online' if online else 'a WU helyi gyorsítótárából'})...")
+        logging.info(f"[WU_API] _search_wu_api() indult ({'online' if online else 'a WU helyi gyorsítótárából'}"
+                     f"{'' if extras else ', a kiegészítő keresések nélkül'})...")
         try:
-            ps_cmd = ("$WuOnline = " + ('$true' if online else '$false') + "\n") + r"""
+            ps_cmd = ("$WuOnline = " + ('$true' if online else '$false') + "\n"
+                      + "$WuExtras = " + ('$true' if extras else '$false') + "\n") + r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {
     $Session = New-Object -ComObject Microsoft.Update.Session
@@ -1472,12 +1478,12 @@ try {
     $AllUpdates = New-Object System.Collections.ArrayList
     $seenUid = @{}
     foreach ($U in $Result.Updates) { $seenUid[$U.Identity.UpdateID] = $true; [void]$AllUpdates.Add($U) }
-    try {
+    if ($WuExtras) { try {
         $Opt = $Searcher.Search("IsInstalled=0 and Type='Driver' and BrowseOnly=1")
         $extra = 0
         foreach ($U in $Opt.Updates) { if (-not $seenUid.ContainsKey($U.Identity.UpdateID)) { $seenUid[$U.Identity.UpdateID] = $true; [void]$AllUpdates.Add($U); $extra++ } }
         [Console]::Error.WriteLine("WUOPTEXTRA|$extra|" + $Opt.Updates.Count)
-    } catch { [Console]::Error.WriteLine("WUOPTEXTRA_ERR|" + $_.Exception.Message) }
+    } catch { [Console]::Error.WriteLine("WUOPTEXTRA_ERR|" + $_.Exception.Message) } }
     $updates = @()
     foreach ($U in $AllUpdates) {
         $dvd = ''; try { $dvd = ([datetime]$U.DriverVerDate).ToString('yyyy-MM-dd') } catch {}
@@ -1492,10 +1498,10 @@ try {
     # ELREJTETT driver-frissítések (2026-09-27): az alap-feltétel (IsHidden=0 implicit) ezeket
     # kihagyja. NEM telepítjük őket - az elrejtés jellemzően szándékos blokkolás -, de néven
     # nevezzük, hogy a technikus tudjon róluk. Külön csatornán (stderr), a fő JSON érintetlen.
-    try {
+    if ($WuExtras) { try {
         $Hid = $Searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=1")
         foreach ($U in $Hid.Updates) { [Console]::Error.WriteLine("WUHIDDEN|" + $U.Title + "|" + $U.DriverHardwareID) }
-    } catch { [Console]::Error.WriteLine("WUHIDDEN_ERR|" + $_.Exception.Message) }
+    } catch { [Console]::Error.WriteLine("WUHIDDEN_ERR|" + $_.Exception.Message) } }
 } catch {
     # A HIBAKÓD A LÉNYEG, ÉS A `Write-Error` ELTAKARTA (2026-09-07, terepi naplóból).
     # A Write-Error a hibás parancs KONTEXTUSÁT is kiírja - a napló stderr-jébe így a
@@ -1516,7 +1522,8 @@ try {
     [Console]::Error.WriteLine("WUERROR|$hex|" + $_.Exception.Message)
 }
 """
-            self._wu_hidden = []
+            if extras:
+                self._wu_hidden = []              # nem kérdezett keresés után a korábbi válasz marad
             self._wu_search_error = ('', '')      # egy korábbi keresés kódja ne szivárogjon át
             res = self._run(["powershell", "-NoProfile", "-Command", ps_cmd],
                             timeout=WU_SEARCH_TIMEOUT, encoding='utf-8')
@@ -1545,7 +1552,9 @@ try {
                                     f"nem sikerült: {line[10:300]}")
                 elif line.startswith('WUOPTEXTRA_ERR|'):
                     logging.warning(f"[WU_API] Az opcionális driverek külön keresése nem sikerült: {line[15:300]}")
-            if self._wu_hidden:
+            if not extras:
+                pass                              # nem kérdeztük meg, tehát nem is állítunk róla semmit
+            elif self._wu_hidden:
                 logging.warning(f"[WU_API] {len(self._wu_hidden)} ELREJTETT driver-frissítés (nem "
                                 f"telepítjük, csak jelezzük): {[h['title'] for h in self._wu_hidden]}")
             else:
@@ -3084,8 +3093,9 @@ try {
     def _reconcile_wu_catalog(pool, cat_hits, wu_by_uid):
         """A WU-ajánlatok és a katalógus-találatok EGYEZTETÉSE ugyanarra az eszközre.
 
+        CSAK A KÉZI SZKENÉ (a lánc 2026-12-22 óta nem egyeztet, ott a WU csomagja azonnal felmegy).
         2026-09-26 óta a kézi szken a WU által már kiszolgált eszközökre is megkérdezi a
-        katalógust (lásd `start_hw_scan`) - ugyanazt teszi, mint az 1 kattintásos fix. Így
+        katalógust (lásd `start_hw_scan`). Így
         egy eszközre két forrásból is jöhet ajánlat, és ezt rendbe kell tenni, különben a
         technikus ugyanazt a drivert kétszer látná (és kétszer telepítené).
 

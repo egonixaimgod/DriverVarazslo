@@ -460,10 +460,9 @@ class WuResetInChainTest(_ChainCase):
             c = self.chain(('ok', 0.0))
             c._autofix_use_catalog = False
             c._query_pnp_devices = lambda: []
-            c._search_wu_api = lambda raw=raw: raw
+            c._search_wu_api = lambda raw=raw, **k: raw
             c._wu_search_error = ('0x80240438', '')
             c._get_installed_driver_info = lambda: {}
-            c._defer_wu_to_newer_catalog = lambda m, *a: (m, [])
             with mock.patch.object(af.time, 'sleep'):
                 self.assertEqual(c._scan_and_install_wu_sync(), 0)
             self.assertIs(c._autofix_wu_search_failed, failed, raw)

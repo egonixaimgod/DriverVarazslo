@@ -536,6 +536,8 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 
 ## 2026-12-22: Inter és JetBrains Mono a Segoe UI / Cascadia Code helyett
 
+> **[VISSZAVONVA még aznap: az Inter helyett Exo 2, lásd a következő szakaszt. A JetBrains Mono maradt.]** Az Inter a Build 466-tal ment ki.
+
 **Kérés:** *„elsosorban akkor az intert-et rakd bele”*, *„legyen minden inter”*, a naplóról: *„ha szted jobb akk nyomjuk azt”* (JetBrains Mono). Döntésem: a mondatok Interrel, a kódok JetBrains Mono-val.
 
 **Forrás:** a hivatalos GitHub-kiadások, Inter v4.1 (`Inter-4.1.zip`, sha256 `9883fdd4…756b11e`) és JetBrains Mono v2.304 (sha256 `6f6376c6…2f7bbf`), mindkettő SIL OFL 1.1. Szűkítve fontTools-szal: Inter `wght` 400–900 + `opsz` 14–32, latin + latin-ext A + írásjelek + nyilak + matematikai jelek (54,5 KB); JetBrains Mono `wght` 400–800, latin (17,2 KB). A `calt`/`liga` kimaradt, hogy a szöveg jelei ne változzanak.
@@ -545,3 +547,13 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 **Ellenőrizve:** 14 képernyő (12 nézet, folyamatablak, fix-dialógus) 1186×773-on és 1920×1040-en, a régi és az új betűvel összemérve (levágott és túllógó szövegek, gombmagasság), a gép valódi 19 driverével. Igazítás nélkül a verziók és a kategória-nevek levágódtak; igazítva csak olyan szöveg vágódik, ami a régi betűvel is (3–16 px-szel jobban), plusz egyetlen új, 2 px-es vágás a fix táblázatának egy alsorában. Az 1920-as kör még `word-spacing:.04em`-mel futott, a végleges .06em-mel az 1186-os. Az oldalsáv tartalma nem lett magasabb (819 → 799 px). A valódi pywebview-ablakban (WebView2 159) mindkét betű betöltődött.
 
 **NEM mérve:** a kész exe (a csomagolást csak a `.spec`-ből ellenőrzi teszt). A HTML-riport betűje változatlan (Segoe UI / Roboto), mert külön fájl, és a böngésző nyitja meg.
+
+## 2026-12-22: Exo 2 az Inter helyett
+
+**Miért:** a felhasználó az Interről: *„ez a betutipus annyira nem tetszik”*, az előtte-utána képről: *„ez alig valtozott valamit”*. Igaza volt: az Inter és a Segoe UI közeli rokonok, és a méretét is a régihez igazítottam. **Tanulság:** egy „mit érdemes” kérdésnél előbb képen mutasd meg a jelölteket a program valódi képernyőjén, és csak a választás után építsd be. Két képpel ment: az elsőn Geist, IBM Plex Sans, Figtree, Manrope (ezek is hasonlóak), a másodikon Space Grotesk, Outfit, Nunito, Exo 2, Chakra Petch; a döntés: *„A d jol nez ki igen, mehet”* (Exo 2).
+
+**Forrás:** a Google Fonts repója (`ofl/exo2`, sha256 `205a4486…c6fe2bfb5`), SIL OFL 1.1. Szűkítve: `wght` 400–900, latin + latin-ext A + írásjelek, 32,9 KB. Nyíl (`→`) nincs benne, az a tartalék betűből jön.
+
+**Mérve:** a Segoe UI-nál 2,8%-kal szélesebb, ezért nincs `size-adjust` és nincs `word-spacing`. A számjegyei eltérő szélességűek (az `1` 398, a `4` 615 egység), a Segoe UI-é egyformák: a futó számlálók (`.mp-stat`, `.modal-time`, `#mp-pct`) ezért `tabular-nums`-ot kaptak. A Driver Keresés órája JetBrains Mono, ott nem kell.
+
+**Ellenőrizve:** ugyanaz a 14 képernyő 1186×773-on és 1920×1040-en, a Segoe UI-hoz mérve: 1186-on új levágás nincs, a már eddig is vágódó szövegek 4–25 px-szel rövidebbek. Az oldalsáv tartalma 819 → 809 px. A valódi pywebview-ablakban mindkét betű betöltődött. **NEM mérve:** a kész exe.

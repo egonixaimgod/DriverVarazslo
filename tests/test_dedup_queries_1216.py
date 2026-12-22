@@ -38,9 +38,8 @@ class ClosingRoundReuseTest(_ChainCase):
             return {'P': {'inf': 'x.inf', 'version': '1', 'date': '', 'provider': 'Microsoft'}}
 
         c._query_pnp_devices = _pnp
-        c._search_wu_api = lambda online=True: next(res)
+        c._search_wu_api = lambda online=True, extras=True: next(res)
         c._get_installed_driver_info = _inst
-        c._defer_wu_to_newer_catalog = lambda m, *a: (m, [])
         c._driver_list_checked = lambda *a, **k: ([], '')
         c._catalog_search_collect = lambda *a, **k: []
         pending = []
