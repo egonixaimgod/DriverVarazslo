@@ -857,10 +857,18 @@ def guard_action(path, build=None):
     return 'powershell.exe', ps_args
 
 
-def upgrade_guard_if_windowed(run, g):
-    """A 2026-11-29 előtt telepített zár (ablakot villantó `powershell.exe` akció) átírása az
-    ablak nélküli alakra - a felhasználónak nem kell ki-be kapcsolnia. A Kijelző nézet
-    betöltésekor fut. Visszatérés: True, ha átírtuk; False, ha nem kellett / nem sikerült."""
+def refresh_guard(run, g):
+    """Egy élő feladatú, de hibás zár javítása - a felhasználónak nem kell ki-be kapcsolnia:
+    hiányzó szkript (2026-12-23: a felhasználó kiürítette a C:\\DriverVarazslo mappát, a feladat
+    0-s kóddal futott tovább, de nem csinált semmit), vagy a 2026-11-29 előtti, ablakot villantó
+    `powershell.exe` akció. A Kijelző nézet betöltésekor fut. Visszatérés: True, ha javítottuk."""
+    script = os.path.join(_app_data_dir(), g['script'])
+    if not os.path.exists(script):
+        logging.warning(f"[COLOR] A(z) {g['label']} feladata él, de a szkriptje hiányzik ({script}) - újratelepítés.")
+        ok, msg = install_guard(run, g)
+        if not ok:
+            logging.warning(f"[COLOR] A(z) {g['label']} újratelepítése nem sikerült: {msg}")
+        return ok
     res = run(['schtasks', '/query', '/tn', g['task'], '/xml'], timeout=20, ok_codes=(0, 1))
     xml = getattr(res, 'stdout', '') or ''
     if getattr(res, 'returncode', 1) != 0 or '<Command>' not in xml:

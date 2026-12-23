@@ -67,7 +67,7 @@ def build_ghost_ps(skip_classes=None, skip_ids=()):
     2026-12-23 (explicit user decision: *„igen töröld ezeket is”*): a `SoftwareDevice`, `Net` és
     `System` osztály 2026-06-23 óta némán ki volt hagyva, indoklás nélkül. A Windows saját, igény
     szerint induló eszközei is ide esnek (WAN Miniport: amíg a RasMan szolgáltatás áll, „nincs jelen”);
-    a szolgáltatás hozza létre őket, a törlés utáni visszatérésük még nincs mérve. NE tedd vissza a kivételt (CLAUDE.md, 1. elv).
+    a szolgáltatás hozza létre őket, a törlés után maguktól visszajönnek (mérve 2026-12-23). NE tedd vissza a kivételt (CLAUDE.md, 1. elv).
 
     skip_classes: opcionális PNPClass-halmaz (pl. AUTOFIX_PRINTER_SKIP_CLASSES), amelyek
     szellemeszközei NEM törlődnek - csak az AutoFix „Nyomtató-driverek megtartása” pipája használja.

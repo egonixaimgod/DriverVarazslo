@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import time
+import winreg
 from app.common import CMD_TIMEOUT_RETURNCODE, _app_data_dir, _ps_quote
 from app.win32 import PC_CONTAINER_ID
 # === /AUTO-IMPORTS ===
@@ -77,6 +78,38 @@ def select_bluetooth_nodes(nodes):
     targets.sort(key=lambda n: (_is_bt_enum(n['id']), '\\DEV_' in n['id'].upper(),
                                 n['id'].upper().startswith('BTH\\')))
     return radios, targets
+
+
+_BT_ADDR_RE = re.compile(r'(?:DEV_|_|&)([0-9A-F]{12})(?=[\\_]|$)')
+# A Bluetooth-os bemeneti eszköz HID-csomópontja: az azonosítójában nincs cím.
+_BT_HID_RE = re.compile(r'^HID\\\{0000(?:1124|1812)-', re.I)
+
+
+def split_lost_devices(devs):
+    """Az eltűnt eszközök szétválasztása: ([(cím, név)] Bluetooth-eszközönként egy, a többi).
+    Tiszta függvény. Egy kontroller 3-4 csomópont, a neve a `Dev_` csomóponté."""
+    found, hid, rest = {}, [], []
+    for d in devs or []:
+        i = (d.get('id') or '').upper()
+        m = _BT_ADDR_RE.search(i) if _is_bt_enum(i) else None
+        if m:
+            addr = m.group(1).lower()
+            if addr not in found or '\\DEV_' in i:
+                found[addr] = d.get('name') or addr
+        else:
+            (hid if _BT_HID_RE.match(i) else rest).append(d)
+    return list(found.items()), rest + ([] if found else hid)
+
+
+def paired_addresses():
+    """A párosított eszközök címe (kisbetűs), vagy None, ha nem olvasható (3. elv)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r'SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices') as k:
+            return {winreg.EnumKey(k, i).lower() for i in range(winreg.QueryInfoKey(k)[0])}
+    except OSError as e:
+        logging.warning(f"[BT] A párosított eszközök listája nem olvasható: {e}")
+        return None
 
 
 def node_label(n):

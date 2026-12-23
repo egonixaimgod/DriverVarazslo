@@ -41,7 +41,7 @@ import os
 import re
 import sys
 
-from app.common import _ps_quote
+from app.common import PS_TASK_STATE, _ps_quote
 
 # A telepítési mappák (a gyors úthoz): ha egyik sincs meg, PowerShell sem indul.
 OVERLAY_INSTALL_DIRS = (
@@ -64,17 +64,18 @@ BASIC_DISPLAY_INFS = ('display.inf', 'basicdisplay.inf')
 _PS = r"""
 $ErrorActionPreference = 'Continue'
 $re = '__RE__'
+__STATE__
 if ($__DISABLE__) { try {
   foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
     $exe = (@($t.Actions) | ForEach-Object { [string]$_.Execute }) -join ';'
     if ($exe -notmatch $re) { continue }
-    $before = [string]$t.State
+    $before = DvTaskState $t
     $err = ''
     if ($before -ne 'Disabled') {
       try { Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop | Out-Null }
       catch { $err = $_.Exception.Message }
     }
-    $after = [string](Get-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue).State
+    $after = DvTaskState (Get-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue)
     'TASK|' + $t.TaskPath + $t.TaskName + '|' + $before + '|' + $after + '|' + $exe + '|' + $err
   }
 } catch { 'TASKERR|' + $_.Exception.Message }
@@ -240,7 +241,7 @@ def overlay_installed(exists=os.path.exists):
 
 def build_overlay_ps(disable_tasks=True):
     procs = ','.join(f"'{p}'" for p in OVERLAY_PROCESSES)
-    return (_PS.replace('__RE__', OVERLAY_EXE_RE).replace('__PROCS__', procs)
+    return (_PS.replace('__RE__', OVERLAY_EXE_RE).replace('__PROCS__', procs).replace('__STATE__', PS_TASK_STATE)
             .replace('$__DISABLE__', '$true' if disable_tasks else '$false'))
 
 
@@ -379,14 +380,14 @@ def fix_disable(run, path=None, exists=os.path.exists):
 
 
 def build_restore_ps(tasks):
-    lines = ["$ErrorActionPreference = 'Continue'"]
+    lines = ["$ErrorActionPreference = 'Continue'", PS_TASK_STATE]
     for t in tasks:
         tpath, _, name = t.rpartition('\\')
         tp, nm = _ps_quote(tpath + '\\'), _ps_quote(name)
         # Soronként, ciklus nélkül: egy 1 elemű tömb-a-tömbben a PowerShellben kilapul.
         lines.append(f"$e=''; try {{ Enable-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction Stop | Out-Null }} "
                      f"catch {{ $e=$_.Exception.Message }}; "
-                     f"$s=[string](Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue).State; "
+                     f"$s=DvTaskState (Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue); "
                      f"'EN|{tp}{nm}|' + $s + '|' + $e")
     lines.append("'DONE'")
     return '\n'.join(lines)

@@ -33,7 +33,7 @@ import re
 import sys
 
 from app import overlay_core
-from app.common import _ps_quote
+from app.common import PS_TASK_STATE, _ps_quote
 
 STATE_FILE = 'gyari_frissito_tiltas.json'
 PS_TIMEOUT = 90
@@ -61,7 +61,7 @@ catch { 'ERR|SVC|' + $_.Exception.Message }
 try { foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
   $exe = (@($t.Actions) | ForEach-Object { [string]$_.Execute }) -join ';'
   if (($t.TaskPath + $exe) -match 'lenovo') {
-    'TASK|' + $t.TaskPath + '|' + $t.TaskName + '|' + [string]$t.State + '|' + $exe } } }
+    'TASK|' + $t.TaskPath + '|' + $t.TaskName + '|' + (DvTaskState $t) + '|' + $exe } } }
 catch { 'ERR|TASK|' + $_.Exception.Message }
 try { foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
   if ([string]$p.ExecutablePath -match 'lenovo') {
@@ -95,7 +95,7 @@ def is_vendor_path(path):
 
 
 def build_query_ps():
-    return _QUERY_PS
+    return PS_TASK_STATE + _QUERY_PS
 
 
 def parse_query(out):
@@ -143,13 +143,13 @@ def _split_task(full):
 
 
 def build_disable_ps(targets):
-    lines = ["$ErrorActionPreference = 'Continue'"]
+    lines = ["$ErrorActionPreference = 'Continue'", PS_TASK_STATE]
     for k in targets['tasks']:
         tp, nm = _split_task(k['full'])
         lines.append(
             f"$e=''; try {{ Disable-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction Stop | Out-Null }} "
             f"catch {{ $e=$_.Exception.Message }}; "
-            f"'TASK|{tp}{nm}|' + [string](Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue).State + '|' + $e")
+            f"'TASK|{tp}{nm}|' + (DvTaskState (Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue)) + '|' + $e")
     for i, s in enumerate(targets['services']):
         n = _ps_quote(s['name'])
         # -NoWait + saját várakozás: a Stop-Service egy beragadt szolgáltatásnál örökké várna.
@@ -267,7 +267,7 @@ def fix_disable(run, path=None, exists=os.path.exists):
 
 
 def build_restore_ps(state):
-    lines = ["$ErrorActionPreference = 'Continue'"]
+    lines = ["$ErrorActionPreference = 'Continue'", PS_TASK_STATE]
     for s in state['services']:
         n = _ps_quote(s['name'])
         start = 'delayed-auto' if s.get('delayed') else _SC_START.get(str(s.get('start')).lower(), 'demand')
@@ -280,7 +280,7 @@ def build_restore_ps(state):
         lines.append(f"$e=''; try {{ Enable-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction Stop | Out-Null }} "
                      f"catch {{ $e=$_.Exception.Message }}; "
                      f"$x=Get-ScheduledTask -TaskPath '{tp}' -TaskName '{nm}' -ErrorAction SilentlyContinue; "
-                     f"if ($x) {{ 'TASK|{tp}{nm}|' + [string]$x.State + '|' + $e }} else {{ 'TASK|{tp}{nm}|NINCS|' + $e }}")
+                     f"if ($x) {{ 'TASK|{tp}{nm}|' + (DvTaskState $x) + '|' + $e }} else {{ 'TASK|{tp}{nm}|NINCS|' + $e }}")
     lines.append("'DONE'")
     return '\n'.join(lines)
 

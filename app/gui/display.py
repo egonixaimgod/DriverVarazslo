@@ -97,12 +97,15 @@ class GuiDisplayMixin:
             logging.warning(f"[DISPLAY] Regisztrált profilok nem olvashatók: {e}")
         try:
             st['acm_guard'] = colormgmt_core.acm_guard_installed(self._run)
-            # A régi, ablakot villantó zár átírása (2026-11-29) - munkamenetenként egyszer.
+            # A hiányos vagy régi zár javítása (2026-11-29, 2026-12-23) - munkamenetenként egyszer.
             if st['acm_guard'] and not getattr(self, '_acm_guard_upgrade_done', False):
                 self._acm_guard_upgrade_done = True
-                colormgmt_core.upgrade_guard_if_windowed(self._run, colormgmt_core.ACM_GUARD)
+                colormgmt_core.refresh_guard(self._run, colormgmt_core.ACM_GUARD)
             st['acm_guard_last'] = colormgmt_core.acm_guard_last_line()
             st['profile_guard'] = colormgmt_core.guard_installed(self._run, colormgmt_core.PROFILE_GUARD)
+            if st['profile_guard'] and not getattr(self, '_profile_guard_upgrade_done', False):
+                self._profile_guard_upgrade_done = True
+                colormgmt_core.refresh_guard(self._run, colormgmt_core.PROFILE_GUARD)
             st['profile_guard_last'] = colormgmt_core.guard_last_line(colormgmt_core.PROFILE_GUARD)
         except Exception as e:
             logging.warning(f"[DISPLAY] ACM-zár állapota nem olvasható: {e}")

@@ -453,15 +453,17 @@ class ColorGuardHeadlessTest(unittest.TestCase):
         xml = '<Task><Actions><Exec><Command>powershell.exe</Command></Exec></Actions></Task>'
         run = mock.Mock(return_value=CommandResult(0, xml, ''))
         with mock.patch.object(colormgmt_core, 'install_guard', return_value=(True, 'ok')) as ig, \
+                mock.patch.object(colormgmt_core.os.path, 'exists', return_value=True), \
                 mock.patch.object(colormgmt_core, 'guard_action', return_value=('conhost.exe', '')), quiet():
-            self.assertTrue(colormgmt_core.upgrade_guard_if_windowed(run, colormgmt_core.ACM_GUARD))
+            self.assertTrue(colormgmt_core.refresh_guard(run, colormgmt_core.ACM_GUARD))
         ig.assert_called_once()
 
     def test_mar_headless_nem_nyul(self):
         xml = '<Command>conhost.exe</Command>'
         run = mock.Mock(return_value=CommandResult(0, xml, ''))
-        with mock.patch.object(colormgmt_core, 'install_guard') as ig, quiet():
-            self.assertFalse(colormgmt_core.upgrade_guard_if_windowed(run, colormgmt_core.ACM_GUARD))
+        with mock.patch.object(colormgmt_core, 'install_guard') as ig, \
+                mock.patch.object(colormgmt_core.os.path, 'exists', return_value=True), quiet():
+            self.assertFalse(colormgmt_core.refresh_guard(run, colormgmt_core.ACM_GUARD))
         ig.assert_not_called()
 
 

@@ -18,6 +18,7 @@ from app.common import logon_task_ps
 from app import audiobus_core
 from app import avcheck_core
 from app import backup_core
+from app import bluetooth_core
 from app import clock_core
 from app import drivers_core
 from app import dupdrivers_core
@@ -3589,12 +3590,32 @@ class GuiAutofixMixin:
         if not gone and not bad:
             self.emit('task_progress', {'task': task_id, 'log': f'✅ Mind a(z) {len(pre_working)} hardvereszköz, ami a fix előtt működött, most is megvan és hibátlanul fut.'})
             return
-        self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(gone) + len(bad)} eszköz a fix ELŐTT még hibátlanul működött, most nem:'})
+        # A lekerült Bluetooth-párosítás SZÁNDÉKOS, nem hiba (explicit user decision, 2026-12-23: *„egyáltalán nem
+        # probléma … SŐT ez a lényege”*): a tiszta lap az adaptert is eltávolítja, és a Windows annak a bemeneti
+        # eszköznek törli a párosítását, amelyik az első újracsatlakozáskor ki van kapcsolva.
+        bt_lost, gone = bluetooth_core.split_lost_devices(gone)
+        paired = bluetooth_core.paired_addresses() if bt_lost else None
+        unpaired = [n for a, n in bt_lost if paired is not None and a not in paired]
+        if bt_lost:
+            logging.warning(f"[AUTOFIX] Eltűnt Bluetooth-eszközök: {bt_lost}; párosítva most: {paired}; megszűnt párosítás: {unpaired}")
+        if unpaired:
+            self.emit('task_progress', {'task': task_id, 'log': f'ℹ️ Lekerült a Bluetooth-párosítása: {", ".join(unpaired)}. A fix a Bluetooth-t is tiszta lappal telepíti újra; ha kell az eszköz, párosítsd újra.'})
+        missing = [n for a, n in bt_lost if paired is None or a in paired]
+        if not missing and not gone and not bad:
+            self.emit('task_progress', {'task': task_id, 'log': '✅ Minden más hardvereszköz, ami a fix előtt működött, most is megvan és hibátlanul fut.'})
+            return
+        self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(missing) + len(gone) + len(bad)} eszköz a fix ELŐTT még hibátlanul működött, most nem:'})
+        for n in missing:
+            self.emit('task_progress', {'task': task_id, 'log': f"   • {n} - Bluetooth-eszköz, most nem látszik"})
         for d in gone:
             self.emit('task_progress', {'task': task_id, 'log': f"   • {d['name']} - nincs meg a gépben ({d['id']})"})
         for d, code in bad:
             desc = PNP_ERROR_CODE_DESCRIPTIONS.get(code, f'hibakód {code}')
             self.emit('task_progress', {'task': task_id, 'log': f"   • {d['name']} - {desc} (kód {code})"})
+        if missing:
+            self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ (Bluetooth-eszköz): kapcsold be. Ha úgy sem csatlakozik, párosítsd újra.'})
+        if not gone and not bad:
+            return
         self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: ha közben kihúztál egy eszközt, az rendben van. Ha a gépben van: indítsd újra a gépet, és ha utána is így van, a "Driver Keresés és Telepítés" nézet 🔴 Hibás fülén ott a teendő - és küldd el a naplót.'})
 
     def _emit_autofix_summary(self, chain_total, pre_packages=None, task_id='autofix', no_bind=None,

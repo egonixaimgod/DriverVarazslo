@@ -538,6 +538,13 @@ def _ps_quote(value):
     return str(value).replace("'", "''")
 
 
+# Egy ütemezett feladat állapota: '' = nincs ilyen, 'Disabled' = le van tiltva. A sima `State` a letiltott, de
+# még FUTÓ feladatra 'Running'-ot ad (élőben mérve 2026-12-23: State=Running, Settings.Enabled=False), ezért
+# a tiltás kérdésére az `Enabled` a válasz.
+PS_TASK_STATE = ("function DvTaskState($t) { if (-not $t) { '' } elseif ($t.Settings.Enabled -eq $false) { 'Disabled' } "
+                 "else { [string]$t.State } }")
+
+
 def logon_task_ps(task_name, exec_path, args):
     """A bejelentkezéskor induló (emelt, interaktív) ütemezett feladat regisztrálása +
     visszaolvasása - a fix lánca (DriverVarazsloResume) és a WU-befejezés közös szkriptje.
