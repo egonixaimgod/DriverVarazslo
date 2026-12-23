@@ -73,7 +73,7 @@ A dátumozott szakaszok közül a **legfrissebb** a mérvadó.
 
 ## 2. A termék lényege és az elfogadási feltétel
 
-**DriverVarázsló**: Windows driver-kezelő szerviz-eszköz egy PyInstaller-exében (Python 3.12 + pywebview; magyar felület), egy számítógép-bolt technikusainak. Funkciók: driverek listája és erőszakos törlése (online és offline Windows-kötetre is), mentés és visszaállítás, WIM/ESD-kibontás, BCD-javítás, WU-szüneteltetés, szellemeszközök törlése, **1 kattintásos fix** (újraindítás-lánc ütemezett feladattal), HTML-riport S.M.A.R.T.-tal, bolti nyomtatás, stressz-tesztek és benchmark, BitLocker, aktiválás, kijelző/színkezelés, bolti tábla. A README 2026-10-16-án a Build 390 állapotára frissült. Új funkciónál a README `Funkciók` táblázatát is frissítsd. Ellentmondás esetén a kód és ez a fájl a mérvadó.
+**DriverVarázsló**: Windows driver-kezelő szerviz-eszköz egy PyInstaller-exében (Python 3.12 + pywebview; magyar felület), egy számítógép-bolt technikusainak. Funkciók: driverek listája és erőszakos törlése (online és offline Windows-kötetre is), mentés és visszaállítás, WIM/ESD-kibontás, BCD-javítás, WU-szüneteltetés, szellemeszközök törlése, **1 kattintásos fix** (újraindítás-lánc ütemezett feladattal), HTML-riport S.M.A.R.T.-tal, bolti nyomtatás, stressz-tesztek és benchmark, BitLocker, aktiválás, kijelző/színkezelés, bolti tábla. Új funkciónál a README `Funkciók` táblázatát is frissítsd. Ellentmondás esetén a kód és ez a fájl a mérvadó.
 
 ### Az 1 kattintásos fix elfogadási feltétele (explicit user decision, 2026-08-25, „EZ A LEGFONTOSABB")
 
@@ -318,6 +318,7 @@ A napló az egyetlen csatorna, amelyen egy bolti futásból bármit megtudunk. A
 | a katalógus-döntés szűkítő lépései egymás után üresre vághatták a listát, a 24+40-es részletlap-keret után pedig nem ellenőrzött sor nyert (12-23) | a teljes döntést hajtsd meg generált esetekkel, a CÉLT ellenőrizve (kap-e, és jót-e), ne lépésenként |
 | az állapotból jött „nem vette át” végleges kizárás lett, a következő fix ezért nem találta meg a hangdrivert (12-23) | egy tartós tiltásnál kérdezd meg: tény, vagy az akkori állapot következménye? |
 | a névből álló katalógus-kulcsot egy szenzor miatt minden GUID-os buszra bevezettem; a Windows saját `ScFilter` neve 300 idegen sort hozott, ~90 mp (12-23) | egy új keresőkulcsot az összes naplózott eszközön futtass le, ne csak azon, amiért készült |
+| az újraépített Wi-Fi drivert csak az új `oemNN`-ről ismertem fel; azonos számnál „MEGMARADT” lett (12-23) | a tényt jegyezd meg, ne a mellékjelét; teszteld a fordított esetet is |
 | a tiszta lapra „csak gyerek nélküli” szabályt javasoltam: a hibás hangkártyát hagyta volna ki (12-16) | egy szűrőt előbb az élő listán mérj |
 | az Office-maradék takarító első változata a „beállítások” címén a felhasználó saját sablonjait, aláírásait, makróit, nem mentett és OneDrive-ra váró dokumentumait is törölte volna (2026-11-26, a felhasználó „fájlt semmi esetben” kérése után átnézve, build előtt) | egy törlő minden célmappájánál nézd meg, mit TESZ BELE a felhasználó (nem csak a program); a profilban a fájlvédelem legyen a törlőben, ne a céllistán múljon, és teszteld valódi fájlnevekkel |
 

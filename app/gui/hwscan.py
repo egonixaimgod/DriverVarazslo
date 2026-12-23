@@ -1291,14 +1291,19 @@ try {
         [Console]::Error.WriteLine("WUOPTEXTRA|$extra|" + $Opt.Updates.Count)
     } catch { [Console]::Error.WriteLine("WUOPTEXTRA_ERR|" + $_.Exception.Message) } }
     $updates = @()
+    $entErr = 0; $entMsg = ''
     foreach ($U in $AllUpdates) {
         $dvd = ''; try { $dvd = ([datetime]$U.DriverVerDate).ToString('yyyy-MM-dd') } catch {}
+        # A csomag ÖSSZES azonosítója: a DriverHardwareID csak az egyik (lásd wu_core.wu_hardware_ids).
+        $ids = @(); try { foreach ($E in $U.WindowsDriverUpdateEntries) { if ($E.DriverHardwareID) { $ids += [string]$E.DriverHardwareID } } } catch { $entErr++; $entMsg = $_.Exception.Message }
         $updates += [PSCustomObject]@{
             Title = $U.Title; DriverModel = $U.DriverModel; HardwareID = $U.DriverHardwareID
+            HardwareIDs = @($ids | Select-Object -Unique)
             DriverClass = $U.DriverClass; DriverProvider = $U.DriverProvider
             UpdateID = $U.Identity.UpdateID; Size = $U.MaxDownloadSize; DriverVerDate = $dvd
         }
     }
+    if ($entErr) { [Console]::Error.WriteLine("WUENTRIES_ERR|$entErr|$entMsg") }
     if ($updates.Count -eq 0) { Write-Output "[]" }
     else { $updates | ConvertTo-Json -Depth 2 -Compress }
     # ELREJTETT driver-frissítések (2026-09-27): az alap-feltétel (IsHidden=0 implicit) ezeket
@@ -1356,6 +1361,9 @@ try {
                     # `catch {}` nyelte el - a napló nem mondta meg, miért "ismeretlen" a szolgáltatás.
                     logging.warning(f"[WU_API] A Microsoft Update szolgáltatás regisztrálása (AddService2) "
                                     f"nem sikerült: {line[10:300]}")
+                elif line.startswith('WUENTRIES_ERR|'):
+                    logging.warning(f"[WU_API] A csomagok teljes azonosító-listája nem olvasható (db|ok), ezeknél csak a "
+                                    f"WU által kiemelt azonosítóval párosítunk: {line[14:300]}")
                 elif line.startswith('WUOPTEXTRA_ERR|'):
                     logging.warning(f"[WU_API] Az opcionális driverek külön keresése nem sikerült: {line[15:300]}")
             if not extras:
@@ -1367,7 +1375,7 @@ try {
                 logging.info("[WU_API] Elrejtett driver-frissítés nincs.")
             # A WUHIDDEN sorok nem hibák - a hibaág csak a valódi hibaüzenetet lássa.
             res_err = '\n'.join(l for l in err_lines
-                                if not l.startswith(('WUHIDDEN', 'WUOPTEXTRA', 'WUSVC_ERR'))).strip()
+                                if not l.startswith(('WUHIDDEN', 'WUOPTEXTRA', 'WUSVC_ERR', 'WUENTRIES_ERR'))).strip()
             if not out and res_err:
                 # A HIBAKÓDOT KIMONDJUK - eddig egy 200 karakterre vágott, kontextussal
                 # teli stderr-részlet ment a naplóba, amiben a lényeg (a HRESULT) épp

@@ -569,7 +569,10 @@ class GuiRebindMixin:
                 # amihez csomag kellene, ahhoz nincs csomag a gépen. Ezt ki kell mondani,
                 # különben a technikus "✅ nincs teendő"-nek olvasná.
                 self.emit('task_progress', {'task': task_id, 'log': f'\nℹ️ {len(candidates)} eszköz fut Windows-alapdriveren, de egyikhez sincs gyári csomag a gépen - az újra-felderítés ugyanazt adná vissza, ezért kihagyjuk.'})
-                self.emit('task_progress', {'task': task_id, 'log': '   Ezek a záró jelentésben tételesen szerepelnek; gyári driver a gép/alaplap gyártójának oldaláról pótolható.'})
+                # A korábbi sor tételes listát és gyári drivert ígért: a záró jelentés viszont ezeket (PS/2
+                # billentyűzet, USB-elosztó, TPM) helyesen nem sorolja fel (2026-12-23, Lenovo 20Q1).
+                self.emit('task_progress', {'task': task_id, 'log': '   Ez nem hiba: a legtöbb ilyen eszköznek (billentyűzet, USB-elosztó, busz) a Windows saját drivere a helyes.'
+                                            + (' Amelyiknél gyári driver kellene, azt a záró jelentés név szerint kiírja.' if task_id == 'autofix' else '')})
                 return 0, [], []
             self.emit('task_progress', {'task': task_id, 'log': '\n✅ Nincs olyan eszköz, ami Windows-alapdriveren futna és amit érdemes lenne újra felderíttetni.'})
             return 0, [], []

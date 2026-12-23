@@ -3687,6 +3687,8 @@ class GuiAutofixMixin:
                 logging.warning(f"[WIFI-REBUILD] Az újraépítés nem ment végig: {detail}")
                 self.emit('task_progress', {'task': task_id, 'log': f'   ⚠️ Az újraépítés nem ment végig ({detail}). A folyamat megy tovább, az újraindítás után a program ellenőrzi és szükség esetén visszaállítja a kapcsolatot.\n'})
                 return
+            # A záró „📶” sornak: az oemNN szám nem árulja el (a Build 470 oem0 -> oem0 volt).
+            self._autofix_stats_set('wifi_rebuilt', [(p.get('original') or '').lower() for p in wifi_pkgs])
             # Az adapter újraszámozódhatott -> a mentett WLAN-profilok árván maradhattak.
             # A visszaimport + csatlakozás pontosan erre való (ugyanaz a mag, mint a
             # reboot utáni vész-újracsatlakozásé).
@@ -3778,6 +3780,7 @@ class GuiAutofixMixin:
         candidates = []
         gone_by_cleanup = False
         cur = present.get(current_inf) or {}
+        rebuilt = self._autofix_stats_get('wifi_rebuilt') or []
         for p in old_pkgs:
             pub = (p.get('published') or '').lower()
             if (pub != current_inf and p.get('version') and cur.get('version') == p.get('version')
@@ -3790,6 +3793,19 @@ class GuiAutofixMixin:
                              f"{self._autofix_wifi_rebuilt}) - újraépítve, nem cserélve.")
                 continue
             if pub == current_inf:
+                if cur and ((cur.get('original') or '').lower() != (p.get('original') or '').lower()
+                            or (p.get('version') and cur.get('version') != p.get('version'))):
+                    # A régi csomag számát az ÚJ Wi-Fi csomag kapta meg: a régi már nincs a gépen.
+                    gone_by_cleanup = True
+                    logging.info(f"[WIFI-SWAP] {pub} most már az új Wi-Fi csomagé ({cur.get('original')} "
+                                 f"{cur.get('version')}, volt: {p.get('original')} {p.get('version')}).")
+                    continue
+                if (p.get('original') or '').lower() in rebuilt:
+                    self._autofix_wifi_outcome = 'rebuilt'
+                    self._autofix_wifi_rebuilt = f"{p.get('original')} {p.get('version') or ''}".strip()
+                    logging.info(f"[WIFI-SWAP] Az eszköz ugyanazon a kiadáson fut, ugyanazon a számon ({pub}), de a "
+                                 f"láncban teljesen újraépült ({self._autofix_wifi_rebuilt}).")
+                    continue
                 logging.info(f"[WIFI-SWAP] Az eszköz TOVÁBBRA IS a régi Wi-Fi driveren fut ({pub}) - "
                              "nem kapott újabbat, marad.")
                 self._autofix_wifi_outcome = 'kept'

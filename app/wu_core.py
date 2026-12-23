@@ -1049,6 +1049,28 @@ def _pnp_prefix_match(wu_hwid, dev_pnp):
     return bool(wt) and len(wt[1]) >= 2
 
 
+def wu_hardware_ids(wu):
+    """A WU-ajánlat ÖSSZES hardver-azonosítója, a „fő” elöl (2026-12-23, Lenovo 20Q1, Build 470).
+
+    A WUA `DriverHardwareID`-je csak EGY a csomaghoz illő eszközök közül, és keresésenként más lehet
+    (terep: ugyanaz az UpdateID 9d84 / 9dbc / 9dbf). A lista jelen nem lévő eszközt is tartalmaz: vándorló
+    SSD-n a „fő” azonosító egy MÁSIK gépé, és az ajánlat némán kiesett. A teljes lista a
+    `WindowsDriverUpdateEntries`-ből jön (`HardwareIDs`)."""
+    out = []
+    for v in ((wu or {}).get('HardwareID'), (wu or {}).get('HardwareIDs')):
+        for h in ([v] if isinstance(v, str) else v or []):
+            if h and str(h).upper() not in [o.upper() for o in out]:
+                out.append(str(h))
+    return out
+
+
+def _wu_ids_on_device(ids, dev):
+    """Az `ids` közül azok, amelyek a HWID-szabály szerint erre az eszközre illenek."""
+    dev_ids = [str(h).upper() for h in dev.get('all_hwids') or []]
+    pnp = (dev.get('pnp_id') or '').upper()
+    return [h for h in ids if any(_hwid_matches(h.upper(), d) for d in dev_ids) or _pnp_prefix_match(h, pnp)]
+
+
 def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
     """WU-találatok párosítása a jelenlévő eszközökhöz. A "legjobb mindkettőből" logika:
     - elsődlegesen HWID-egyezés (`_hwid_matches`: prefix VAGY azonos buszon token-részhalmaz;
@@ -1072,21 +1094,14 @@ def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
         uid = wu.get('UpdateID')
         if not uid or uid in exclude_uids or uid in seen_uids:
             continue
-        hwids = wu.get('HardwareID') or []
-        if isinstance(hwids, str):
-            hwids = [hwids]
-        hwids_upper = [str(h).upper() for h in hwids]
+        hwids = wu_hardware_ids(wu)
+        hwids_upper = [h.upper() for h in hwids]
         title = wu.get('Title', '') or ''
 
-        found = []
-        for dev in devices:
-            dev_hwids_upper = [str(dh).upper() for dh in dev.get('all_hwids', [])]
-            dev_pnp_upper = (dev.get('pnp_id') or '').upper()
-            for wu_h in hwids_upper:
-                if any(_hwid_matches(wu_h, dh) for dh in dev_hwids_upper) or \
-                   _pnp_prefix_match(wu_h, dev_pnp_upper):
-                    found.append(dev)
-                    break
+        found = [dev for dev in devices if _wu_ids_on_device(hwids, dev)]
+        if found and len(hwids) > 1 and not any(_wu_ids_on_device(hwids[:1], dev) for dev in found):
+            logging.info(f"[WU-MATCH] '{title}': a WU által kiemelt azonosító ({hwids[0]}) nincs a gépben, a csomag "
+                         f"másik bejegyzése viszont igen: {found[0].get('name')} {_wu_ids_on_device(hwids, found[0])}")
 
         if not found:
             # KOMPATIBILIS AZONOSÍTÓ, PONTOS egyezéssel (2026-11-24, Dell G15 5530): a WU a
@@ -1111,7 +1126,7 @@ def _match_wu_updates_to_devices(wu_results, devices, exclude_uids=None):
             matches.append({'uid': uid, 'title': title, 'candidates': found,
                             'device': next((d for d in found if d.get('err_code')), found[0])})
         else:
-            unmatched.append(f"{title} {hwids}")
+            unmatched.append(f"{title} {hwids[:4]}{f' (+{len(hwids) - 4})' if len(hwids) > 4 else ''}")
     if unmatched:
         # Rule 0: a kiesett ajánlatot is meg kell nevezni (enélkül derült ki csak a
         # forrásból, hogy a szenzor drivere minden körben felajánlva volt).
@@ -1951,7 +1966,8 @@ def _newer_installed_extension(title, wu, dev, extensions):
     prov, model = _n((wu or {}).get('DriverProvider')), _n((wu or {}).get('DriverModel'))
     if not (prov and model):
         return None
-    ids = [h for h in [wu.get('HardwareID'), dev.get('id'), *(dev.get('all_hwids') or [])] if h]
+    offered = wu_hardware_ids(wu)
+    ids = [h for h in [*(_wu_ids_on_device(offered, dev) or offered[:1]), dev.get('id'), *(dev.get('all_hwids') or [])] if h]
     rank = release_rank(wu.get('DriverVerDate'), title or wu.get('Title'))
     for e in extensions or []:
         if _n(e['provider']) == prov and model in {_n(d) for d in e['descriptions']} \
@@ -1969,7 +1985,7 @@ def extension_from_offer(wu, dev, title=''):
     return {'inf': 'ebben a láncban ment fel', 'provider': wu.get('DriverProvider') or '',
             'descriptions': [wu.get('DriverModel') or ''], 'date': _iso_date_or_none(wu.get('DriverVerDate')) or '',
             'version': '.'.join(str(p) for p in ver),
-            'hwids': [h for h in [wu.get('HardwareID'), *(dev.get('all_hwids') or [])] if h]}
+            'hwids': [h for h in [*wu_hardware_ids(wu), *(dev.get('all_hwids') or [])] if h]}
 
 
 def wu_is_older_than_installed(title, wu, dev, inst, extensions=None):
@@ -2446,8 +2462,9 @@ def _filter_wu_older_duplicates(matches, wu_by_uid):
     feltelepítette egymás után. Feleslegesen: csak a legújabb marad érvényben, a többi
     holt súlyként ül a DriverStore-ban (és a következő futás mindet törli-telepíti újra).
 
-    Csoportosítás: (HardwareID, DriverClass, DriverProvider, DriverModel) - ez azonosít
-    egy csomag-családot. A kulcs SZÁNDÉKOSAN szűk (a DriverModel is benne van): ha két
+    Csoportosítás: (a csomag eszközre illő azonosítója, DriverClass, DriverProvider, DriverModel) -
+    ez azonosít egy csomag-családot (nem a WU „fő” azonosítója: az kiadásonként más lehet, lásd
+    `wu_hardware_ids`). A kulcs SZÁNDÉKOSAN szűk (a DriverModel is benne van): ha két
     valóban különböző csomagot vonnánk össze, az egyik SOHA nem települne fel - egy
     kimaradó dedup viszont csak annyit jelent, hogy a régi viselkedés marad. A győztes a
     legnagyobb verzió (a címből parse-olva); verzió híján a DriverVerDate dönt; ha egyik
@@ -2457,7 +2474,8 @@ def _filter_wu_older_duplicates(matches, wu_by_uid):
     order = []
     for m in matches:
         wu = wu_by_uid.get(m.get('uid')) or {}
-        key = ((wu.get('HardwareID') or '').lower(),
+        ids = wu_hardware_ids(wu)
+        key = (max(_wu_ids_on_device(ids, m.get('device') or {}) or ids[:1] or [''], key=len).lower(),
                (wu.get('DriverClass') or '').lower(),
                (wu.get('DriverProvider') or '').lower(),
                (wu.get('DriverModel') or '').lower())

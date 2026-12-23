@@ -466,6 +466,24 @@ Napló: `2026-12-23 12-44 - build468 - DSPC_2026_27510 - LENOVO 20Q1S1VF00`. **A
 
 **Nem hiba:** az SSD majdnem tele van (3,8 GB szabad), ezért a törlés előtti driver-mentés kimaradt (8 GB kell hozzá).
 
-**NEM ellenőrizve gép nélkül:** a driver nélküli virtuális eszköz eltávolítása és a kiegészítők visszatérése valódi gépen. A következő futás naplójában: `[DEVCLEAN] ELTÁVOLÍTÁS (driver nélküli virtuális eszköz)`, `[WU-EXT]`, `prosetextension.inf`.
+**Azóta valódi gépen is ellenőrizve** (a Build 470 futása, a következő szakasz): a driver nélküli virtuális eszköz eltávolítása és a kiegészítők visszatérése.
 
 Teszt: `tests/test_field_1223_lenovo.py` (30 teszt; a javítás nélküli kódon az eredeti 29-ből 24 bukott).
+
+### 2026-12-23: ugyanaz a Lenovo, Build 470 - a javítások igazolása, három új részlet
+
+Napló: `2026-12-23 14-09 - build470 - DSPC_2026_27510 - LENOVO 20Q1S1VF00`. **Az eredmény:** 25 perc 17 mp (a Build 468-cal 32 perc 3 mp), 48 driver ment fel (25 + 6 + 9 + 8), 0 hiba; 63 csomagból 59 törölve, a maradék 4 nyomtató-csomagot a nyomtatósor eszköze tartotta; a tiszta lap 54 eszközt vett le; mind a 113, előtte hibátlan eszköz megvan; nincs hibakódos eszköz; „Minden korábbi driver-csomag visszakerült”. 4 újraindítás, eggyel kevesebb.
+
+**Az előző hét javítás a naplóban:** mindkét Wi-Fi-kiegészítő visszajött (20.110.0.0); a „Virtual Gamepad Emulation Bus” lekerült; az `ScFilter` keresés eltűnt; az első WU-keresés 76,9 mp volt; nincs hamis `mtconfig`-teendő. Az `iigd_ext` régi kiadását (30.0.101.1692) minden kör helyesen kihagyta, az INF-mappából olvasott 31.0.101.2137 alapján.
+
+**A katalógus-kör 3,7 és 13 mp alatt, 0 találattal végzett - ez nem hiba.** A 67-69 eszközből a legtöbbnek csak típus-azonosítója van; a 27 lekérdezett kulcsot utána élőben újra megkérdeztem: mind 0 sor, egyetlen kivétellel (`WSDPRINT\1284_CID_HPLJPDLV1`, 2 HP-sor, a részletlapjuk szerint más eszközé). A katalógus-motor tehát valódi gépen még mindig nem telepített semmit.
+
+**Három új részlet, javítva:**
+
+1. **Egy WU-csomag több eszközre is szól, a WUA viszont csak EGYET mutat.** Bizonyíték és javítás: `kereso-katalogus-wu.md` (grep: `WindowsDriverUpdateEntries`). Ezen a futáson a gép minden drivert megkapott, tehát itt nem okozott kárt.
+2. **Hamis „MEGMARADT” Wi-Fi sor.** Saját, félkész javításom: az újraépítést csak abból ismertem fel, hogy az `oemNN` szám megváltozott. Most ugyanazt a számot kapta (`oem0` előtte és utána is), a jelentés pedig kábeles újratelepítést tanácsolt egy olyan driverre, amit 13:54:47 és 13:55:05 között tényleg újraépítettünk. Most a sikeres újraépítés tényét jegyezzük meg (`wifi_rebuilt`). A fordított eset is javítva: ha a régi számot az új Wi-Fi csomag kapja, az csere. Ami megfogta volna: a teszt mindkét számozási esetre (azonos és eltérő), nem csak arra, amit az előző napló mutatott.
+3. **Az újrakötés „tételes listát” és pótolható gyári drivert ígért** 11 olyan eszközre (PS/2 billentyűzet, USB-elosztó, TPM, RAM-vezérlő), amelyeken a Windows drivere a helyes, és amelyeket a záró jelentés ezért fel sem sorolt. A kézi gombnak záró jelentése sincs. A mondat átírva.
+
+**Megnézve, nem hiba:** a kijelző-hangot a végén az `oem31.inf` hajtja (fut az `IntcDAud`), a duplikátum-takarítás a nem használt `intcdaud.inf` példányokat vitte el; a `netsh wlan add profile` 1-es kódja azt jelenti, hogy a profil már megvan, a csatlakozás utána sikerült; a DISM 1073807364-es kódja az újraindítás által megszakított háttér-listázás.
+
+Teszt: `tests/test_field_1223_lenovo.py` (40 teszt; a 10 újból 7 bukott a javítás nélküli kódon, a másik 3 azt őrzi, ami eddig is jó volt).

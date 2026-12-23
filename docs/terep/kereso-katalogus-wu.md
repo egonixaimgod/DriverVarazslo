@@ -675,8 +675,24 @@ Tesztek: `tests/test_search_guarantee_1223.py`, `tests/test_second_fix_1223.py`,
 
 **A szabály.** Egy kiegészítő csak akkor marad ki, ha ugyanennek a kiegészítőnek bizonyítottan újabb kiadása fent van. „Ugyanez” = azonos gyártó, a WUA `DriverModel`-je az INF eszköznevei között áll, és az INF azonosítója az eszközre illik. A WUA `DriverClass`-a a naplókban mind a 186 kiegészítőnél `Extension` volt.
 
-**NEM mért feltevés, és a biztosítéka:** hogy a WUA `DriverModel`-je szó szerint az INF eszközneve. A katalógus a kiegészítőket nem listázza (17 naplózott kiegészítőre 0 sor), a fejlesztői gépen egy sincs telepítve, így nem volt min megnézni. Ha nem egyezne, a szűrő nem ismerné fel a régi kiadást; ezért a lánc a saját maga által sikeresen feltett kiegészítőt a WU adataival is megjegyzi (`wu_ok_ext`), és abból ítél. A Lenovo következő naplójában a `[WU-EXT]` sor és az ajánlat neve összevethető.
+**Azóta mérve (Build 470, ugyanaz a gép):** az `iigd_ext` régi kiadását a szűrő minden körben az INF-mappából ismerte fel, tehát ennél a csomagnál a WUA `DriverModel`-je valóban az INF eszközneve. Más kiegészítőre nincs mérés. Az eredeti, akkori megjegyzés: **NEM mért feltevés, és a biztosítéka:** hogy a WUA `DriverModel`-je szó szerint az INF eszközneve. A katalógus a kiegészítőket nem listázza (17 naplózott kiegészítőre 0 sor), a fejlesztői gépen egy sincs telepítve, így nem volt min megnézni. Ha nem egyezne, a szűrő nem ismerné fel a régi kiadást; ezért a lánc a saját maga által sikeresen feltett kiegészítőt a WU adataival is megjegyzi (`wu_ok_ext`), és abból ítél. A Lenovo következő naplójában a `[WU-EXT]` sor és az ajánlat neve összevethető.
 
 **Ismert maradék:** ha egy gyártó két KÜLÖNBÖZŐ kiegészítőt ad azonos eszköznévvel ugyanarra az eszközre, a régebbi dátumú kimarad (a WU nem adja meg az `ExtensionId`-t). A naplókban erre nem találtam példát.
 
 Teszt: `tests/test_field_1223_lenovo.py` (`ExtensionIsNotADowngradeTest`, `ExtensionHistoryInChainTest`).
+
+## 2026-12-23: egy WU-csomag több azonosítója - `WindowsDriverUpdateEntries` (Lenovo 20Q1, Build 470)
+
+**A gyanú.** Az „Intel - Extension - 2327.80.70.0” ajánlat a Lenovo naplóiban keresésenként más hardver-azonosítóval jött (`dev_9df0&subsys_40308086`, `dev_a0e0`, `dev_a370&subsys_40308086`, `dev_7f68`), és ettől függően hol párosult egy eszközhöz, hol nem.
+
+**Mérve a naplókon** (58 régebbi + a Build 470-esé): 95 olyan WU-csomagból, amit több körben is láttunk, 3 váltott azonosítót ugyanazzal az `UpdateID`-val. Például „INTEL - System - 10.1.15.4”: `dev_9d84` 6-szor, `dev_9dbc` 2-szer, `dev_9dbf` 10-szer. Ez alsó becslés, mert a napló a kimenetet 4000 karakternél levágja.
+
+**Mérve a fejlesztői gépen** (csak olvasó WUA-lekérdezés): a frissítés `DriverHardwareID`-je egyetlen azonosító, a `WindowsDriverUpdateEntries` viszont minden bejegyzést megad. Az Apple „USBDevice” csomagjánál 4 van (`pid_1281`, `pid_12ab`, `pid_12a8`, `pid_1227`), és mind a négy eszköz szerepel a gép `Enum\USB` nyilvántartásában, de egyik sincs most csatlakoztatva. A lista tehát a gépen valaha látott eszközökből áll, a „fő” azonosító pedig csak az egyik közülük.
+
+**Miért hiba.** A program csak a „fő” azonosítót olvasta. A bolt teszt-SSD-je sok gépben járt, így egy csomag „fő” azonosítója lehet egy másik gép eszközéé, miközben a csomag a MOSTANI gép eszközére is szól: az ajánlat ilyenkor `[WU-MATCH] … nem párosítható` sorral kiesett, és egy következő keresés szerencséjén múlt, hogy előkerül-e. Olyan esetet, ahol emiatt egy eszköz a lánc végén driver nélkül maradt, a naplókban NEM találtam; a lehetőség viszont a mért viselkedésből következik.
+
+**A javítás.** A keresőszkript a `HardwareIDs` mezőben mindet átadja (`wu_core.wu_hardware_ids`), és bármelyik illő azonosító elég a párosításhoz. A csomagcsalád kulcsa (`_filter_wu_older_duplicates`) és a kiegészítő-összevetés az ADOTT eszközre illő azonosítóval számol, nem a „fő”-vel: különben két kiadás két családnak látszana, illetve egy másik eszköz kiegészítője takarná el a szükségeset. Ha a lista nem olvasható, `WUENTRIES_ERR` figyelmeztetés megy a naplóba, és a „fő” azonosító marad.
+
+**Élő próba:** a valódi szkript a fejlesztői gépen 3,6 mp alatt 12 ajánlatot adott a teljes listákkal; 144 ajánlat, egyenként 21 azonosítóval, 99 eszközre 2,6 mp alatt párosult. Új naplósor, ha a javítás számít: `a WU által kiemelt azonosító (…) nincs a gépben, a csomag másik bejegyzése viszont igen`.
+
+Teszt: `tests/test_field_1223_lenovo.py` (`EveryIdOfTheOfferCountsTest`).

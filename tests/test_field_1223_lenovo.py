@@ -8,7 +8,13 @@ A gép rendben volt, a napló viszont ezeket mutatta:
 4. egy régi program driver nélküli virtuális eszköze (`ROOT\\SYSTEM\\0001`) hibakódosként a végén;
 5. az intelligenskártya-szűrő típusneve (`ScFilter`) 300 idegen katalógus-sort hozott, ~90 mp-ért;
 6. a „NEM került vissza” listán olyan csomag is, amit a fix előtt sem használt semmi, és egy vissza nem
-   jött kiegészítő „LECSERÉLŐDÖTT”-ként."""
+   jött kiegészítő „LECSERÉLŐDÖTT”-ként.
+
+Ugyanaz a gép, Build 470 (a javítások utáni futás):
+7. a WU egy csomaghoz csak EGY azonosítót mutat a több közül, és nem mindig ugyanazt: ha az épp egy másik
+   gép (régi, nem jelenlévő) eszközéé, az ajánlat némán kiesett;
+8. a Wi-Fi driver újraépült, de ugyanazt az oemNN számot kapta, és a záró sor „MEGMARADT”-ot írt;
+9. az újrakötés tételes listát ígért olyan eszközökről, amelyek a Windows saját driverén a helyükön vannak."""
 import os
 import shutil
 import tempfile
@@ -212,6 +218,159 @@ class WifiClosingLineTest(_ChainCase):
         c = self._swap([dict(self.OLD[0]), {'published': 'oem0.inf', 'original': 'netwtw10.inf', 'version': '24.10.0.4'}])
         self.assertEqual(len([x for x in c.cmds if 'delete-driver oem44.inf' in x]), 1)
         self.assertIn('ÚJABB', c.text())
+
+
+    def _rebuilt_then_swap(self, present, ok=True, inf='oem44.inf'):
+        c = self.chain(('ok', 0.0))
+        c._autofix_stats_set('wifi_old_driver', self.OLD)
+        c._autofix_rebuild_wifi = True
+        c._get_third_party_drivers = lambda: present
+        c._check_internet = lambda: True
+        c._wait_for_internet = lambda *a, **k: True
+        with mock.patch.object(af, 'rebuild_wifi_driver', return_value=(ok, 'teszt')), \
+                mock.patch.object(af, 'restore_wlan_profiles', return_value=True), \
+                mock.patch.object(af, 'detect_wifi_state', return_value={'inf': inf, 'wifi': True}), \
+                mock.patch.object(af.dupdrivers_core, 'get_active_published_infs', return_value={inf}):
+            c._rebuild_wifi_driver_step(self.OLD)
+            c._replace_old_wifi_driver()
+        c.emitted.clear()
+        c._emit_wifi_closing('autofix')
+        return c.text()
+
+    def test_ujraepites_ugyanazon_a_szamon_sem_megmaradt(self):
+        # A Build 470 futása: oem0 -> oem0, az újraépítés 13:54:47-13:55:05 között bizonyítottan lefutott.
+        t = self._rebuilt_then_swap([dict(self.OLD[0])])
+        self.assertIn('újraépült', t)
+        self.assertIn('23.110.0.5', t)
+        self.assertNotIn('MEGMARADT', t)
+        self.assertNotIn('kábelre', t)
+
+    def test_bukott_ujraepites_utan_nem_mondjuk_ujraepultnek(self):
+        t = self._rebuilt_then_swap([dict(self.OLD[0])], ok=False)
+        self.assertIn('MEGMARADT', t)
+        self.assertNotIn('újraépült', t)
+
+    def test_uj_driver_a_regi_szamon_nem_megmaradt(self):
+        # A régi száma az ÚJ Wi-Fi csomagé lett: ez csere.
+        for uj in ({'original': 'netwtw10.inf', 'version': '24.10.0.4'}, {'original': 'netwtw08.inf', 'version': '24.10.0.4'}):
+            with self.subTest(uj):
+                c = self._swap([dict(uj, published='oem44.inf')], inf='oem44.inf')
+                self.assertNotIn('MEGMARADT', c.text())
+                self.assertIn('ÚJABB', c.text())
+
+
+class RebindTextTest(unittest.TestCase):
+    """„N eszköz fut Windows-alapdriveren … tételesen szerepelnek”: a záró jelentés nem sorolta fel őket, mert ezeken
+    a Windows drivere a helyes (PS/2 billentyűzet, USB-elosztó, TPM)."""
+
+    def _sweep(self, task):
+        quiet()
+        from app.gui import rebind as rb
+
+        class R(rb.GuiRebindMixin):
+            _cancel_flag = False
+
+            def __init__(self):
+                self.lines = []
+
+            def emit(self, ch, data=None):
+                self.lines.append(str((data or {}).get('log') or ''))
+
+            def _run(self, *a, **k):
+                return CommandResult(0, '', '')
+
+            def _get_installed_driver_info(self):
+                return {}
+
+            def _get_third_party_drivers(self, problems=None):
+                return [{'original': 'x.inf', 'published': 'oem1.inf'}]
+
+            def _rebind_boot_chain_ids(self):
+                return set()
+
+            def _rebind_candidates(self, *a):
+                return [({'name': 'Összetett USB-eszköz', 'pnp_id': 'USB\\VID_1&PID_2\\3'},
+                         {'inf': 'usb.inf', 'provider': 'Microsoft'})]
+
+            def _staged_vendor_inf_for(self, *a):
+                return None, None
+        r = R()
+        with mock.patch.object(rb, 'query_pnp_devices', return_value=[]):
+            self.assertEqual(r._rebind_sweep(task), (0, [], []))
+        return '\n'.join(r.lines)
+
+    def test_nem_iger_listat_es_gyari_drivert(self):
+        for task in ('autofix', 'rebind'):
+            t = self._sweep(task)
+            self.assertIn('1 eszköz fut Windows-alapdriveren', t)
+            self.assertNotIn('tételesen', t)
+            self.assertNotIn('pótolható', t)
+        self.assertNotIn('záró jelentés', self._sweep('rebind'))      # a kézi gombnak nincs záró jelentése
+
+
+# A WUA nyers ajánlata (terep: ugyanaz az UpdateID egyik körben 9d84, a másikban 9dbc, a harmadikban 9dbf).
+CHIPSET = {'UpdateID': 'c1', 'Title': 'INTEL - System - 7/18/1968 12:00:00 AM - 10.1.15.4', 'DriverClass': 'OtherHardware',
+           'DriverModel': 'Intel(R) PCI Express Root Port #5 - 9DBC', 'DriverProvider': 'INTEL', 'DriverVerDate': '1968-07-18',
+           'HardwareID': r'pci\ven_8086&dev_a154',
+           'HardwareIDs': [r'pci\ven_8086&dev_a154', r'pci\ven_8086&dev_9dbc']}
+PORT = {'id': r'PCI\VEN_8086&DEV_9DBC&SUBSYS_228617AA&REV_F0', 'pnp_id': r'PCI\VEN_8086&DEV_9DBC&SUBSYS_228617AA&REV_F0\3&1&0&E8',
+        'name': 'PCI Express Root Port', 'err_code': 0,
+        'all_hwids': [r'PCI\VEN_8086&DEV_9DBC&SUBSYS_228617AA&REV_F0', r'PCI\VEN_8086&DEV_9DBC']}
+
+
+class EveryIdOfTheOfferCountsTest(_ScanCase):
+    """A WUA `DriverHardwareID`-je a csomag EGYIK illő eszköze (jelen nem lévő is lehet), a teljes lista a
+    `WindowsDriverUpdateEntries`-ben van."""
+
+    def test_masik_gep_eszkoze_mogott_is_megtalaljuk(self):
+        m = wu_core._match_wu_updates_to_devices([CHIPSET], [PORT])
+        self.assertEqual([x['uid'] for x in m], ['c1'])
+        self.assertIs(m[0]['device'], PORT)
+
+    def test_idegen_csomag_tovabbra_is_kiesik(self):
+        idegen = dict(CHIPSET, HardwareIDs=[r'pci\ven_8086&dev_a154', r'pci\ven_8086&dev_a112'])
+        self.assertEqual(wu_core._match_wu_updates_to_devices([idegen], [PORT]), [])
+
+    def test_regi_alak_lista_nelkul(self):
+        regi = {k: v for k, v in CHIPSET.items() if k != 'HardwareIDs'}
+        self.assertEqual(wu_core._match_wu_updates_to_devices([regi], [PORT]), [])
+        self.assertEqual(len(wu_core._match_wu_updates_to_devices([dict(regi, HardwareID=r'pci\ven_8086&dev_9dbc')], [PORT])), 1)
+        self.assertEqual(len(wu_core._match_wu_updates_to_devices([dict(CHIPSET, HardwareIDs=None)], [PORT])), 0)
+
+    def test_a_csaladbol_akkor_is_csak_a_legujabb(self):
+        # Ugyanannak a drivernek két kiadása, más-más „fő” azonosítóval: ez egy család.
+        uj = dict(CHIPSET, UpdateID='c2', Title='INTEL - System - 10.1.45.9', DriverVerDate='2021-01-01',
+                  HardwareID=r'pci\ven_8086&dev_9dbc')
+        by = {'c1': CHIPSET, 'c2': uj}
+        kept, skipped = wu_core._filter_wu_older_duplicates(
+            wu_core._match_wu_updates_to_devices([CHIPSET, uj], [PORT]), by)
+        self.assertEqual(([m['uid'] for m in kept], len(skipped)), (['c2'], 1))
+
+    def test_a_kiegeszito_ujabb_kiadasa_csak_az_adott_eszkozon_szamit(self):
+        # A fent lévő újabb kiadás csak a másik eszközre szól: ennek az eszköznek attól még kell a sajátja.
+        ext = dict(CHIPSET, DriverClass='Extension', DriverModel='Intel(R) X Extension')
+        fent = [{'inf': 'oem9.inf', 'provider': 'INTEL', 'descriptions': ['Intel(R) X Extension'], 'version': '11.0.0.1',
+                 'date': '2024-01-01', 'hwids': [r'PCI\VEN_8086&DEV_A154']}]
+        self.assertIsNone(wu_core._newer_installed_extension(ext['Title'], ext, PORT, fent))
+        fent[0]['hwids'] = [r'PCI\VEN_8086&DEV_9DBC']
+        self.assertIsNotNone(wu_core._newer_installed_extension(ext['Title'], ext, PORT, fent))
+
+    def test_a_kereso_minden_bejegyzest_beker(self):
+        from app.gui import hwscan
+        cmds = []
+
+        class H(hwscan.GuiHwScanMixin):
+            def emit(self, *a, **k):
+                pass
+
+            def _run(self, cmd, **k):
+                cmds.append(cmd[-1])
+                return CommandResult(0, '[]', 'WUENTRIES_ERR|teszt')
+        quiet()
+        h = H()
+        self.assertEqual(h._search_wu_api_inner(), [])            # a figyelmeztető sor nem keresési hiba
+        self.assertIn('WindowsDriverUpdateEntries', cmds[0])
+        self.assertIn('HardwareIDs', cmds[0])
 
 
 class InputConfigurationDeviceTest(unittest.TestCase):
