@@ -5,6 +5,7 @@ temp-takarítás használja."""
 # === AUTO-IMPORTS ===
 import ctypes
 import ctypes.wintypes
+import logging
 # === /AUTO-IMPORTS ===
 
 
@@ -138,13 +139,33 @@ class _MONITORINFO(ctypes.Structure):
                 ("rcWork", ctypes.wintypes.RECT), ("dwFlags", ctypes.wintypes.DWORD)]
 
 
+def enter_per_monitor_dpi(user32):
+    """A hívó szálat per-monitor DPI-tudatossá teszi (fizikai képpontok). Visszatérés: az előző kontextus
+    (a hívó állítja vissza a `SetThreadDpiAwarenessContext`-tel), vagy None, ha nem állítható."""
+    try:
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        # -4 = PER_MONITOR_AWARE_V2 (Win10 1703+), -3 = PER_MONITOR_AWARE (1607+)
+        return (user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+                or user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-3)))
+    except Exception as e:
+        logging.debug(f"[WIN32] SetThreadDpiAwarenessContext nem elérhető: {e}")
+        return None
+
+
 def get_work_area():
-    """Az elsődleges monitor munkaterületének mérete pixelben: (szélesség, magasság),
+    """Az elsődleges monitor munkaterületének mérete FIZIKAI képpontban: (szélesség, magasság),
     vagy None, ha a lekérdezés nem sikerült (a hívó ilyenkor "nem tudjuk"-ként kezeli,
-    nem hibaként)."""
+    nem hibaként). A CLI folyamata nem DPI-tudatos: 150%-os nagyításnál 1707x912-t kapott a
+    valódi 2560x1368 helyett (élőben mérve, 2026-12-23), ezért a szál a lekérdezés idejére az."""
+    user32 = ctypes.WinDLL('user32')
+    prev = enter_per_monitor_dpi(user32)
     rect = ctypes.wintypes.RECT()
-    ok = ctypes.windll.user32.SystemParametersInfoW(
-        SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
+    try:
+        ok = user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
+    finally:
+        if prev:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(prev))
     if not ok:
         return None
     return rect.right - rect.left, rect.bottom - rect.top
@@ -182,9 +203,11 @@ DISPLAYCONFIG_DEVICE_INFO_SET_WCG_STATE = 17
 DISPLAY_OUTPUT_TECHNOLOGY = {
     0: 'VGA (D-SUB)', 1: 'S-Video', 2: 'Kompozit', 3: 'Komponens', 4: 'DVI', 5: 'HDMI',
     6: 'LVDS', 8: 'D-Jpn', 9: 'SDI', 10: 'DisplayPort', 11: 'DisplayPort (beépített)',
-    12: 'UDI', 13: 'UDI (beépített)', 14: 'SDTV', 15: 'Miracast',
+    12: 'UDI', 13: 'UDI (beépített)', 14: 'SDTV', 15: 'Miracast', 16: 'Közvetett (pl. USB-dokkoló)',
     0x80000000: 'Belső kijelző', 0xFFFFFFFF: 'Egyéb',
 }
+# A gépbe épített panel csatlakozásai (laptop, AIO): LVDS, eDP, beépített UDI, INTERNAL.
+DISPLAY_BUILTIN_OUTPUTS = {6, 11, 13, 0x80000000}
 
 # DISPLAYCONFIG_COLOR_ENCODING
 DISPLAY_COLOR_ENCODING = {0: 'RGB', 1: 'YCbCr444', 2: 'YCbCr422', 3: 'YCbCr420',

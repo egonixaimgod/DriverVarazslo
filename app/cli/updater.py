@@ -3,6 +3,7 @@ app/update_core.py)."""
 
 # === AUTO-IMPORTS ===
 from app import common
+from app import dlprogress_core
 from app import update_core
 # === /AUTO-IMPORTS ===
 
@@ -38,13 +39,17 @@ class CliUpdaterMixin:
             print("❌ Frissítés kihagyva.")
             return
 
+        letoltes = dlprogress_core.card(self.emit, f'DriverVarázsló Build {new_version}')
         try:
             bat_path = update_core.stage_update(lambda msg: print(f"  {msg}"),
                                                 exe_url=result.get('exe_url'),
-                                                expect_build=new_version)
+                                                expect_build=new_version,
+                                                progress_cb=lambda d, t: letoltes('download', d, t))
         except Exception as e:
             print(f"❌ Hiba a letöltés során: {e}")
             return
+        finally:
+            letoltes.close()
 
         print("🔄 A program most bezárul és a frissített verzió indul el...")
         update_core.launch_update_and_exit(bat_path)

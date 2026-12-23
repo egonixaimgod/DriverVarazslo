@@ -28,7 +28,7 @@ class ProgressModalTest(unittest.TestCase):
 
     def test_a_kuldok_megmondjak_a_mertekegyseget(self):
         """Ami nem darab, az `unit`-ot küld - különben a felület "lépés"-ként írja ki."""
-        self.assertIn("'unit': 'bytes'", _src('app/gui/stress.py'))
+        self.assertIn("data['unit'] = 'bytes'", _src('app/dlprogress_core.py'))
         self.assertIn("'unit': 'percent'", _src('app/gui/backup.py'))
         ram = _src('app/gui/ramtest.py')
         self.assertIn("'unit': 'seconds'", ram)

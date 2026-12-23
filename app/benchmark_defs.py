@@ -270,6 +270,7 @@ BENCH_PRE_KILL_IMAGES = [
     # folyamatos szenzor-lekérdezése is beleszól a mérésbe)
     'furmark', 'prime95', 'linpack', 'linpack*', 'hwinfo64', 'hwinfo32', 'hwmonitor*',
     'hdsentinel*', 'cpuz*', 'gpu-z*', 'zentimings', 'nvidiaprofileinspector', 'occt',
+    'thaiphoon',
     # a benchmark programok korábbi, kézzel indított példányai (egyenkénti indító kártyák)
     'cinebench*', 'heaven*',
 ]

@@ -10,7 +10,7 @@
 
 | # | rész | tartalom |
 |---|---|---|
-| 1 | **Kijelző** (monitor-fülek, ha több van) | fejléc: „Színmód most" (SDR / SDR+ACM / HDR) + „Ezen a profilon fut" · 3 kapcsoló-kártya: HDR, Automatikus színkezelés (ACM), videokártya-gamma (+ „↺ Lineárisra") · 2 profil-hely: **SDR** és **HDR / ACM**, választóval, „MOST EZ HAT" jelöléssel · összecsukott „Részletes adatok" (EDID, nit, gamut, gamma-görbe) |
+| 1 | **Kijelző** (monitor-fülek, ha több van) | fejléc: „Színmód most" (SDR / SDR+ACM / HDR) + „Ezen a profilon fut" · 3 kapcsoló-kártya: HDR, Automatikus színkezelés (ACM), videokártya-gamma (+ „↺ Lineárisra") · 2 profil-hely: **SDR** és **HDR** (2026-12-23-ig tévesen „HDR / ACM”, lásd a 2026-12-23-i szakaszt), választóval, „MOST EZ HAT" jelöléssel · összecsukott „Részletes adatok" (EDID, nit, gamut, gamma-görbe) |
 | 2 | **Rendszerszintű** | Profil-betöltés kapcsoló (tiltáskor MINDEN profil lekerül, gamma azonnal lineáris) · ACM tartós zár · regisztráció/árva-társítás chipek + Javítás |
 | 3 | **Profilkönyvtár** | a színmappa teljes tartalma csoportosítva (kijelzőre tehető / nyomtató / WCS - utóbbi összecsukva), típus (SDR/HDR), eredet (Windows-gyári / hozzáadott), hol használja a gép, törlés |
 | 4 | **Gyári visszaállítás** | modál: pontos előnézet → futtatás → elvégzett lépések listája |
@@ -92,3 +92,27 @@ Kódolvasásból talált hibák, élő gépen NEM reprodukálva (a fejlesztői g
 
 A nézet megnyitásakori beolvasás (`load_display_info`) és egy kapcsolás utáni friss beolvasás (`_display_action` → `finally`) párhuzamosan fut. Ha a régebbi ér be később, a kapcsolás ELŐTTI állapot jelent meg (a HDR-kapcsoló visszaugrott), és a `_display_ident` is a régi listára állt. Most sorszám dönt (`_disp_gen`, csak a legfrissebb megy ki), a `_display_ident` a kibocsátáskor frissül, és a műveletek egy zárral egymás után futnak (két gyors kattintás eddig két szálon hívta ugyanazt a kijelzőt). Teszt: `tests/test_review2.py::DisplayStaleTest`. Élőben nem reprodukálva.
 
+### 2026-12-23: a teljes nézet átnézése (Build 477 után; a felhasználó: „nezd at es fixelj megm indent amit csak latsz hibat h profi legyen hibatlan”)
+
+57 új teszt (`tests/test_colormgmt_1223.py`, `tests/color_view_harness.js`, `tests/fake_winreg.py` = memóriabeli registry). Az első 55-ből 52 bukott a régi kódon; a maradék 3 mért viselkedést rögzít. A később írt esetek is buktak a javításuk előtt.
+
+**Mérve ezen a gépen (AOC AG276QZD2, Win 11 26200, RTX 5070):**
+- `ICMProfile` sorrendje: a `ColorProfileAddDisplayAssociation` az új alapértelmezettet a lista VÉGÉRE írja, a nem alapértelmezettet az elejére; a `ColorProfileGetDisplayDefault` az utolsót adja vissza. A próba után a lista bájtra vissza lett állítva.
+- A `C:\DriverVarazslo` jogai: `Authenticated Users:(M)`. A `C:\Program Files` alatt ilyen nincs.
+- `EnumDisplayDevicesW(…, 1)` DeviceID-je betűre a DisplayConfig `monitorDevicePath`-ja. A monitor INF-je a `Control\Class\{guid}\NNNN\InfPath`-ban van (itt `monitor.inf`). Egy magyar gép naplójában a monitor neve „Általános PnP képernyő”: a régi „generic” szó-keresés ezt gyári drivernek mutatta.
+- Négy monitor-példányon ott maradt a `UsePerUserProfiles=1` a gyári visszaállítás után is.
+
+**A Microsoft leírásából (nem mérve):** az SDR-társítás SDR-ben és Advanced Color SDR-ben (ACM) is él, a HDR-társítás csak HDR-ben (learn.microsoft.com, *advanced-color-icc-profiles*); a `SetDeviceGammaRamp` HDR-ben meghatározatlan viselkedésű; a Windows betöltője a VCGT-t VAGY az MS00-t olvassa (*display-calibration-mhc*).
+
+**A javított hibák, fontosság szerint:**
+1. A SYSTEM-ként futó profil-zár szkriptje bárki által írható mappában volt: egy sima felhasználó az átírásával rendszerjogot kapott volna.
+2. CLI: a „Nem” válasz az ellenkező műveletet indította (a 4. pontnál egy Enter tartósan letiltotta a profil-betöltést, és minden profilt levett).
+3. Hamis siker: tartalék-útnál a profil akkor is „aktív” volt, ha a Windows mást mutatott; a zár „kész” volt, ha egy kijelzőn az ACM be maradt; a gyári visszaállítás „már alapállapotban”-t írt egy eltűnt kijelzőre vagy üres kijelzőlistára; a levétel után maradt társítás nem volt hiba.
+4. Rossz profil-hely ACM-nél, rossz aktív elem a listában, SDR-görbe HDR-ben, a HDR kikapcsolása után vissza nem töltött görbe.
+5. Profil törlése: a kijelzőn futó görbe ott maradt, a `RegisteredProfiles` a törölt fájlra mutatott (a program maga gyártotta a „törött regisztrációt”), és egy `..`-os név a mappán kívülre is mutathatott.
+6. A gyári visszaállítás kivétele után az ablak mindkét gombja letiltva maradt; egy megkésett előnézet felülírta a futó visszaállítás ablakát.
+7. EDID: a 0 fényerő „nincs megadva” (addig 50 nit); a HDR-blokk nem mindig az első kiterjesztés; a kitöltetlen színpontokból „0% sRGB” lett. A névtelen laptop-panel a videokártya nevét kapta. A `QueryDisplayConfig` 122-es kódja (közben bedugott monitor) „nincs kijelző” volt.
+8. Az elbukott lekérdezések üres listát adtak („✅ Nincs árva társítás”), a nem lekérdezhető zárat a gyári visszaállítás szó nélkül kihagyta.
+9. Win 11 22H2–23H2 (nincs ACI2): a bekapcsolt ACM (`aci9` 0x2 és 0x4) HDR-nek látszott.
+
+**Élőben NEM próbálva:** HDR/ACM kapcsolás, zár telepítése az új helyre (emelt jog kell hozzá), az MS00-betöltő, tükrözött (klón) mód, két monitor, a gyári visszaállítás végrehajtása. Az új kód a gép valódi állapotát csak olvasta; a két zár-szkript szintaxisa ellenőrizve. **Ismert határ:** a monitoronkénti SDR-fényerő csúszkát és egy MÁSIK Windows-felhasználó saját társításait a gyári visszaállítás nem érinti.

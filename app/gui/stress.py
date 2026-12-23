@@ -15,7 +15,7 @@ import winreg
 import math
 from app.common import _app_data_dir
 from app.common import download_with_cert_fallback
-from app import benchmark_core, logupload_core, toollib_core
+from app import benchmark_core, dlprogress_core, logupload_core, toollib_core
 from app.powerplan_core import parse_setting_indexes
 from app.stress_defs import LINPACK_PROMPT_SCRIPT
 from app.stress_defs import LINPACK_RAM_OPTIONS
@@ -374,7 +374,8 @@ class GuiStressMixin:
         jelszó megy, és egy beírt jelszót a sikeres Drive-letöltés után megjegyzünk.
 
         progress: opcionális callback(fázis, kész, összes) - fázis 'download' (bájtok, az
-        összes lehet None) vagy 'extract' (fájldarab). A hívó dolga a megjelenítés. Az
+        összes lehet None) vagy 'extract' (fájldarab); egy `dlprogress_core.DownloadMeter` a
+        program nevét és a nem mérhető szakaszokat is megkapja (`begin`/`note`). Az
         utolsó hiba oka a `self._toollib_last_error`-ban (a hívó ebből ír üzenetet).
 
         2026-12-21 óta a már letöltött csomagot is ELLENŐRIZZÜK (`toollib_core.package_intact`:
@@ -389,6 +390,8 @@ class GuiStressMixin:
             self._toollib_last_error = 'nincs megadva letöltendő program'
             logging.error(f"[TOOLLIB] _download_stresstools: nincs csomag a kulcsokhoz ({keys!r})")
             return None
+        dlprogress_core.begin(progress, toollib_core.PACKAGES[pkgs[0]][1])
+        dlprogress_core.note(progress, 'check')
         status = {p: toollib_core.package_intact(root, p) for p in pkgs}
         missing = [p for p in pkgs if not status[p][0]]
         if not missing:
@@ -401,13 +404,17 @@ class GuiStressMixin:
                 logging.warning(f"[TOOLLIB] before_download callback hiba (figyelmen kívül hagyva): {cb_err}")
         # Egyszerre több út is idekerülhet (egyenkénti indítás, telepítés): a lock nélkül
         # két szál ugyanabba a mappába csomagolna ki párhuzamosan.
+        if self._stresstools_download_lock.locked():
+            dlprogress_core.note(progress, 'wait')
         with self._stresstools_download_lock:
             self._remove_legacy_stresstools()
             toollib_core.sweep_damaged(root)
             os.makedirs(root, exist_ok=True)
-            for pkg in missing:
+            for n, pkg in enumerate(missing, 1):
+                dlprogress_core.begin(progress, toollib_core.PACKAGES[pkg][1], n, len(missing))
                 if toollib_core.package_intact(root, pkg, log=False)[0]:
                     continue   # amíg a lockra vártunk, egy másik szál letöltötte
+                dlprogress_core.note(progress, 'connect')
                 zip_path = os.path.join(os.path.dirname(root), 'DV_' + toollib_core.zip_name(pkg))
                 dest = toollib_core.package_dir(root, pkg)
                 drive_post = drive_pw = None
@@ -464,6 +471,7 @@ class GuiStressMixin:
                                     logging.debug(f"[TOOLLIB] extract progress hiba (figyelmen kívül hagyva): {cb_err}")
                     # Visszaolvasás: a kicsomagolt fájlok egyeznek-e a ZIP-pel. Csak ép csomag
                     # kap "kész" jelzőt.
+                    dlprogress_core.note(progress, 'verify')
                     toollib_core.write_manifest(dest, entries)
                     problems = toollib_core.check_dir(dest)
                     if problems:
@@ -490,15 +498,12 @@ class GuiStressMixin:
         return root
 
     def _download_notice(self, display_name):
-        """`before_download` callback az egyenkénti indításhoz: egy toast arról, MIÉRT jön
-        letöltés (első indítás, vagy a meglévő példány sérült / ellenőrizhetetlen)."""
+        """`before_download` callback az egyenkénti indításhoz: egy toast, ha a meglévő példány
+        sérült / ellenőrizhetetlen. Az első letöltésről a letöltés-kártya szól (2026-12-23)."""
         def notice(reasons):
-            if all(r == 'nincs letöltve' for r in reasons.values()):
-                msg, typ = f'⏳ {display_name}: első indítás, a program letöltése következik...', 'info'
-            else:
-                msg, typ = (f'🔧 {display_name}: a letöltött példány sérült vagy nem ellenőrizhető, '
-                            f'újra letöltöm...'), 'warning'
-            self.emit('toast', {'message': msg, 'type': typ})
+            if any(r != 'nincs letöltve' for r in reasons.values()):
+                self.emit('toast', {'type': 'warning', 'message':
+                          f'🔧 {display_name}: a letöltött példány sérült vagy nem ellenőrizhető, újra letöltöm...'})
         return notice
 
     def _remove_legacy_stresstools(self):
@@ -513,57 +518,10 @@ class GuiStressMixin:
             if shutil_errors:
                 logging.warning(f"[TOOLLIB] A régi cache egy része bent maradt ({len(shutil_errors)} fájl): {shutil_errors[:3]}")
 
-    def _stress_dl_progress_emitter(self, label):
-        """Throttlingolt progress-callback gyár a stresstools.zip letöltéséhez: a
-        'stress_dl_progress' UI-eseményt legfeljebb ~0.3 mp-enként bocsátja ki (a
-        letöltés 256 KB-onként hívna - az emit + [EMIT] lognál ez már churn lenne).
-        A hívó felelőssége a végén az {'active': False} esemény kibocsátása (finally!)."""
-        state = {'last': 0.0}
-
-        def cb(phase, done, total):
-            now = time.monotonic()
-            is_final = bool(total) and done >= total
-            if now - state['last'] < 0.3 and not is_final:
-                return
-            state['last'] = now
-            if phase == 'download':
-                if total:
-                    self.emit('stress_dl_progress', {
-                        'active': True, 'percent': int(done * 100 / total),
-                        'label': f'🌐 {label}: csomag letöltése — {done / 1048576:.0f} / {total / 1048576:.0f} MB'})
-                else:
-                    self.emit('stress_dl_progress', {
-                        'active': True, 'percent': None,
-                        'label': f'🌐 {label}: csomag letöltése — {done / 1048576:.0f} MB'})
-            else:
-                self.emit('stress_dl_progress', {
-                    'active': True, 'percent': int(done * 100 / total) if total else None,
-                    'label': f'📦 {label}: kicsomagolás — {done}/{total} fájl'})
-        return cb
-
     def _task_dl_progress(self, task):
-        """A stresstools.zip letöltésének/kicsomagolásának folyamata a FOLYAMAT-ABLAK sávjába
-        (task_progress), throttlingolva - a letöltés 256 KB-onként hív, emitenként [EMIT] log is
-        születik. (A _stress_dl_progress_emitter a nézetbe ágyazott sávé, amit a modal eltakar.)"""
-        dl_state = {'last': 0.0}
-
-        def dl_progress(phase, done, total):
-            now = time.monotonic()
-            if now - dl_state['last'] < 0.4 and not (total and done >= total):
-                return
-            dl_state['last'] = now
-            if phase == 'download':
-                if total:
-                    # `unit`: a folyamat-ablak ebből tudja, hogy bájt, nem "lépés" (ui.html).
-                    self.emit('task_progress', {'task': task, 'current': done, 'total': total, 'unit': 'bytes',
-                                                'status': f'🌐 Letöltés: {done / 1048576:.0f} / {total / 1048576:.0f} MB'})
-                else:
-                    self.emit('task_progress', {'task': task, 'indeterminate': True,
-                                                'status': f'🌐 Letöltés: {done / 1048576:.0f} MB'})
-            else:
-                self.emit('task_progress', {'task': task, 'current': done, 'total': total,
-                                            'status': f'📦 Kicsomagolás: {done}/{total} fájl'})
-        return dl_progress
+        """A csomagletöltés állapota a nyitott folyamatablakba: melyik program, hányadik, mennyi
+        jött le, milyen gyorsan (közös mérő: `dlprogress_core`)."""
+        return dlprogress_core.task(self.emit, task)
 
     def _ascii_tool_copy(self, exe):
         """A TestMem5 ANSI fájl-API-kkal dolgozik (CreateFileA, GetPrivateProfileStringA):
@@ -717,8 +675,8 @@ class GuiStressMixin:
     def start_stress_tool(self, name, password=''):
         """Egyetlen szervíz-/teszt program elindítása (a Stress Teszt nézet program-
         kártyái hívják). Tudatosan NEM megy át a task_start/progress-modal rendszeren -
-        egy gombnyomásra csendben induljon el, csak toast + (első letöltésnél) a nézetbe
-        ágyazott 'stress_dl_progress' folyamat-sáv tájékoztat.
+        egy gombnyomásra csendben induljon el, csak toast + (első letöltésnél) a sarokban
+        álló letöltés-kártya ('dl_progress', app/dlprogress_core.py) tájékoztat.
 
         KIVÉTEL (explicit user decision, 2026-11-03): a STRESS_SINGLE_AS_BULK programjai
         (FurMark, Prime95, Linpack) 1:1 a tömeges indítás beállításaival indulnak (kapcsolók,
@@ -756,12 +714,12 @@ class GuiStressMixin:
                 if exe_path:
                     logging.info(f"[STRESSTOOLS] {display_name}: telepített példány indul: {exe_path}")
                 else:
+                    letoltes = dlprogress_core.card(self.emit, display_name)
                     try:
-                        stress_dir = self._download_stresstools(progress=self._stress_dl_progress_emitter(display_name),
-                                                                keys=[name], password=password,
+                        stress_dir = self._download_stresstools(progress=letoltes, keys=[name], password=password,
                                                                 before_download=self._download_notice(display_name))
                     finally:
-                        self.emit('stress_dl_progress', {'active': False})
+                        letoltes.close()
                     if not stress_dir:
                         self.emit('toast', {'message': f'❌ {display_name} letöltése nem sikerült: {self._toollib_last_error}', 'type': 'error'})
                         return

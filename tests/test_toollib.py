@@ -21,7 +21,7 @@ from app.stress_defs import STRESS_TOOLS
 # A Sergei-csomagokból jött, licenckulcsos (vagy nem bizonyítottan ingyenes) programok:
 # ezek NEM kerülhetnek a nyilvános GitHub-kiadásba.
 LICENSED = {'aida64', 'hdsentinel', 'treesize', 'teracopy', 'totalcmd', 'wlu',
-            'macrium', 'partitionwizard', 'occt'}
+            'macrium', 'partitionwizard', 'occt', 'thaiphoon'}
 INTERNAL = ['smartctl', 'sumatrapdf', 'hpdriver']
 
 
@@ -56,6 +56,21 @@ class Catalog(unittest.TestCase):
         groups = groups[:groups.index('];')]
         self.assertIn("'bluescreenview'", groups)
         self.assertIn('bluescreenview:', ui[ui.index('const TOOL_ICON_IMG = {'):])
+
+    def test_thaiphoon_burner_a_konyvtarban(self):
+        """2026-12-23 (explicit user decision): a Thaiphoon Burner vissza a könyvtárba. A letölthető
+        példány DEMO (a teljes változat fizetős), terjesztési engedély nincs a csomagban, ezért a
+        Drive-ról jön. A benchmark előtt és a „Minden teszt bezárása” gombnál a többi
+        szervizprogrammal együtt be kell zárni."""
+        from app.benchmark_defs import BENCH_PRE_KILL_IMAGES
+        from app.stress_defs import STRESS_KILL_IMAGES
+        self.assertEqual(tl.package_source(tl.package_for('thaiphoon')), tl.SOURCE_DRIVE)
+        self.assertEqual(STRESS_TOOLS['thaiphoon'], ('Thaiphoon Burner', ['thaiphoon.exe']))
+        self.assertIn('thaiphoon.exe', [i.lower() for i in STRESS_KILL_IMAGES])
+        self.assertIn('thaiphoon', [i.lower() for i in BENCH_PRE_KILL_IMAGES])
+        with open(os.path.join(os.path.dirname(__file__), '..', 'ui.html'), encoding='utf-8') as f:
+            ui = f.read()
+        self.assertIn('thaiphoon:', ui[ui.index('const TOOL_ICON_IMG = {'):])
 
     def test_minden_kartya_egy_csoportban(self):
         """Egy csoportba nem sorolt program kártyája nem jelenne meg a nézetben."""

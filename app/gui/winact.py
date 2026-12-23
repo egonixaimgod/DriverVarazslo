@@ -28,6 +28,7 @@ KIÍRJA, milyen .bat/.cmd fájlok vannak a csomagban - futtatni olyankor semmit 
 import os
 import logging
 
+from app import dlprogress_core
 from app import winact_core
 # === /AUTO-IMPORTS ===
 
@@ -204,8 +205,8 @@ class GuiWinActMixin:
         zipbe ennyi"*). Az első változat a szokásos `task_start`/`task_complete` modált
         használta, amit a végén le kellett OK-zni - egyetlen gombnyomásból így három lett.
         Ez pontosan az a minta, amit az EGYENKÉNTI stresstool-indítás (`start_stress_tool`)
-        már 2026-07 óta követ, szintén explicit kérésre: a letöltés a NÉZETBE ÁGYAZOTT
-        sávon látszik (`stress_dl_progress`), az eredmény egy rövid toast, a részletes
+        már 2026-07 óta követ, szintén explicit kérésre: a letöltés a sarokban álló
+        kártyán látszik (`dl_progress`), az eredmény egy rövid toast, a részletes
         szöveg pedig a gomb alatti dobozba kerül (`officeact_result`) - ott elolvasható,
         de semmit nem kell lezárni. Ne tedd vissza a modált."""
         if self.target_os_path:
@@ -220,18 +221,12 @@ class GuiWinActMixin:
                 self._officeact_msg(False, plan['text'])
                 return
             try:
-                # A LETÖLTÉSI SÁV A STRESSTOOLS THROTTLINGOLT EMITTERÉT HASZNÁLJA: a két
-                # API-osztály ugyanazon a `self`-en osztozik, tehát ez nem duplikáció,
-                # hanem újrahasznosítás - és a callback alakja (fázis, kész, összes)
-                # pontosan egyezik azzal, amit a `download_office_activator` vár.
-                # A `finally`-ben lévő {'active': False} a hívó felelőssége (lásd a
-                # `_stress_dl_progress_emitter` docstringjét), enélkül a sáv ottragadna.
+                # A közös letöltésjelző (dlprogress_core); a `close` nélkül a kártya ottragadna.
+                letoltes = dlprogress_core.card(self.emit, 'Office aktiváló')
                 try:
-                    ext_dir, batches = winact_core.download_office_activator(
-                        self._run,
-                        progress=self._stress_dl_progress_emitter('Office aktiváló'))
+                    ext_dir, batches = winact_core.download_office_activator(self._run, progress=letoltes)
                 finally:
-                    self.emit('stress_dl_progress', {'active': False})
+                    letoltes.close()
 
                 # --- A .bat neve nincs beállítva: KIÍRJUK, mi van a csomagban.
                 # Ez nem hibaág, hanem a beállítás elvégzésének a módja: a felhasználó
@@ -335,6 +330,7 @@ class GuiWinActMixin:
             log = lambda m: self.emit('task_progress', {'task': task, 'log': m})
             try:
                 ok, text = winact_core.remove_office(self._run, log, keep_settings=keep_settings,
+                                                     progress=dlprogress_core.task(self.emit, task, 'Office-eltávolító'),
                                                      keep_activation=keep_activation, remove_hub=remove_hub,
                                                      backup_docs=backup_docs)
                 log(text)

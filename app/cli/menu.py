@@ -1226,6 +1226,8 @@ def _menu_display(api):
         mons = data.get('displays') or []
         if not mons:
             ui.warn('Nem sikerült kijelző-adatot olvasni.')
+        for e in data.get('errors') or []:
+            ui.warn(e)
         for i, m in enumerate(mons, 1):
             hdr = m.get('hdr') or {}
             pr = m.get('profiles') or {}
@@ -1235,24 +1237,27 @@ def _menu_display(api):
             ui.panel(f"{i}. {m.get('name') or m.get('gdi_name') or 'Kijelző'}", [
                 f"Csatlakozás    : {m.get('connection') or '-'}"
                 + (f"  ·  {m.get('refresh_hz')} Hz" if m.get('refresh_hz') else ''),
-                'HDR            : ' + ('nem támogatott' if not hdr.get('supported')
-                                       else ('BEKAPCSOLVA' if hdr.get('enabled') else 'kikapcsolva')),
-                'Autom. színkez.: ' + ('nem elérhető' if not hdr.get('wcg_supported')
-                                       else ('BE' if hdr.get('wcg_enabled') else 'KI')),
+                'HDR            : ' + ('BEKAPCSOLVA' if hdr.get('enabled')
+                                       else ('kikapcsolva' if hdr.get('supported') else 'nem támogatott')),
+                'Autom. színkez.: ' + ('BE' if hdr.get('wcg_enabled')
+                                       else ('KI' if hdr.get('wcg_supported') else 'nem elérhető')),
                 f"SDR-profil     : {pr.get('active_sdr') or 'nincs (Windows alapértelmezés)'}",
                 f"HDR-profil     : {pr.get('active_hdr') or 'nincs (Windows alapértelmezés)'}",
                 'Gamma (GPU)    : ' + ('nem olvasható' if not gamma
                                        else ('LINEÁRIS' if gamma.get('linear') else 'MÓDOSÍTOTT')),
-                f"Csúcsfényerő   : {lum.get('peak_nits') or '-'} nit (a GYÁRTÓ adata, nem mérés)",
-                f"Monitor driver : {m.get('monitor_driver') or '-'}",
+                'Csúcsfényerő   : ' + (f"{lum['peak_nits']} nit (a GYÁRTÓ adata, nem mérés)" if lum.get('peak_nits')
+                                       else 'a monitor nem adja meg'),
+                f"Monitor driver : {m.get('monitor_driver') or '-'}"
+                + {True: ' (a Windows általános drivere)', False: ' (gyári)'}.get(m.get('generic_monitor'), ''),
             ])
         ui.write('')
         cal = data.get('calibration')
-        ui.kv('Profil-betöltés', ('TARTÓSAN LETILTVA' + ('' if data.get('profile_guard')
-                                                          else ' (a bejelentkezéskori zár HIÁNYZIK)'))
+        ui.kv('Profil-betöltés', ('TARTÓSAN LETILTVA' + {False: ' (a bejelentkezéskori zár HIÁNYZIK)',
+                                                         True: ''}.get(data.get('profile_guard'), ' (a zár állapota nem olvasható)'))
               if cal == 0 else 'engedélyezve', label_w=30)
         ui.kv('Automatikus színkezelés', 'TARTÓSAN LETILTVA (bejelentkezéskor kikapcsol)'
-              if data.get('acm_guard') else 'engedélyezve (a Windows dönt)', label_w=30)
+              if data.get('acm_guard') else ('nem olvasható' if data.get('acm_guard', False) is None
+                                             else 'engedélyezve (a Windows dönt)'), label_w=30)
         if data.get('broken') or data.get('orphans'):
             ui.warn(f"{data.get('broken', 0)} törött regisztráció, {len(data.get('orphans') or [])} árva "
                     f"társítás (a 7. menüpont javítja).")
@@ -1265,7 +1270,7 @@ def _menu_display(api):
             ('6', 'Színprofil törlése', None),
             ('7', 'Hibás bejegyzések javítása', None),
             ('8', 'MINDEN színbeállítás GYÁRI visszaállítása', None),
-            ('9', 'Windows Színkezelés megnyitása', None),
+            ('9', 'A Windows saját kijelző- és színkezelő ablakai', None),
             ('10', 'Gamma visszaállítása lineárisra', 'A betöltött gamma-korrekció azonnali eldobása'),
             ('11', 'Színprofil hozzáadása (ICC/ICM fájl)', 'Utána az 5. ponttal aktiválható'),
         ], back_label='Vissza a főmenübe')
@@ -1277,30 +1282,46 @@ def _menu_display(api):
             if len(mons) == 1:
                 return mons[0]
             i = ui.pick_indices('Melyik kijelző?', len(mons), single=True,
-                                labels=[m.get('name') or m.get('gdi_name') or f'{k}. kijelző'
+                                labels=[f"{m.get('name') or f'{k}. kijelző'}  ({m.get('connection') or '-'}, "
+                                        f"{(m.get('gdi_name') or '').split(chr(92))[-1] or '-'})"
                                         for k, m in enumerate(mons, 1)])
             return mons[i[0]] if i else None
 
         if c in ('1', '2', '5', '10') and not mons:
             continue
         if c == '1':
+            # MINDEN kérdésnél a „Nem” = mégse (2026-12-23). Addig a „Nem” az ELLENKEZŐ műveletet
+            # indította el: a 4. pontnál egy Enter tartósan letiltotta a profil-betöltést.
             m = pick_mon()
             if m:
-                on = ui.confirm('Bekapcsoljam a HDR-t?', not (m.get('hdr') or {}).get('enabled'))
-                _run_screen(api, 'HDR', lambda: api.set_display_hdr(m['index'], on))
+                on = not (m.get('hdr') or {}).get('enabled')
+                if ui.confirm('Bekapcsoljam a HDR-t?' if on else 'Kikapcsoljam a HDR-t?', False):
+                    _run_screen(api, 'HDR', lambda: api.set_display_hdr(m['index'], on))
         elif c == '2':
             m = pick_mon()
             if m:
-                on = ui.confirm('Bekapcsoljam az automatikus színkezelést?', False)
-                _run_screen(api, 'ACM', lambda: api.set_display_acm(m['index'], on))
+                on = not (m.get('hdr') or {}).get('wcg_enabled')
+                if ui.confirm(f"{'Bekapcsoljam' if on else 'Kikapcsoljam'} az automatikus színkezelést?", False):
+                    _run_screen(api, 'ACM', lambda: api.set_display_acm(m['index'], on))
         elif c == '3':
-            allow = ui.confirm('ENGEDÉLYEZZEM az automatikus színkezelést? (Nem = tartós letiltás)',
-                               bool(data.get('acm_guard')))
-            _run_screen(api, 'Automatikus színkezelés', lambda: api.set_acm_lock(not allow))
+            locked = bool(data.get('acm_guard'))
+            if ui.confirm('Megszüntessem a tartós tiltást? (Utána újra a Windows dönt.)' if locked else
+                          'TARTÓSAN letiltsam az automatikus színkezelést? (Most minden kijelzőn kikapcsol, és '
+                          'minden bejelentkezéskor újra.)', False):
+                _run_screen(api, 'Automatikus színkezelés', lambda: api.set_acm_lock(not locked))
         elif c == '4':
-            on = ui.confirm('ENGEDÉLYEZZEM a profil-betöltést? (Nem = tartós letiltás, minden profil lekerül '
-                            'most és minden bejelentkezéskor)', cal == 0)
-            _run_screen(api, 'Profil-betöltés', lambda: api.set_profile_loading(on))
+            on = None
+            if cal == 0:
+                if ui.confirm('Engedélyezzem újra a profil-betöltést?', False):
+                    on = True
+                elif not data.get('profile_guard') and ui.confirm(
+                        'A tiltást tartó bejelentkezéskori zár hiányzik. Telepítsem?', False):
+                    on = False
+            elif ui.confirm('TARTÓSAN letiltsam a profil-betöltést? (Minden színprofil lekerül minden kijelzőről, '
+                            'most és minden bejelentkezéskor.)', False):
+                on = False
+            if on is not None:
+                _run_screen(api, 'Profil-betöltés', lambda: api.set_profile_loading(on))
         elif c == '5':
             m = pick_mon()
             if not m:
@@ -1315,16 +1336,29 @@ def _menu_display(api):
                 _run_screen(api, 'Profil', lambda: api.activate_color_profile(m['index'], slot, f))
         elif c == '6':
             libs = data.get('library') or []
+            if not libs:
+                ui.warn('Nincs színprofil a gépen.')
+                ui.pause()
+                continue
             i = ui.pick_indices('Melyik fájlt törlöm?', len(libs), single=True,
                                 labels=[f"{p.get('file')}  ({'Windows' if p.get('windows') else 'hozzáadott'})"
                                         for p in libs])
+            if i and libs[i[0]].get('windows'):
+                ui.warn('EZ A WINDOWS SAJÁT, GYÁRI FÁJLJA - a törlése után a Windows színkezelése hiányos lehet, és '
+                        'csak a Windows javításával jön vissza.')
             if i and ui.confirm(f"Biztosan törlöd: {libs[i[0]]['file']}?", False):
                 f = libs[i[0]]['file']
                 _run_screen(api, 'Törlés', lambda: api.uninstall_icc_profile(f))
         elif c == '7':
             _run_screen(api, 'Javítás', lambda: api.repair_color_registration())
         elif c == '8':
-            plan = api.get_color_reset_preview() or {}
+            plan = api.get_color_reset_preview() or {'error': 'nincs válasz'}
+            if plan.get('error'):
+                ui.err(f"Az előnézet nem készült el, a visszaállítás nem indul: {plan['error']}")
+                ui.pause()
+                continue
+            def guard_txt(v):
+                return {True: 'igen', False: '-'}.get(v, 'megpróbáljuk (az állapota nem olvasható)')
             ui.write('')
             ui.panel('Gyári visszaállítás - ezt fogja csinálni', [
                 f"Profil-társítás törlése : {len(plan.get('associations') or [])}",
@@ -1332,8 +1366,8 @@ def _menu_display(api):
                 f"Nyomtató-profilfájl     : {len(plan.get('printer_files') or [])}",
                 f"HDR kikapcsolása        : {', '.join(plan.get('hdr_on') or []) or '-'}",
                 f"ACM kikapcsolása        : {', '.join(plan.get('acm_on') or []) or '-'}",
-                f"ACM-zár eltávolítása    : {'igen' if plan.get('acm_guard') else '-'}",
-                f"Profil-zár eltávolítása : {'igen' if plan.get('profile_guard') else '-'}",
+                f"ACM-zár eltávolítása    : {guard_txt(plan.get('acm_guard'))}",
+                f"Profil-zár eltávolítása : {guard_txt(plan.get('profile_guard'))}",
                 f"Regisztráció gyárira    : {len(plan.get('registered') or [])}",
                 f"Profil-betöltés         : engedélyezés (most: "
                 f"{ {0: 'letiltva', 1: 'engedélyezve'}.get(plan.get('calibration'), 'nincs beállítva') })",
@@ -1341,19 +1375,35 @@ def _menu_display(api):
                 f"Nem csatl. monitor-adat : {len(plan.get('datastore') or [])} érték törlése",
                 f"Éjszakai fény törlése   : {'igen' if plan.get('night_light') else '-'}",
                 f"Színszűrő kikapcsolása  : {'igen' if plan.get('color_filter') else '-'}",
+                f"„Saját beállítás” jelző : {len(plan.get('per_user') or [])} monitor-példányról törölve",
                 'Megmarad (Windows gyári): ' + ', '.join(plan.get('kept_windows') or []),
             ])
             if ui.confirm('Biztosan MINDENT visszaállítasz gyárira?', False):
                 pr = ui.confirm('A nyomtató-profilokat is töröljem?', True)
-                _run_screen(api, 'Gyári visszaállítás', lambda: api.factory_reset_colors(pr))
+                _run_screen(api, 'Gyári visszaállítás', lambda: _color_reset(api, pr))
         elif c == '9':
-            api.open_windows_color_tool('colorcpl')
+            from app.gui.display import WINDOWS_COLOR_TOOLS
+            keys = list(WINDOWS_COLOR_TOOLS)
+            i = ui.pick_indices('Melyiket nyissam meg?', len(keys), single=True,
+                                labels=[WINDOWS_COLOR_TOOLS[k][0] for k in keys])
+            if i:
+                api.open_windows_color_tool(keys[i[0]])
         elif c == '10':
             m = pick_mon()
             if m:
                 _run_screen(api, 'Gamma', lambda: api.reset_display_gamma(m['index']))
         elif c == '11':
             _run_screen(api, 'Színprofil hozzáadása', lambda: api.install_icc_profile())
+
+
+def _color_reset(api, delete_printer_profiles):
+    """A gyári visszaállítás + a lépések és a hibák tételesen (a GUI ezt az ablakában mutatja)."""
+    _sync(api, api.factory_reset_colors, delete_printer_profiles)
+    res = api._cli_take('color_reset_result', {}) or {}
+    for line in res.get('done') or []:
+        ui.ok(line)
+    for line in res.get('errors') or []:
+        ui.err(line)
 
 
 def _menu_stress(api):
@@ -1475,9 +1525,12 @@ def _benchmark_flow(api):
         ui.kv('FurMark FPS', res.get('furmark') or '-')
         for w in res.get('warnings') or []:
             ui.warn(w)
+        if res.get('upload_blocked'):
+            ui.err('Ez az eredmény nem tölthető fel a ranglistára (az okát lásd fent).')
+            return
         name = ui.ask('Gép neve a ranglistához (üresen = nem töltjük fel)')
         if name:
-            api.upload_benchmark_result(res.get('cinebench'), res.get('furmark'), name)
+            api.upload_benchmark_result(name)
 
 
 def _leaderboard(api):

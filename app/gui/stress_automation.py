@@ -25,6 +25,7 @@ from app.win32 import _Input
 from app.win32 import _InputUnion
 from app.win32 import _KeyBdInput
 from app.win32 import _MONITORINFO
+from app.win32 import enter_per_monitor_dpi
 # === /AUTO-IMPORTS ===
 
 
@@ -970,15 +971,7 @@ class GuiStressAutomationMixin:
     def _enter_per_monitor_dpi(self, user32):
         """A hívó szálat per-monitor DPI-tudatossá teszi (fizikai pixelek az elrendezéshez).
         Visszaadja az előző kontextust (a hívó állítja vissza), vagy None-t."""
-        prev_ctx = None
-        try:
-            user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
-            # -4 = PER_MONITOR_AWARE_V2 (Win10 1703+), -3 = PER_MONITOR_AWARE (1607+)
-            prev_ctx = (user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-                        or user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-3)))
-        except Exception as e:
-            logging.debug(f"[STRESSTOOLS] SetThreadDpiAwarenessContext nem elérhető: {e}")
+        prev_ctx = enter_per_monitor_dpi(user32)
         if not prev_ctx:
             logging.info("[STRESSTOOLS] Az ablak-elrendezés a folyamat saját DPI-módjában fut (per-monitor szálkontextus nem állítható be).")
         return prev_ctx

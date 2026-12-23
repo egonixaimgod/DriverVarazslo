@@ -13,7 +13,7 @@ import time
 import fnmatch
 from app.common import _app_data_dir, _ps_quote
 from app.stress_defs import STRESS_TOOLS
-from app import benchmark_core, logupload_core, toollib_core
+from app import benchmark_core, dlprogress_core, logupload_core, toollib_core
 # === /AUTO-IMPORTS ===
 
 
@@ -486,11 +486,11 @@ class GuiToolsInstallMixin:
                         f"automatikus újratelepítés: {ours}")
         self.emit('toast', {'message': f'🔧 {display_name}: a telepített példány sérült, újratelepítem...',
                             'type': 'warning'})
+        letoltes = dlprogress_core.card(self.emit, display_name)
         try:
-            _, new_exe = self._install_one_tool(key, password,
-                                                dl_progress=self._stress_dl_progress_emitter(display_name))
+            _, new_exe = self._install_one_tool(key, password, dl_progress=letoltes)
         finally:
-            self.emit('stress_dl_progress', {'active': False})
+            letoltes.close()
         logging.info(f"[TOOLSINSTALL] {display_name}: újratelepítve, ép: {new_exe}")
         return new_exe
 

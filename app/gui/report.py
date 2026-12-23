@@ -20,7 +20,7 @@ import os
 import time
 import logging
 import traceback
-from app import report_core
+from app import dlprogress_core, report_core
 # === /AUTO-IMPORTS ===
 
 
@@ -28,30 +28,11 @@ class GuiReportMixin:
     """Rendszer Riport (PDF) nézet: HTML hardver-riport generálás S.M.A.R.T. adatokkal. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
     def _report_progress_cb(self, task_id):
-        """A stresstools.zip letöltésének haladása a riport-folyamat naplójába/képernyőjére.
+        """A csomagletöltés haladása a folyamatablakba (a bolti nyomtatás is ezt használja).
 
-        MIÉRT KELL: e nélkül a ~621 MB néma percekben telik el, és a technikus jogosan hiszi
+        MIÉRT KELL: e nélkül a letöltés néma percekben telik el, és a technikus jogosan hiszi
         azt, hogy a program lefagyott (terepen két gépen pontosan ez történt)."""
-        state = {'last': 0.0}
-
-        def cb(phase, done, total):
-            now = time.monotonic()
-            is_final = bool(total) and done >= total
-            if now - state['last'] < 2.0 and not is_final:
-                return
-            state['last'] = now
-            if phase == 'download':
-                if total:
-                    pct = int(done * 100 / total)
-                    txt = f'   ⬇️ Diagnosztikai eszközök letöltése: {done / 1048576:.0f}/{total / 1048576:.0f} MB ({pct}%)'
-                else:
-                    txt = f'   ⬇️ Diagnosztikai eszközök letöltése: {done / 1048576:.0f} MB'
-            else:
-                txt = f'   📦 Kicsomagolás: {done}/{total} fájl' if total else '   📦 Kicsomagolás...'
-            logging.info(f"[REPORT] {txt.strip()}")
-            self.emit('task_progress', {'task': task_id, 'log': txt})
-
-        return cb
+        return dlprogress_core.task(self.emit, task_id)
 
     def get_report_defaults(self):
         """A riport-kártya alapállapota: USB-s lemezről fut-e a Windows. Ha igen, a

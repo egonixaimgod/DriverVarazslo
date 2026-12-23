@@ -23,6 +23,7 @@ KÉT DOLGOT ÍR FELÜL:
 import time
 import logging
 
+from app import dlprogress_core
 from app.cli import console as ui
 
 
@@ -40,7 +41,7 @@ def store_progress_text(d):
 _QUIET_EVENTS = {
     # Olyan események, amiknek a CLI-ben nincs értelmes megjelenítése (a felület
     # állapotát frissítenék), viszont a naplóban ott a helyük.
-    'drivers_loading', 'stress_dl_progress',
+    'drivers_loading',
     'benchmark_progress', 'nvidia_progress', 'update_progress',
 }
 
@@ -57,7 +58,7 @@ class CliBridgeMixin:
         olvasható legyen, mint egy GUI-futásé."""
         data = data if data is not None else {}
         try:
-            if event != 'store_progress':       # másodpercenként jön, lásd app/gui/base.py: emit
+            if event not in ('store_progress', 'dl_progress'):   # sűrűn jön, lásd app/gui/base.py: emit
                 logging.debug(f"[EMIT:{event}] {str(data)[:300]}")
         except Exception:
             pass
@@ -88,8 +89,19 @@ class CliBridgeMixin:
             pct = data.get('progress')
             if isinstance(pct, (int, float)) and not data.get('indeterminate'):
                 ui.progress(int(pct), 100, data.get('status') or '')
+            elif data.get('unit') == 'bytes' and data.get('total'):      # letöltés (dlprogress_core)
+                ui.progress(int(data['current'] * 100 / data['total']), 100, data.get('status') or '')
             elif data.get('status'):
                 ui.busy(data['status'])
+            return
+
+        if event == 'dl_progress':
+            if not data.get('active'):
+                ui.progress_done()
+            elif data.get('percent') is not None:
+                ui.progress(data['percent'], 100, dlprogress_core.status_text(data))
+            else:
+                ui.busy(dlprogress_core.status_text(data))
             return
 
         if event == 'store_progress':

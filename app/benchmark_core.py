@@ -319,21 +319,44 @@ def _power_limits(nv):
         return None
 
 
-def benchmark_warnings(res, gpus=(), battery=None, refresh_rates=(), nv=None):
-    """Ami miatt a FurMark-eredmény nem vethető össze más gépekével: magyar mondatok listája (üres = rendben).
-    `res`: a `_run_furmark_capture` eredménye. Amit nem tudunk, arról nem írunk (3. elv). Tiszta függvény."""
+def screen_fits(work_area, delta=None):
+    """Kifér-e a kerettel együtt a 1024x768-as FurMark-kép a munkaterületre? None = nem tudjuk."""
+    from app.benchmark_defs import FURMARK_BENCH_WIDTH, FURMARK_BENCH_HEIGHT
+    if not work_area:
+        return None
+    dx, dy = delta or (0, 0)
+    return FURMARK_BENCH_WIDTH + dx <= work_area[0] and FURMARK_BENCH_HEIGHT + dy <= work_area[1]
+
+
+def upload_blockers(res, gpus=(), battery=None, refresh_rates=()):
+    """Ami miatt az eredmény NEM tölthető fel a ranglistára: magyar mondatok listája (üres = feltölthető).
+    Explicit user decision, 2026-12-23: *„ne lehessen csalni sehogy sem! ne lehessen feltölteni ha nem tud teljes
+    értékű normális benchmark lefutni egy 1024-es ablakban”*. Ezért itt az is kizár, amit nem tudunk ellenőrizni
+    (kiíratlan képméret vagy élsimítás). `res`: a `_run_furmark_capture` eredménye. Tiszta függvény."""
     from app.benchmark_defs import (FURMARK_BENCH_WIDTH, FURMARK_BENCH_HEIGHT, FURMARK_MSAA,
-                                    FURMARK_CAP_TOLERANCE)
+                                    FURMARK_CAP_TOLERANCE, FURMARK_MIN_COMPARABLE_RUNS)
     out = []
+    kell = f'{FURMARK_BENCH_WIDTH}×{FURMARK_BENCH_HEIGHT}'
     renderer, size = res.get('renderer'), res.get('resolution')
     if renderer and is_integrated_gpu(renderer) and any(not is_integrated_gpu(g) for g in gpus):
         out.append(f'A FurMark a beépített grafikán futott ({renderer}), nem a videokártyán. Asztali gépen dugd a '
                    f'monitort a videokártyába, laptopon a Grafikai beállításokban állítsd a FurMarkot nagy '
                    f'teljesítményre, és mérj újra.')
-    if size and size != f'{FURMARK_BENCH_WIDTH}x{FURMARK_BENCH_HEIGHT}':
-        out.append(f'A kép {size.replace("x", "×")} méretű lett {FURMARK_BENCH_WIDTH}×{FURMARK_BENCH_HEIGHT} '
-                   f'helyett (nem fért ki a kijelzőre), ezért az FPS nem ugyanahhoz a terheléshez tartozik.')
-    if res.get('msaa') is not None and res['msaa'] != FURMARK_MSAA:
+    if not size:
+        out.append('A FurMark nem írta ki a kép méretét, ezért nem ellenőrizhető, hogy a teljes kép futott-e. Mérj újra.')
+    elif size != kell.replace('×', 'x') and res.get('screen_too_small'):
+        out.append(f'Nagyobb felbontás kell: a FurMark {kell}-as képe nem fért ki a kijelzőre, csak '
+                   f'{size.replace("x", "×")} lett belőle. Állítsd a képernyőt 1920×1080-ra, vagy köss rá egy Full HD '
+                   f'monitort, és mérj újra.')
+    elif size != kell.replace('×', 'x'):
+        out.append(f'A kép {size.replace("x", "×")} méretű lett {kell} helyett, ezért az FPS nem ugyanahhoz a '
+                   f'terheléshez tartozik. Mérj újra.')
+    elif res.get('exact_runs') is not None and res['exact_runs'] < FURMARK_MIN_COMPARABLE_RUNS:
+        out.append('A FurMark mérései közül csak egy futott le rendesen, a többi leállt vagy nem adott eredményt, '
+                   'ezért a szám nem megbízható. Nézd meg a videokártyát és a driverét, és mérj újra.')
+    if res.get('msaa') is None:
+        out.append('A FurMark nem írta ki az élsimítást, ezért nem ellenőrizhető a terhelés. Mérj újra.')
+    elif res['msaa'] != FURMARK_MSAA:
         out.append(f'A videokártya {res["msaa"]}× élsimítással futtatta a kért {FURMARK_MSAA}× helyett, ezért az FPS '
                    f'nem ugyanahhoz a terheléshez tartozik.')
     if battery:
@@ -345,6 +368,14 @@ def benchmark_warnings(res, gpus=(), battery=None, refresh_rates=(), nv=None):
         if hz:
             out.append(f'Az FPS pontosan a monitor képfrissítése ({hz:.0f} Hz), ezért valószínűleg V-Sync vagy '
                        f'FPS-korlát fogta vissza. Kapcsold ki a videokártya vezérlőpultjában, és mérj újra.')
+    return out
+
+
+def benchmark_warnings(res, gpus=(), battery=None, refresh_rates=(), nv=None):
+    """Minden, amiről a technikusnak tudnia kell: a feltöltést kizáró okok (`upload_blockers`) és a lehúzott
+    NVIDIA teljesítménykorlát. Az utóbbi csak figyelmeztet: a terhelés teljes, a kártya lassabbra van állítva
+    (laptopon ezt a gyártó is teheti, ott nem lehetne feloldani)."""
+    out = upload_blockers(res, gpus, battery, refresh_rates)
     limits = _power_limits(nv) if nv else None
     if limits and limits[0] < limits[1] * 0.97:
         out.append(f'A videokártya teljesítménykorlátja {limits[0]:.0f} W a gyári {limits[1]:.0f} W helyett '

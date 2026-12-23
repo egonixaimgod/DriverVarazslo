@@ -30,9 +30,9 @@ function el(id) {
 }
 const document = { getElementById: el, createElement: () => el('tmp' + Math.random()) };
 const names = ['showProgressModal', 'updateProgressModal', 'updateStoreProgress', 'mpDedup', 'mpClassify', 'appendLog', 'mpSetHead',
-               'mpEtaSecs', 'mpEtaTick', 'mpFmtSecs', 'onTaskComplete', 'mpShowReport', 'mpInline'];
+               'mpEtaSecs', 'dlStallText', 'mpEtaTick', 'mpFmtSecs', 'onTaskComplete', 'mpShowReport', 'mpInline'];
 const consts = js.match(/const MP_KIND = \[[\s\S]*?\n\];/)[0] + '\n' + js.match(/const MP_TAG = \{[\s\S]*?\};/)[0]
-  + '\n' + js.match(/const MP_PLAIN_COUNT = .*;/)[0];
+  + '\n' + js.match(/const MP_PLAIN_COUNT = .*;/)[0] + '\n' + js.match(/const DL_STALL_MS = .*;/)[0];
 // Álóra a performance.now() helyett (a fejléc monoton órát használ, 2026-11-29).
 let ora = 1000;
 const performance = { now: () => ora };
@@ -218,6 +218,13 @@ let ugras = 0;
 for (let i = 1; i < etas.length; i++) if (Math.abs(etas[i] - etas[i - 1]) > 6) ugras++;
 check('eta-smooth', { n: etas.length, ugras, utolso: etas[etas.length - 1] }, {});
 if (etas.length < 20 || ugras > 0 || !(etas[etas.length - 1] < 15)) { bad++; console.log('  ELTÉR eta', JSON.stringify(etas)); }
+// Megakadt letöltés (2026-12-23): 20 mp új bájt nélkül kiírja; ha megindul, a figyelmeztetés eltűnik.
+ora = 0; api.showProgressModal('Letöltés', '');
+api.updateProgressModal({ current: 1048576, total: 9437184, unit: 'bytes', status: '⬇️ FurMark letöltése' });
+ora = 25000; api.mpEtaTick();
+check('dl-stall', snap(), { sub: /25 mp-e nem jön új adat/, eta: null });
+api.updateProgressModal({ current: 2097152, total: 9437184, unit: 'bytes', status: '⬇️ FurMark letöltése' });
+check('dl-stall-end', { sub: String(/nem jön új adat/.test(snap().sub)) }, { sub: 'false' });
 // Az eltelt idő a monoton órából: a rendszeróra (Date.now) ugrása nem számít.
 ora = 5000; api.showProgressModal('Óra', ''); ora = 65000;
 api.onTaskComplete({ task: 'x', status: '✅ Kész' });

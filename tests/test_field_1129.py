@@ -15,6 +15,7 @@ MSI G2412F monitor HDMI-hanggal, Build 442), két 1 kattintásos fix 2026-11-28-
 A bemenetek a naplóból / az élő gépről szó szerint."""
 
 import io
+import html
 import os
 import shutil
 import tempfile
@@ -449,22 +450,25 @@ class ColorGuardHeadlessTest(unittest.TestCase):
         exe, _ = colormgmt_core.guard_action(r'C:\x.ps1', build=17763)
         self.assertEqual(exe, 'powershell.exe')
 
-    def test_regi_feladat_atirasa(self):
-        xml = '<Task><Actions><Exec><Command>powershell.exe</Command></Exec></Actions></Task>'
+    def refresh(self, exe=None):
+        """Ép, mostani szkript a helyén; a feladat `exe`-t indít (None = amit a mostani telepítő írna)."""
+        g = colormgmt_core.ACM_GUARD
+        path = colormgmt_core.guard_script_path(g)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        with open(path, 'w', encoding='utf-8-sig', newline='\r\n') as fh:
+            fh.write(colormgmt_core.guard_script_text(g))
+        cmd, args = colormgmt_core.guard_action(path)
+        xml = f'<Exec><Command>{exe or cmd}</Command><Arguments>{html.escape(args)}</Arguments></Exec>'
         run = mock.Mock(return_value=CommandResult(0, xml, ''))
-        with mock.patch.object(colormgmt_core, 'install_guard', return_value=(True, 'ok')) as ig, \
-                mock.patch.object(colormgmt_core.os.path, 'exists', return_value=True), \
-                mock.patch.object(colormgmt_core, 'guard_action', return_value=('conhost.exe', '')), quiet():
-            self.assertTrue(colormgmt_core.refresh_guard(run, colormgmt_core.ACM_GUARD))
-        ig.assert_called_once()
+        with mock.patch.object(colormgmt_core, 'install_guard', return_value=(True, 'ok')) as ig, quiet():
+            return colormgmt_core.refresh_guard(run, g), ig.call_count
+
+    def test_regi_feladat_atirasa(self):
+        self.assertEqual(self.refresh('wscript.exe'), (True, 1))
 
     def test_mar_headless_nem_nyul(self):
-        xml = '<Command>conhost.exe</Command>'
-        run = mock.Mock(return_value=CommandResult(0, xml, ''))
-        with mock.patch.object(colormgmt_core, 'install_guard') as ig, \
-                mock.patch.object(colormgmt_core.os.path, 'exists', return_value=True), quiet():
-            self.assertFalse(colormgmt_core.refresh_guard(run, colormgmt_core.ACM_GUARD))
-        ig.assert_not_called()
+        self.assertEqual(self.refresh(), (False, 0))
 
 
 if __name__ == '__main__':

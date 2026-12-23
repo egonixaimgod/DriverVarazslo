@@ -17,7 +17,10 @@ MINDEN MECHANIZMUS ÉLŐBEN MÉRVE (2026-09-22, AOC AG276QZD2, Win11, RTX 3060) 
      a Microsoft saját HDR Calibration appja is. Leszedés: `ColorProfileRemoveDisplayAssociation`.
   2. AKTÍV PROFIL: `ColorProfileGetDisplayDefault(scope, luid, sourceID, CPT_ICC, subtype)`,
      ahol subtype 7 = SDR (standard display color mode), 8 = HDR (extended). Visszaolvasva
-     pontosan azt adta, amit beírtunk; profil nélkül 0x80070002-t.
+     pontosan azt adta, amit beírtunk; profil nélkül 0x80070002-t. Bekapcsolt HDR/ACM mellett
+     a Microsoft leírása szerint „nincs profil” a válasz -> ott a registry a tartalék.
+     A LISTA UTOLSÓ ELEME AZ AKTÍV (mérve 2026-12-23): az API az új alapértelmezettet az
+     `ICMProfile` végére írja, a nem alapértelmezettet az elejére.
   3. VALÓS IDEJŰ GAMMA: a `SetDeviceGammaRamp` ezen a gépen elfogadja a táblát, és a
      visszaolvasás igazolja. A Windows a profil VCGT-jét csak bejelentkezéskor tölti be -
      ezért a "real time" aktiváláshoz MI töltjük be, és visszaolvassuk.
@@ -37,6 +40,8 @@ kerülhet, csak ember által, a képernyőn meghozott döntés).
 import os
 import re
 import sys
+import html
+import time
 import struct
 import ctypes
 import logging
@@ -147,6 +152,15 @@ def _setup_api():
 _API_ADD, _API_REMOVE, _API_DEFAULT = _setup_api()
 logging.debug(f"[COLOR] Modern színprofil-API: add={'OK' if _API_ADD else 'NINCS'}, "
               f"remove={'OK' if _API_REMOVE else 'NINCS'}, default={'OK' if _API_DEFAULT else 'NINCS'}")
+
+
+def _mode_hdr(display):
+    return bool((display.get('hdr') or {}).get('enabled'))
+
+
+def _mode_advanced(display):
+    """HDR vagy ACM („Advanced Color”) fut a kijelzőn."""
+    return _mode_hdr(display) or bool((display.get('hdr') or {}).get('wcg_enabled'))
 
 
 def _source_of(display):
@@ -312,9 +326,50 @@ def _get_default(display, subtype):
     return None
 
 
+def registry_active(instance, hdr=False):
+    """A registry szerint aktív profil: a lista UTOLSÓ eleme (mérve, lásd a modul fejlécét).
+    UsePerUserProfiles=1 mellett a felhasználó listája számít, különben a gépszintű."""
+    if not instance:
+        return None
+    key = f'{_ICM_ASSOC}\\{instance}'
+    value = VALUE_HDR if hdr else VALUE_SDR
+    user = _read_multi(winreg.HKEY_CURRENT_USER, key, value)
+    machine = _read_multi(winreg.HKEY_LOCAL_MACHINE, key, value)
+    lst = user if user and instance in per_user_flags() else machine or user
+    return lst[-1] if lst else None
+
+
+def per_user_flags():
+    """A monitor-példányok, ahol a felhasználó SAJÁT profil-listája érvényes
+    (UsePerUserProfiles=1). Egy frissen telepített Windowson ez az érték sehol nincs."""
+    out = []
+    try:
+        base = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _ICM_ASSOC)
+    except OSError:
+        return out
+    for guid in _subkeys(base):
+        for inst in _subkeys(winreg.OpenKey(base, guid)):
+            try:
+                if winreg.QueryValueEx(winreg.OpenKey(base, f'{guid}\\{inst}'), 'UsePerUserProfiles')[0]:
+                    out.append(f'{guid}\\{inst}'.lower())
+            except OSError:
+                continue
+    return out
+
+
+def _subkeys(key):
+    out = []
+    while True:
+        try:
+            out.append(winreg.EnumKey(key, len(out)))
+        except OSError:
+            return out
+
+
 def display_profiles(display, assocs=None):
     """Egy kijelző SDR és HDR profilja. A 'active_*' a Windows SAJÁT válasza
-    (ColorProfileGetDisplayDefault) - ha az API nincs, a registry első eleme."""
+    (ColorProfileGetDisplayDefault). A registry csak akkor szól bele, ha az API nincs meg,
+    vagy ha HDR/ACM fut (ott a „nincs profil” válasz nem tény)."""
     if assocs is None:
         assocs = all_associations()
     inst = instance_of(display.get('monitor_device_id', ''))
@@ -328,9 +383,9 @@ def display_profiles(display, assocs=None):
                 bucket.append(p)
     act_sdr = _get_default(display, CPST_SDR) if _API_DEFAULT else None
     act_hdr = _get_default(display, CPST_HDR) if _API_DEFAULT else None
-    if _API_DEFAULT is None:
-        act_sdr = sdr[0] if sdr else None
-        act_hdr = hdr[0] if hdr else None
+    if _API_DEFAULT is None or _mode_advanced(display):
+        act_sdr = act_sdr or registry_active(inst)
+        act_hdr = act_hdr or registry_active(inst, True)
     return {'instance': inst, 'sdr': sdr, 'hdr': hdr, 'active_sdr': act_sdr, 'active_hdr': act_hdr}
 
 
@@ -347,6 +402,12 @@ def orphan_associations(displays, assocs=None):
 # ============================================================================
 # Gamma (VCGT) - valós idejű betöltés
 # ============================================================================
+
+def has_tag(data, want):
+    """Van-e az ICC-fájlban a megadott (4 bájtos) tag."""
+    n = struct.unpack('>I', data[128:132])[0] if len(data) >= 132 else 0
+    return any(data[132 + i * 12:136 + i * 12] == want for i in range(min(n, 200)))
+
 
 def parse_vcgt(data):
     """Egy ICC-fájl VCGT (videokártya gamma) tagja -> [r256, g256, b256] 0..65535, vagy None.
@@ -456,11 +517,36 @@ def reset_gamma(gdi_name, why='lineáris visszaállítás'):
     return set_gamma(gdi_name, _linear_ramp(), why)
 
 
-def apply_profile_gamma(display, profile_file):
+def _load_windows_calibration(gdi, run):
+    """A Windows kijelzőkalibrálója (dccw) nem VCGT-be, hanem a saját MS00 tagjába írja a
+    görbét. Azt mi nem értelmezzük: a Windows SAJÁT betöltő-feladatát indítjuk el (ugyanaz,
+    ami bejelentkezéskor fut), és a gamma-táblát olvassuk vissza."""
+    ok, msg = reset_gamma(gdi, 'a Windows saját kalibrációs profilja előtt')
+    if not ok:
+        return ok, msg
+    if run is not None:
+        res = run(['schtasks', '/run', '/tn', CALIB_LOADER_TASK], timeout=30, ok_codes=(0, 1))
+        for _i in range(6):
+            back = display_core.read_gamma_ramp(gdi)
+            if back and not back.get('linear'):
+                return True, 'a Windows kalibrációja betöltve'
+            if getattr(res, 'returncode', 1) != 0:
+                break
+            time.sleep(0.5)
+    logging.info(f"[COLOR] A Windows kalibrációs betöltője most nem írt gamma-görbét ({gdi}).")
+    return True, 'a Windows saját kalibrációs profilja - a görbét a Windows a következő bejelentkezéskor tölti be'
+
+
+def apply_profile_gamma(display, profile_file, run=None):
     """A kijelző SDR-profiljának gamma-görbéje azonnal, bejelentkezés nélkül.
     Profil nélkül vagy VCGT nélküli profilnál LINEÁRIS tábla megy ki - különben egy korábbi
     profil görbéje a kijelzőn maradna. Ha a profil-betöltés le van tiltva, mindig lineáris.
+    HDR módban nem nyúl a gammához: a Microsoft leírása szerint a SetDeviceGammaRamp ott
+    meghatározatlan viselkedésű, az SDR-görbe a HDR-jelet torzítaná.
     Visszaad: (sikerult, leiras)."""
+    if profile_file and _mode_hdr(display):
+        logging.info(f"[COLOR] {display.get('name')} HDR módban van - az SDR-profil görbéje most nem töltődik be.")
+        return True, 'HDR módban nem alkalmazható - a HDR kikapcsolásakor töltődik be'
     gdi = display.get('gdi_name', '')
     if display_core.calibration_management() == 0:
         ok, msg = reset_gamma(gdi, 'a profil-betöltés le van tiltva')
@@ -476,11 +562,27 @@ def apply_profile_gamma(display, profile_file):
         logging.warning(f"[COLOR] A profil nem olvasható ({full}): {e}")
         return False, f'a profilfájl nem olvasható: {e}'
     ramp = parse_vcgt(data)
+    if ramp is None and has_tag(data, b'MS00'):
+        return _load_windows_calibration(gdi, run)
     if ramp is None:
         ok, msg = reset_gamma(gdi, f'{profile_file}: nincs VCGT')
         return ok, msg or 'lineáris (a profilnak nincs gamma-görbéje)'
     ok, msg = set_gamma(gdi, ramp, f'{profile_file} VCGT')
     return ok, msg or 'a profil gamma-görbéje betöltve'
+
+
+def gamma_after_hdr(display, hdr_on, run=None):
+    """A gamma-tábla a HDR be-/kikapcsolása UTÁN. A Windows az SDR-profil görbéjét csak
+    bejelentkezéskor tölti be, tehát HDR-ben a régi görbe a HDR-jelen maradhat, a HDR
+    kikapcsolása után pedig nem jön vissza. Csak akkor nyúlunk hozzá, ha van aktív
+    SDR-profil (más programok görbéjét nem bántjuk). Visszaad: (ok, leírás) vagy None."""
+    profile = display_profiles(display)['active_sdr']
+    if not profile or display_core.calibration_management() == 0:
+        return None
+    if hdr_on:
+        back = display_core.read_gamma_ramp(display.get('gdi_name', ''))
+        return reset_gamma(display.get('gdi_name', ''), 'HDR bekapcsolva') if back and not back.get('linear') else None
+    return apply_profile_gamma(dict(display, hdr={}), profile, run)
 
 
 # ============================================================================
@@ -500,7 +602,8 @@ def _ensure_per_user(instance):
 
 def _registry_assoc(instance, value, profiles):
     """Tartalék: közvetlen registry-írás (a 2026-07-31 óta bizonyítottan működő út),
-    ha a modern API nincs meg vagy a visszaolvasás nem igazolta."""
+    ha a modern API nincs meg vagy a visszaolvasás nem igazolta. A `profiles` UTOLSÓ eleme
+    lesz az aktív."""
     k = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, f'{_ICM_ASSOC}\\{instance}', 0, winreg.KEY_ALL_ACCESS)
     if profiles:
         winreg.SetValueEx(k, value, 0, winreg.REG_MULTI_SZ, profiles)
@@ -512,11 +615,13 @@ def _registry_assoc(instance, value, profiles):
     winreg.SetValueEx(k, 'UsePerUserProfiles', 0, winreg.REG_DWORD, 1)
 
 
-def activate_profile(display, profile_file, hdr=False):
+def activate_profile(display, profile_file, hdr=False, run=None):
     """Egy profil AKTIVÁLÁSA egy kijelzőn, SDR- vagy HDR-módra. Menet: modern API
     (felhasználói hatókör, alapértelmezettnek jelölve) -> VISSZAOLVASÁS a Windows saját
     lekérdezésével -> ha nem igazolt, registry-tartalék -> újra visszaolvasás. SDR-nél a
-    gamma-görbe azonnal betöltődik (valós idő). Visszaad: dict(ok, verified, via, gamma)."""
+    gamma-görbe azonnal betöltődik (valós idő). Visszaad: dict(ok, verified, via, gamma):
+    'verified' = a Windows ezt nevezi meg; 'ok' verified nélkül = a Windows nem felelt, a
+    registryben viszont ez az aktív; ha a Windows MÁST nevez meg, az bukás."""
     inst = instance_of(display.get('monitor_device_id', ''))
     slot = 'HDR' if hdr else 'SDR'
     res = {'ok': False, 'verified': False, 'via': None, 'gamma': None, 'error': ''}
@@ -527,6 +632,8 @@ def activate_profile(display, profile_file, hdr=False):
     logging.warning(f"[COLOR] {slot}-profil AKTIVÁLÁSA: '{profile_file}' -> {display.get('name')} "
                     f"({inst}); eddig aktív: {before['active_hdr' if hdr else 'active_sdr'] or 'nincs'}")
     subtype = CPST_HDR if hdr else CPST_SDR
+    want = profile_file.lower()
+    _ensure_per_user(inst)
     if _API_ADD is not None:
         luid, sid = _source_of(display)
         hr = _API_ADD(WCS_SCOPE_USER, profile_file, luid, sid, True, bool(hdr))
@@ -534,24 +641,28 @@ def activate_profile(display, profile_file, hdr=False):
         if hr == 0:
             res['via'] = 'api'
     got = _get_default(display, subtype) if _API_DEFAULT else None
-    if (got or '').lower() != profile_file.lower():
+    if (got or registry_active(inst, hdr) or '').lower() != want:
         logging.warning(f"[COLOR] A Windows aktív {slot}-profilja a hívás után: {got!r} - "
                         f"registry-tartalékra váltunk.")
         try:
             cur = display_profiles(display)['hdr' if hdr else 'sdr']
             _registry_assoc(inst, VALUE_HDR if hdr else VALUE_SDR,
-                            [profile_file] + [p for p in cur if p.lower() != profile_file.lower()])
+                            [p for p in cur if p.lower() != want] + [profile_file])
             res['via'] = 'registry'
         except OSError as e:
             res['error'] = str(e)
             logging.error(f"[COLOR] A registry-tartalék sem sikerült: {e}")
             return res
-        got = _get_default(display, subtype) if _API_DEFAULT else profile_file
-    _ensure_per_user(inst)
-    res['verified'] = (got or '').lower() == profile_file.lower()
-    res['ok'] = res['verified'] or res['via'] == 'registry'
+        got = _get_default(display, subtype) if _API_DEFAULT else None
+    in_registry = registry_active(inst, hdr)
+    res['verified'] = (got or '').lower() == want
+    res['ok'] = res['verified'] or (not got and (in_registry or '').lower() == want)
+    if not res['ok']:
+        res['error'] = f"a Windows továbbra is ezt mutatja aktívnak: {got or in_registry or 'nincs profil'}"
+        logging.error(f"[COLOR] {slot}-aktiválás SIKERTELEN: {res['error']}")
+        return res
     if not hdr:
-        g_ok, g_msg = apply_profile_gamma(display, profile_file)
+        g_ok, g_msg = apply_profile_gamma(display, profile_file, run)
         res['gamma'] = g_msg
         res['gamma_ok'] = g_ok
     logging.info(f"[COLOR] {slot}-aktiválás eredménye: ok={res['ok']} igazolva={res['verified']} "
@@ -591,45 +702,67 @@ def _remove_from_instance(instance, profile_file=None, hdr=None):
     return removed
 
 
+def _remove_live(display, names, hdr):
+    """Profilok leszedése egy CSATLAKOZTATOTT kijelzőről a modern API-val - ettől a képen is
+    azonnal megszűnik a hatásuk. A puszta registry-törlésről a Windows nem értesül."""
+    if _API_REMOVE is None:
+        return
+    luid, sid = _source_of(display)
+    for p in names:
+        for scope in (WCS_SCOPE_USER, WCS_SCOPE_SYSTEM):
+            hr = _API_REMOVE(scope, p, luid, sid, bool(hdr))
+            logging.debug(f"[COLOR] ColorProfileRemoveDisplayAssociation({scope}, {p}) hr={_hr(hr)}")
+
+
 def clear_slot(display, hdr=False):
     """Egy kijelző SDR- vagy HDR-profiljának LEVÉTELE (-> Windows alapértelmezés).
     Modern API-val minden társított profilt leszed, majd registryből is kitakarít
-    (mindkét gyökér), végül SDR-nél lineárisra állítja a gammát. Visszaad: (ok, leírás)."""
+    (mindkét gyökér), végül SDR-nél lineárisra állítja a gammát.
+    Visszaad: dict(ok, error, gamma, gamma_ok)."""
+    res = {'ok': False, 'error': '', 'gamma': '', 'gamma_ok': True}
     inst = instance_of(display.get('monitor_device_id', ''))
     if not inst:
-        return False, 'A monitor azonosítója nem értelmezhető.'
+        res['error'] = 'A monitor azonosítója nem értelmezhető.'
+        return res
     cur = display_profiles(display)
     names = cur['hdr'] if hdr else cur['sdr']
     act = cur['active_hdr'] if hdr else cur['active_sdr']
     if act and act not in names:
         names = [act] + names
     logging.warning(f"[COLOR] {'HDR' if hdr else 'SDR'}-profil LEVÉTELE: {display.get('name')} ({inst}) - {names or 'nincs'}")
-    if _API_REMOVE is not None:
-        luid, sid = _source_of(display)
-        for p in names:
-            for scope in (WCS_SCOPE_USER, WCS_SCOPE_SYSTEM):
-                hr = _API_REMOVE(scope, p, luid, sid, bool(hdr))
-                logging.debug(f"[COLOR] ColorProfileRemoveDisplayAssociation({scope}, {p}) hr={_hr(hr)}")
+    _remove_live(display, names, hdr)
     _remove_from_instance(inst, None, hdr)
     after = display_profiles(display)
     left = after['active_hdr'] if hdr else after['active_sdr']
-    gamma = ''
+    left = left or ', '.join(after['hdr'] if hdr else after['sdr'])
     if not hdr:
-        _ok, gamma = apply_profile_gamma(display, None)
+        res['gamma_ok'], res['gamma'] = apply_profile_gamma(display, None)
     if left:
-        logging.error(f"[COLOR] A levétel után a Windows még mindig ezt mutatja aktívnak: {left}")
-        return False, f'a Windows még mindig ezt mutatja: {left}'
-    return True, gamma
+        logging.error(f"[COLOR] A levétel után a Windows még mindig ezt mutatja: {left}")
+        res['error'] = f'a Windows még mindig ezt mutatja: {left}'
+    res['ok'] = not left
+    return res
 
 
-def remove_all_associations(reason):
+def remove_all_associations(reason, displays=()):
     """MINDEN kijelző-társítás törlése (minden példány, SDR+HDR, HKCU+HKLM). A profil-
-    betöltés tiltása és a gyári visszaállítás közös lépése. Visszaad: a törölt tételek."""
+    betöltés tiltása és a gyári visszaállítás közös lépése. A csatlakoztatott kijelzőkről
+    (`displays`) előbb az API szedi le őket, hogy a kép is azonnal kövesse.
+    Visszaad: a törölt tételek."""
     removed = []
-    insts = sorted({a['instance'] for a in all_associations()})
-    logging.warning(f"[COLOR] ÖSSZES kijelző-társítás törlése ({reason}): {len(insts)} példány")
+    assocs = all_associations()
+    insts = sorted({a['instance'] for a in assocs})
+    logging.warning(f"[COLOR] ÖSSZES kijelző-társítás törlése ({reason}): "
+                    f"{[(a['instance'], a['value'], a['profiles']) for a in assocs]}")
+    for d in displays:
+        cur = display_profiles(d, assocs)
+        removed.extend(f"{d.get('name')}: {p}" for p in cur['sdr'] + cur['hdr'])
+        _remove_live(d, cur['sdr'], False)
+        _remove_live(d, cur['hdr'], True)
+    live = {instance_of(d.get('monitor_device_id', '')) for d in displays}
     for inst in insts:
-        removed.extend(_remove_from_instance(inst))
+        rest = _remove_from_instance(inst)
+        removed.extend(rest if inst not in live else [])
     return removed
 
 
@@ -644,10 +777,16 @@ def associations_left(reason):
 
 
 def remove_orphans(displays):
+    """A nem csatlakoztatott monitor-példányok társításai. Visszaad: (törölt, megmaradt) -
+    a verdikt a visszaolvasás."""
     removed = []
     for inst in sorted({a['instance'] for a in orphan_associations(displays)}):
         removed.extend(_remove_from_instance(inst))
-    return removed
+    left = [f"{a['root']} {a['instance']} {'HDR' if a['hdr'] else 'SDR'}: {', '.join(a['profiles'])}"
+            for a in orphan_associations(displays)]
+    if left:
+        logging.error(f"[COLOR] A javítás után is maradt {len(left)} árva társítás: {left}")
+    return removed, left
 
 
 # ============================================================================
@@ -658,15 +797,69 @@ def install_profile(src_path):
     return display_core.install_profile(src_path)
 
 
-def delete_profile(profile_file):
-    """Egy profilfájl TÖRLÉSE: előbb minden kijelző minden társításából kivesszük (árva
-    hivatkozás ne maradjon), aztán a fájl megy. Windows-gyári fájlt is enged (1. elv:
-    ami töröl, az töröl) - a felület külön figyelmeztet rá. Visszaad: (ok, uzenet)."""
+def _unregister_profile(profile_file):
+    """A törlendő fájlra mutató RegisteredProfiles bejegyzések: a Windows saját gépszintű
+    bejegyzése gyári értékre áll, a többi törlődik. Enélkül a törlés maga gyártana „törött
+    regisztrációt”, amitől a Windows színkezelő hívásai hibára futnak."""
+    want = profile_file.lower()
+    for root, rname in ((winreg.HKEY_CURRENT_USER, 'HKCU'), (winreg.HKEY_LOCAL_MACHINE, 'HKLM')):
+        try:
+            k = winreg.OpenKey(root, _ICM_REGISTERED)
+        except OSError:
+            continue
+        hits, i = [], 0
+        while True:
+            try:
+                name, val, _t = winreg.EnumValue(k, i)
+            except OSError:
+                break
+            i += 1
+            if isinstance(val, str) and os.path.basename(val).lower() == want:
+                hits.append(name)
+        for name in hits:
+            default = REGISTERED_DEFAULTS.get(name.lower()) if rname == 'HKLM' else None
+            if default and str(default[1]).lower() == want:
+                default = None          # magát a Windows alapfájlját törlik
+            logging.warning(f"[COLOR] RegisteredProfiles {rname}\\{name} a törlendő fájlra mutat -> "
+                            f"{default[1] if default else 'TÖRLÉS'}")
+            try:
+                w = winreg.OpenKey(root, _ICM_REGISTERED, 0, winreg.KEY_SET_VALUE)
+                if default:
+                    winreg.SetValueEx(w, name, 0, default[0], default[1])
+                else:
+                    winreg.DeleteValue(w, name)
+            except OSError as e:
+                logging.error(f"[COLOR] A regisztráció nem módosítható ({rname} {name}): {e}")
+
+
+def delete_profile(profile_file, displays=()):
+    """Egy profilfájl TÖRLÉSE: előbb minden kijelző minden társításából és a regisztrált
+    profilok közül kivesszük (árva hivatkozás ne maradjon), aztán a fájl megy. Ha egy
+    csatlakoztatott kijelző (`displays`) épp ezen a profilon futott, a gamma-görbéje is
+    lekerül. Windows-gyári fájlt is enged (1. elv: ami töröl, az töröl) - a felület külön
+    figyelmeztet rá. Visszaad: (ok, uzenet) - az üzenet sikernél figyelmeztetés."""
+    if not profile_file or os.path.basename(profile_file) != profile_file:
+        logging.error(f"[COLOR] A törlés megtagadva, ez nem egy profilfájl neve: {profile_file!r}")
+        return False, f'érvénytelen fájlnév: {profile_file!r}'
     full = os.path.join(display_core.color_directory(), profile_file)
     logging.warning(f"[COLOR] Profilfájl TÖRLÉSE: {full} (Windows-gyári: "
                     f"{is_windows_file(full) if os.path.exists(full) else '?'})")
+    want, warn = profile_file.lower(), ''
+    affected = []
+    for d in displays:
+        cur = display_profiles(d)
+        for hdr, key in ((False, 'sdr'), (True, 'hdr')):
+            names = [p for p in cur[key] if p.lower() == want]
+            _remove_live(d, names, hdr)
+            if names and not hdr:
+                affected.append(d)
     for inst in sorted({a['instance'] for a in all_associations()}):
         _remove_from_instance(inst, profile_file)
+    _unregister_profile(profile_file)
+    for d in affected:
+        g_ok, g_msg = apply_profile_gamma(d, display_profiles(d)['active_sdr'])
+        if not g_ok:
+            warn = f"{d.get('name')}: a gamma-görbe nem állt vissza ({g_msg})"
     ctypes.set_last_error(0)
     ok = _mscms.UninstallColorProfileW(None, profile_file, True)
     err = ctypes.get_last_error()
@@ -680,7 +873,7 @@ def delete_profile(profile_file):
     if os.path.exists(full):
         return False, 'a fájl a törlés után is megvan'
     logging.info(f"[COLOR] Törölve: {profile_file}")
-    return True, ''
+    return True, warn
 
 
 # ============================================================================
@@ -703,10 +896,10 @@ def set_profile_loading(enabled, run, displays):
     if not ok:
         return out
     if enabled:
-        if guard_installed(run, PROFILE_GUARD):
+        if guard_installed(run, PROFILE_GUARD) is not False:
             out['guard_ok'] = remove_guard(run, PROFILE_GUARD)
         return out
-    out['removed'] = remove_all_associations('a profil-betöltés letiltása')
+    out['removed'] = remove_all_associations('a profil-betöltés letiltása', displays)
     out['left'] = associations_left('a profil-betöltés letiltása')
     for d in displays:
         g_ok, g_msg = reset_gamma(d.get('gdi_name', ''), 'profil-betöltés letiltva')
@@ -727,14 +920,22 @@ def set_profile_loading(enabled, run, displays):
 # A regisztráló/eltávolító/állapot-logika KÖZÖS (install_guard/remove_guard/guard_installed):
 # két másolat ennek a projektnek a legrégebbi visszatérő hibája.
 
+# A SZKRIPTEK HELYE (2026-12-23): `%ProgramFiles%\DriverVarazslo`, nem a `C:\DriverVarazslo`.
+#   - A `C:\` alatt létrehozott mappát alapból MINDEN bejelentkezett felhasználó írhatja (mérve:
+#     `NT AUTHORITY\Authenticated Users:(M)`), a profil-zár pedig SYSTEM-ként fut: egy sima
+#     felhasználó a szkript átírásával rendszerjogot kapott volna az ügyfél gépén.
+#   - A `C:\DriverVarazslo` kiürítése (a szerviz végén megszokott) nem öli meg a zárat.
+# A SYSTEM-zár naplója ugyanezért a szkript mellett van; az ACM-záré, amit a sima felhasználó
+# ír, az adatmappában. A régi helyről a Kijelző nézet megnyitása költözteti át (refresh_guard).
+
 # A zár-szkript minden bejelentkezéskor lefut, és minden kijelzőn, ahol az ACM BE van (és
 # nem HDR módban), kikapcsolja. A C# a win32.py struktúráit tükrözi: PATH_INFO = 72 bájt,
 # a target LUID a 20., a target id a 28. bájton (ctypes-szal lemérve 2026-09-22).
 ACM_GUARD_PS = r'''
 $ErrorActionPreference = 'Continue'
-$log = Join-Path $PSScriptRoot 'color_guard.log'
+$log = '__LOG__'
 function W($m) { try { if ((Test-Path $log) -and ((Get-Item $log).Length -gt 65536)) { Remove-Item $log -Force }
-  Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $env:USERNAME + ' ' + $m) } catch {} }
+  Add-Content -Path $log -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $env:USERNAME + ' ' + $m) } catch {} }
 $src = @"
 using System; using System.Runtime.InteropServices;
 public static class DvAcmGuard {
@@ -771,14 +972,15 @@ try { Add-Type -TypeDefinition $src -ErrorAction Stop; W ([DvAcmGuard]::Run()) }
 
 # A profil-zár SYSTEM-ként fut minden bejelentkezéskor: (1) ha a CalibrationManagementEnabled
 # nem 0 (pl. a dccw visszaállította 1-re), újra 0; (2) minden kijelző-társítás (SDR+HDR)
-# törlése HKLM-ből ÉS minden bejelentkezett felhasználó hive-jából (HKEY_USERS\S-1-5-21-*).
+# törlése HKLM-ből ÉS minden bejelentkezett felhasználó hive-jából (HKEY_USERS: S-1-5-21-* a
+# helyi/tartományi/Microsoft-fiók, S-1-12-1-* a munkahelyi (Entra ID) fiók).
 # Minden törlést NÉVVEL naplóz (profile_guard.log) - rombolás, a "hova tűnt a profilom?"
 # kérdésre ez a válasz.
 PROFILE_GUARD_PS = r'''
 $ErrorActionPreference = 'Continue'
-$log = Join-Path $PSScriptRoot 'profile_guard.log'
+$log = '__LOG__'
 function W($m) { try { if ((Test-Path $log) -and ((Get-Item $log).Length -gt 65536)) { Remove-Item $log -Force }
-  Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) } catch {} }
+  Add-Content -Path $log -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) } catch {} }
 $cal = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM\Calibration'
 try {
   $cur = (Get-ItemProperty -Path $cal -Name 'CalibrationManagementEnabled' -ErrorAction SilentlyContinue).CalibrationManagementEnabled
@@ -789,7 +991,7 @@ try {
   }
 } catch { W ("HIBA (CalibrationManagementEnabled): " + $_.Exception.Message) }
 $roots = @('HKLM:\SOFTWARE')
-Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[0-9-]+$' } |
+Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[0-9-]+$' } |
   ForEach-Object { $roots += ('Registry::HKEY_USERS\' + $_.PSChildName + '\SOFTWARE') }
 $n = 0
 foreach ($r in $roots) {
@@ -819,15 +1021,38 @@ PROFILE_GUARD = {'task': 'DriverVarazsloProfileGuard', 'script': 'profile_guard.
                  'label': 'profil-zár'}
 
 
+def _guard_dir():
+    """A zár-szkriptek mappája: csak rendszergazda írhatja (a Program Files jogai öröklődnek)."""
+    return os.path.join(os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles') or r'C:\Program Files',
+                        'DriverVarazslo')
+
+
+def guard_script_path(g):
+    return os.path.join(_guard_dir(), g['script'])
+
+
+def guard_log_path(g):
+    return os.path.join(_guard_dir() if g['principal'] == 'system' else _app_data_dir(), g['log'])
+
+
+def guard_script_text(g):
+    return g['ps'].strip().replace('__LOG__', guard_log_path(g).replace("'", "''")) + '\n'
+
+
 def guard_installed(run, g):
-    """Él-e a zár ütemezett feladata. schtasks /query - gyors (nem PowerShell)."""
+    """Él-e a zár ütemezett feladata: True / False / None (nem lekérdezhető, pl. időtúllépés).
+    schtasks /query - gyors (nem PowerShell)."""
     res = run(['schtasks', '/query', '/tn', g['task']], timeout=20, ok_codes=(0, 1))
-    return getattr(res, 'returncode', 1) == 0
+    rc = getattr(res, 'returncode', 1)
+    if rc not in (0, 1):
+        logging.warning(f"[COLOR] A(z) {g['label']} állapota nem kérdezhető le (kód: {rc}).")
+        return None
+    return rc == 0
 
 
 def guard_last_line(g):
     try:
-        with open(os.path.join(_app_data_dir(), g['log']), 'r', encoding='utf-8', errors='replace') as fh:
+        with open(guard_log_path(g), 'r', encoding='utf-8-sig', errors='replace') as fh:
             lines = [l.strip() for l in fh if l.strip()]
         return lines[-1] if lines else ''
     except OSError:
@@ -860,42 +1085,46 @@ def guard_action(path, build=None):
 def refresh_guard(run, g):
     """Egy élő feladatú, de hibás zár javítása - a felhasználónak nem kell ki-be kapcsolnia:
     hiányzó szkript (2026-12-23: a felhasználó kiürítette a C:\\DriverVarazslo mappát, a feladat
-    0-s kóddal futott tovább, de nem csinált semmit), vagy a 2026-11-29 előtti, ablakot villantó
+    0-s kóddal futott tovább, de nem csinált semmit), egy korábbi verzió szkriptje, a régi
+    (bárki által írható) mappára mutató feladat, vagy a 2026-11-29 előtti, ablakot villantó
     `powershell.exe` akció. A Kijelző nézet betöltésekor fut. Visszatérés: True, ha javítottuk."""
-    script = os.path.join(_app_data_dir(), g['script'])
-    if not os.path.exists(script):
-        logging.warning(f"[COLOR] A(z) {g['label']} feladata él, de a szkriptje hiányzik ({script}) - újratelepítés.")
-        ok, msg = install_guard(run, g)
-        if not ok:
-            logging.warning(f"[COLOR] A(z) {g['label']} újratelepítése nem sikerült: {msg}")
-        return ok
-    res = run(['schtasks', '/query', '/tn', g['task'], '/xml'], timeout=20, ok_codes=(0, 1))
-    xml = getattr(res, 'stdout', '') or ''
-    if getattr(res, 'returncode', 1) != 0 or '<Command>' not in xml:
-        return False
-    cmd = re.search(r'<Command>([^<]*)</Command>', xml)
-    if not cmd or 'conhost' in cmd.group(1).lower():
-        return False
-    exe, _args = guard_action(os.path.join(_app_data_dir(), g['script']))
-    if exe != 'conhost.exe':
-        return False
-    logging.info(f"[COLOR] A(z) {g['label']} feladata ablakot villant ({cmd.group(1)}) - átírás "
-                 f"ablak nélküli (conhost --headless) indításra.")
+    path = guard_script_path(g)
+    why = ''
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as fh:
+            if fh.read() != guard_script_text(g):
+                why = 'a szkript egy korábbi változat'
+    except (OSError, ValueError) as e:
+        why = f'a szkript nincs a helyén ({e})'
+    if not why:
+        res = run(['schtasks', '/query', '/tn', g['task'], '/xml'], timeout=20, ok_codes=(0, 1))
+        xml = getattr(res, 'stdout', '') or ''
+        cmd = re.search(r'<Command>([^<]*)</Command>', xml)
+        if getattr(res, 'returncode', 1) != 0 or not cmd:
+            return False
+        args = re.search(r'<Arguments>([^<]*)</Arguments>', xml)
+        have = (html.unescape(cmd.group(1)).strip().lower(), html.unescape(args.group(1) if args else '').strip().lower())
+        want = tuple(x.lower() for x in guard_action(path))
+        if have == want:
+            return False
+        why = f'a feladat mást indít: {have}'
+    logging.warning(f"[COLOR] A(z) {g['label']} javítása: {why} - újratelepítés.")
     ok, msg = install_guard(run, g)
     if not ok:
-        logging.warning(f"[COLOR] A(z) {g['label']} átírása nem sikerült: {msg}")
+        logging.warning(f"[COLOR] A(z) {g['label']} újratelepítése nem sikerült: {msg}")
     return ok
 
 
 def install_guard(run, g):
-    """Egy zár telepítése: szkript az adatmappába + bejelentkezéskor futó ütemezett feladat.
+    """Egy zár telepítése: szkript a védett mappába + bejelentkezéskor futó ütemezett feladat.
     Tartós rendszerváltozás, ezért a nézet mindig kiírja, hogy él, és a gyári visszaállítás
     eltávolítja. Visszaad: (ok, uzenet)."""
-    path = os.path.join(_app_data_dir(), g['script'])
+    path = guard_script_path(g)
     logging.warning(f"[COLOR] {g['label'].upper()} TELEPÍTÉSE: {path} + ütemezett feladat '{g['task']}'.")
     try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'w', encoding='utf-8-sig', newline='\r\n') as fh:
-            fh.write(g['ps'].strip() + '\n')
+            fh.write(guard_script_text(g))
     except OSError as e:
         logging.error(f"[COLOR] A zár-szkript nem írható: {e}")
         return False, f'a szkript nem írható: {e}'
@@ -929,24 +1158,41 @@ def install_guard(run, g):
     res = run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], timeout=60)
     out = (getattr(res, 'stdout', '') or '').strip()
     logging.info(f"[COLOR] {g['label']} regisztráció kimenete: {out[:400]}")
-    if not guard_installed(run, g):
-        logging.error(f"[COLOR] A(z) {g['label']} feladata a regisztráció után NEM létezik: {out[:400]} "
+    if not guard_installed(run, g) or 'REG:' not in out:
+        # A 'REG:' is kell: egy KORÁBBI feladat ott lehet akkor is, ha a mostani regisztráció elbukott.
+        logging.error(f"[COLOR] A(z) {g['label']} feladatának regisztrációja nem sikerült: {out[:400]} "
                       f"{(getattr(res, 'stderr', '') or '')[:300]}")
         return False, 'az ütemezett feladat nem jött létre (részletek a naplóban)'
+    _remove_file(os.path.join(_app_data_dir(), g['script']))      # a 2026-12-23 előtti hely
     return True, ('SYSTEM-ként, minden bejelentkezéskor' if 'REG:system' in out
                   else 'minden felhasználóra' if 'REG:minden' in out else 'az aktuális felhasználóra')
 
 
-def remove_guard(run, g):
-    path = os.path.join(_app_data_dir(), g['script'])
-    logging.warning(f"[COLOR] {g['label'].upper()} ELTÁVOLÍTÁSA: '{g['task']}' + {path}")
-    run(['schtasks', '/delete', '/tn', g['task'], '/f'], timeout=30, ok_codes=(0, 1))
+def _remove_file(path):
     try:
         if os.path.exists(path):
+            logging.info(f"[COLOR] Törlés: {path}")
             os.remove(path)
     except OSError as e:
         logging.warning(f"[COLOR] {path} nem törölhető: {e}")
-    return not guard_installed(run, g)
+
+
+def remove_guard(run, g):
+    path = guard_script_path(g)
+    logging.warning(f"[COLOR] {g['label'].upper()} ELTÁVOLÍTÁSA: '{g['task']}' + {path}; "
+                    f"a naplója utolsó sora: {guard_last_line(g) or '-'}")
+    run(['schtasks', '/delete', '/tn', g['task'], '/f'], timeout=30, ok_codes=(0, 1))
+    if guard_installed(run, g) is not False:
+        return False                # a feladat él: a szkriptje nélkül némán nem csinálna semmit
+    _remove_file(path)
+    _remove_file(os.path.join(_app_data_dir(), g['script']))
+    if g['principal'] == 'system':
+        _remove_file(guard_log_path(g))
+    try:
+        os.rmdir(_guard_dir())      # csak akkor megy, ha üres (a másik zár ott lehet)
+    except OSError as e:
+        logging.debug(f"[COLOR] A zár-mappa marad: {e}")
+    return True
 
 
 # Az ACM-zár régi nevű belépési pontjai (a mixin és a gyári visszaállítás ezeket hívja).
@@ -968,8 +1214,8 @@ def remove_acm_guard(run):
 
 def enforce_acm_off(displays, reason):
     """Minden kijelzőn kikapcsolja az ACM-et, ahol be van (HDR módot kihagyva).
-    Visszaad: a kikapcsolt kijelzők nevei."""
-    done = []
+    Visszaad: (a kikapcsolt kijelzők nevei, ahol NEM sikerült)."""
+    done, failed = [], []
     for d in displays:
         h = d.get('hdr') or {}
         if not h.get('wcg_enabled') or h.get('enabled'):
@@ -979,9 +1225,8 @@ def enforce_acm_off(displays, reason):
             continue
         logging.warning(f"[COLOR] ACM kikapcsolása ({reason}): {d.get('name')}")
         ok, _st = display_core.set_acm(aid, tid, False)
-        if ok:
-            done.append(d.get('name'))
-    return done
+        (done if ok else failed).append(d.get('name'))
+    return done, failed
 
 
 # ============================================================================
@@ -1092,6 +1337,7 @@ def factory_reset_plan(run, displays):
         'printer_files': [{'file': p['file'], 'desc': p.get('desc') or p['file']}
                           for p in added if p['kind'] == 'printer'],
         'kept_windows': [p['file'] for p in lib if p['windows']],
+        'per_user': per_user_flags(),
         'registered': [f"{r[0]} RegisteredProfiles\\{r[1]} "
                        f"({'visszaállítás' if r[3] == 'set' else 'törlés'})" for r in _registered_changes()],
         'calibration': display_core.calibration_management(),
@@ -1145,9 +1391,15 @@ def factory_reset(run, displays, delete_printer_profiles=True, log=None):
     # 1) Élő kijelző-állapot: HDR ki, ACM ki (a Windows telepítés utáni állapota).
     def _live():
         out = []
+        if not displays:
+            errors.append('egyetlen kijelző sem olvasható - a HDR és az automatikus színkezelés állapota ismeretlen')
+            return 'NEM ellenőrizhető'
         for d in displays:
             aid, tid = display_core.find_display_target(d['adapter_low'], d['adapter_high'], d['target_id'])
             if aid is None:
+                errors.append(f"{d.get('name')}: a kijelző közben eltűnt - a HDR és az automatikus színkezelés "
+                              f"állapota ismeretlen")
+                out.append(f"{d.get('name')} NEM ellenőrizhető")
                 continue
             h = d.get('hdr') or {}
             if h.get('enabled'):
@@ -1168,7 +1420,7 @@ def factory_reset(run, displays, delete_printer_profiles=True, log=None):
     #    profil-zárnak a 6. lépés ELŐTT kell mennie: különben a következő bejelentkezéskor
     #    visszatiltaná a profil-betöltést, amit a visszaállítás épp engedélyez.
     def _unguard(g, installed):
-        if not installed:
+        if installed is False:      # a None (nem lekérdezhető) NEM „nincs zár”: megpróbáljuk levenni
             return ''
         if remove_guard(run, g):
             return 'eltávolítva'
@@ -1179,31 +1431,19 @@ def factory_reset(run, displays, delete_printer_profiles=True, log=None):
 
     # 3) Minden kijelző-társítás (élő és árva példányok, SDR+HDR, HKCU+HKLM).
     def _assocs():
-        n = len(remove_all_associations('gyári visszaállítás'))
+        n = len(remove_all_associations('gyári visszaállítás', displays))
         left = associations_left('gyári visszaállítás')
         if left:
             errors.append('nem törölhető profil-társítás: ' + '; '.join(left))
+        for inst in per_user_flags():      # friss Windowson nincs ilyen érték: a gépszintű lista érvényes
+            logging.warning(f"[COLOR-RESET] UsePerUserProfiles TÖRLÉSE: HKCU {inst}")
+            winreg.DeleteValue(winreg.OpenKey(winreg.HKEY_CURRENT_USER, f'{_ICM_ASSOC}\\{inst}', 0,
+                                              winreg.KEY_SET_VALUE), 'UsePerUserProfiles')
         return f"{n} törölve" + (f", {len(left)} MARADT" if left else '')
     step('Profil-társítások', _assocs)
 
-    # 4) Hozzáadott profilfájlok (a Windows sajátjai maradnak - az a gyári állapot).
-    def _files():
-        n, fails = 0, []
-        items = plan['files'] + (plan['printer_files'] if delete_printer_profiles else [])
-        for p in items:
-            ok, msg = delete_profile(p['file'])
-            if ok:
-                n += 1
-            else:
-                fails.append(f"{p['file']} ({msg})")
-        if fails:
-            errors.append('nem törölhető profilfájl: ' + '; '.join(fails))
-        kept = '' if delete_printer_profiles or not plan['printer_files'] else \
-            f", {len(plan['printer_files'])} nyomtató-profil a döntésed szerint megmaradt"
-        return f"{n} fájl törölve{kept}"
-    step('Profilfájlok', _files)
-
-    # 5) Regisztrált profilok gyári értékre.
+    # 4) Regisztrált profilok gyári értékre (a fájlok ELŐTT: a delete_profile a törlendő fájlra
+    #    mutató bejegyzést maga is rendezi, és akkor ez a lépés nem tudná kiírni).
     def _registered():
         n = 0
         for rname, name, cur, action in _registered_changes():
@@ -1220,11 +1460,30 @@ def factory_reset(run, displays, delete_printer_profiles=True, log=None):
         return f'{n} bejegyzés gyári értékre' if n else ''
     step('Regisztrált profilok', _registered)
 
+    # 5) Hozzáadott profilfájlok (a Windows sajátjai maradnak - az a gyári állapot).
+    def _files():
+        n, fails = 0, []
+        items = plan['files'] + (plan['printer_files'] if delete_printer_profiles else [])
+        for p in items:
+            ok, msg = delete_profile(p['file'])
+            if ok:
+                n += 1
+            else:
+                fails.append(f"{p['file']} ({msg})")
+        if fails:
+            errors.append('nem törölhető profilfájl: ' + '; '.join(fails))
+        kept = '' if delete_printer_profiles or not plan['printer_files'] else \
+            f", {len(plan['printer_files'])} nyomtató-profil a döntésed szerint megmaradt"
+        return f"{n} fájl törölve{kept}"
+    step('Profilfájlok', _files)
+
     # 6) Profil-betöltés engedélyezve + a kalibráló alapértéke + a Windows gamma-betöltője.
     def _calib():
         k = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, _ICM_CALIB, 0, winreg.KEY_ALL_ACCESS)
         winreg.SetValueEx(k, 'DisplayCalibrator', 0, winreg.REG_SZ, DISPLAY_CALIBRATOR_DEFAULT)
-        run(['schtasks', '/change', '/tn', CALIB_LOADER_TASK, '/enable'], timeout=30, ok_codes=(0, 1))
+        res = run(['schtasks', '/change', '/tn', CALIB_LOADER_TASK, '/enable'], timeout=30, ok_codes=(0, 1))
+        if getattr(res, 'returncode', 1) != 0:
+            errors.append('a Windows gamma-betöltő feladata (Calibration Loader) nem engedélyezhető')
         ok, _prev = display_core.set_calibration_management(True)     # visszaolvasással
         before = plan['calibration'] if plan['calibration'] is not None else 'nincs beállítva'
         if not ok:
@@ -1261,15 +1520,18 @@ def factory_reset(run, displays, delete_printer_profiles=True, log=None):
         for n in keys:
             logging.warning(f"[COLOR-RESET] Éjszakai fény beállítás TÖRLÉSE: HKCU\\{_CLOUDSTORE_CURRENT}\\{n}")
             _delete_tree(winreg.HKEY_CURRENT_USER, f'{_CLOUDSTORE_CURRENT}\\{n}')
+        if _night_light_keys():
+            errors.append('az éjszakai fény beállításai nem törölhetők')
+            return 'NEM sikerült'
         return f'{len(keys)} beállítás-kulcs törölve (kijelentkezés után él)' if keys else ''
     step('Éjszakai fény', _night)
 
     def _filters():
-        if _color_filter_state() is None:
+        if not _color_filter_state():
             return ''
         k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _COLOR_FILTER_KEY, 0, winreg.KEY_SET_VALUE)
         winreg.SetValueEx(k, 'Active', 0, winreg.REG_DWORD, 0)
-        return 'kikapcsolva'
+        return 'kikapcsolva' if _color_filter_state() == 0 else 'NEM sikerült'
     step('Színszűrők', _filters)
 
     logging.warning(f"[COLOR-RESET] KÉSZ - {len(done)} lépés, {len(errors)} hiba: {errors}")

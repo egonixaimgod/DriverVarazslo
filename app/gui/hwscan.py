@@ -16,6 +16,7 @@ import traceback
 import queue
 from collections import Counter
 from app.common import _ps_quote, _app_data_dir
+from app import dlprogress_core
 from app import dupdrivers_core
 from app import storeapps_core
 from app import wusettings_core
@@ -4004,12 +4005,15 @@ try {
                         attempt += 1
                         if self._check_cancel():
                             return
+                        letoltes = dlprogress_core.card(self.emit, name)
                         try:
                             logging.debug(f"[CATALOG_INSTALL] Letöltés ({attempt}/{attempt_budget}): {url[:80]}...")
                             req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
                             with urllib.request.urlopen(req, context=ssl_ctx, timeout=120) as resp, open(cab_path, 'wb') as f:
                                 expected_len = resp.headers.get('Content-Length')
-                                shutil.copyfileobj(resp, f)
+                                dlprogress_core.copy_stream(
+                                    resp, f, lambda d, t, m=letoltes: m('download', d, t),
+                                    int(expected_len) if expected_len and expected_len.isdigit() else None)
                             got_len = os.path.getsize(cab_path)
                             if expected_len and expected_len.isdigit() and got_len != int(expected_len):
                                 raise IOError(f"csonka letöltés: {got_len}/{expected_len} byte jött le")
@@ -4027,6 +4031,7 @@ try {
                             # újraletöltés a gyógyszer, nem a végleges hiba.
                             if os.path.isdir(ext_path):
                                 shutil.rmtree(ext_path, ignore_errors=True)   # előző kör maradéka
+                            letoltes.note('extract')
                             os.makedirs(ext_path, exist_ok=True)
                             exp_res = self._run(['expand', cab_path, '-F:*', ext_path])
                             if not exp_res or exp_res.returncode != 0:
@@ -4046,6 +4051,7 @@ try {
                             pkg_ok = True
                             break
                         except Exception as e:
+                            letoltes.close()      # a várakozás alatt ne álljon kint a félbemaradt sáv
                             last_err = e
                             logging.warning(f"[CATALOG_INSTALL] Letöltési/kicsomagolási hiba ({name}, {attempt}/{attempt_budget}): {e}")
                             try:
@@ -4132,6 +4138,8 @@ try {
                             if attempt < attempt_budget:
                                 self.emit('task_progress', {'task': task_id, 'log': f'  ↻ {name} letöltése megszakadt ({e}) - újrapróbálás ({attempt + 1}/{attempt_budget})...'})
                                 time.sleep(3)
+                        finally:
+                            letoltes.close()
                     if not pkg_ok:
                         # A LETÖLTÉS bukása nem "rossz csomag" - itt nincs értelme a következő
                         # jelöltnek (a hálózat a hibás), ezért az eredeti viselkedés marad.

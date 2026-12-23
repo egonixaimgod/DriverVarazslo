@@ -10,7 +10,9 @@ from unittest import mock
 
 import tests  # noqa: F401
 from tests.catalog_stub import quiet
+from tests.fake_winreg import FakeWinreg
 from app import colormgmt_core as cm, display_core as dc
+from app.common import CommandResult
 from app.gui import display as gd
 
 
@@ -128,7 +130,7 @@ class FactoryResetErrorsTest(unittest.TestCase):
     def _reset(self, good):
         quiet()
         patches = [
-            mock.patch.object(cm, 'winreg', mock.MagicMock()),
+            mock.patch.object(cm, 'winreg', FakeWinreg()),
             mock.patch.object(cm, 'factory_reset_plan', return_value=dict(self.PLAN)),
             mock.patch.object(cm, '_registered_changes', return_value=[]),
             mock.patch.object(cm, '_datastore_changes', return_value=[]),
@@ -146,7 +148,7 @@ class FactoryResetErrorsTest(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        return cm.factory_reset(lambda *a, **k: None, self.DISP)
+        return cm.factory_reset(lambda *a, **k: CommandResult(0, '', ''), self.DISP)
 
     def test_every_failure_is_an_error(self):
         errs = ' | '.join(self._reset(good=False)['errors'])

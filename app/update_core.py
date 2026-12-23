@@ -313,7 +313,7 @@ def _raw_build(attempts=UPDATE_CHECK_ATTEMPTS):
     return None
 
 
-def stage_update(log, exe_url=None, expect_build=None):
+def stage_update(log, exe_url=None, expect_build=None, progress_cb=None):
     """Az új exe letöltése + a cserét végző .bat előkészítése. Visszatérés: a .bat
     útvonala (a futtatás a hívóé: launch_update_and_exit). Hibánál kivételt dob.
 
@@ -363,7 +363,7 @@ def stage_update(log, exe_url=None, expect_build=None):
     # időkorláttal (a bootstrapperhez képest is), lassú gépet/hálózatot feltételezve.
     common.download_with_cert_fallback(
         common.default_run, exe_url, new_exe,
-        timeout=120, ps_timeout=600, log_tag='UPDATE',
+        timeout=120, ps_timeout=600, log_tag='UPDATE', progress_cb=progress_cb,
         error_msg="A frissítés letöltése nem sikerült (nincs internet, vagy a GitHub nem elérhető).")
 
     # A LETÖLTÖTT FÁJL VALÓDI PROGRAM-E? EZ NEM FIGYELMEZTETÉS, HANEM KAPU.

@@ -22,6 +22,7 @@ import logging
 import tempfile
 from datetime import datetime
 from app import common
+from app import dlprogress_core
 from app import toollib_core
 from app.common import _app_data_dir
 from app.win32 import get_work_area
@@ -64,6 +65,8 @@ from app.benchmark_core import furmark_score_sizes
 from app.benchmark_core import read_new_furmark_scores
 from app.benchmark_core import parse_nvidia_smi
 from app.benchmark_core import benchmark_warnings
+from app.benchmark_core import screen_fits
+from app.benchmark_core import upload_blockers
 from app.benchmark_core import order_gpus_by_measured
 from app.benchmark_core import parse_furmark_scores
 from app.benchmark_core import fetch_leaderboard as core_fetch_leaderboard
@@ -125,11 +128,12 @@ class GuiBenchmarkMixin:
         letöltést. Visszaad: az exe teljes útvonala, vagy None (a hibát toastként jelzi)."""
         display_name = BENCH_TOOLS[name][0]
         pkg = toollib_core.package_for(name)
+        letoltes = dlprogress_core.card(self.emit, display_name)
         try:
-            stress_dir = self._download_stresstools(progress=self._stress_dl_progress_emitter(display_name), keys=[name],
+            stress_dir = self._download_stresstools(progress=letoltes, keys=[name],
                                                     before_download=self._download_notice(display_name))
         finally:
-            self.emit('stress_dl_progress', {'active': False})
+            letoltes.close()
         if not stress_dir:
             self.emit('toast', {'message': f'❌ {display_name} letöltése nem sikerült: {self._toollib_last_error}', 'type': 'error'})
             return None
@@ -498,7 +502,12 @@ class GuiBenchmarkMixin:
                             f"mód: {best.get('mode')}) - vagy a kliens-terület kisebb a kért ablaknál "
                             f"(ablakkeret + címsor), vagy a Windows/a driver levágta a kért méretet. "
                             f"Az FPS emiatt nem teljesen összemérhető más gépekével.")
-        return {**best, 'all_fps': fps_vals, 'nvidia': nvidia.get('sample')}
+        # Nem fér ki: a kész kép kisebb, ÉS a kerettel együtt nem is férhetett ki. Ha a kijelző mérete nem
+        # olvasható, a csonkult kép (nem magyarázható kerettel) a bizonyíték.
+        fits = screen_fits(work_area, delta)
+        too_small = actual != nominal_str and (fits is False or (fits is None and give_up_compensation))
+        return {**best, 'all_fps': fps_vals, 'nvidia': nvidia.get('sample'), 'exact_runs': len(exact),
+                'screen_too_small': too_small}
 
     def _kill_running_bench_tools(self):
         """A mérés ELŐTT: a már futó stressz-/benchmark programok kilövése. Terepen mérve
@@ -551,6 +560,7 @@ class GuiBenchmarkMixin:
             return
         self._bench_auto_running = True
         self._bench_cancel = False
+        self._bench_result = None      # a régi szám egy félbeszakadt mérés után sem tölthető fel
 
         def progress(step, status, text=''):
             self.emit('benchmark_progress', {'step': step, 'status': status, 'text': text})
@@ -607,6 +617,11 @@ class GuiBenchmarkMixin:
                 if battery:
                     self.emit('toast', {'message': '🔋 A gép akkumulátorról megy, így lassabb lesz az eredmény. '
                                                    'Dugd rá a töltőt!', 'type': 'warning'})
+                if screen_fits(get_work_area()) is False:
+                    logging.warning(f"[BENCHMARK] A FurMark képe nem fog kiférni (munkaterület: {get_work_area()}) - az eredmény nem lesz feltölthető.")
+                    self.emit('toast', {'message': f'🖥️ Nagyobb felbontás kell: a FurMark {FURMARK_BENCH_WIDTH}×{FURMARK_BENCH_HEIGHT}-as '
+                                                   'képe nem fér ki erre a kijelzőre. A mérés lefut, de az eredmény '
+                                                   'nem tölthető fel a ranglistára.', 'type': 'warning'})
                 progress('prep', 'done', 'Programok készen, energiagazdálkodás zárolva.')
 
                 # --- 1) Cinebench multi-thread ---
@@ -633,10 +648,11 @@ class GuiBenchmarkMixin:
                     raise _BenchAbort('A FurMark nem írt ki FPS-eredményt (részletek a debug logban).')
                 fm_fps = fm['fps'] if fm['fps'] >= 30 else round(fm['fps'], 2)
                 self._bench_renderer = fm.get('renderer')
-                warnings = benchmark_warnings(fm, specs.get('gpus') or [], battery or on_battery(),
-                                              active_refresh_rates(), fm.get('nvidia'))
+                korulmeny = (specs.get('gpus') or [], battery or on_battery(), active_refresh_rates())
+                blockers = upload_blockers(fm, *korulmeny)
+                warnings = benchmark_warnings(fm, *korulmeny, fm.get('nvidia'))
                 for w in warnings:
-                    logging.warning(f"[BENCHMARK] Nem összehasonlítható eredmény: {w}")
+                    logging.warning(f"[BENCHMARK] {'NEM TÖLTHETŐ FEL' if w in blockers else 'Figyelmeztetés'}: {w}")
                 # A ténylegesen renderelt felbontást mutatjuk (nem a kértet): ha a Windows
                 # levágta az ablakot, a szerviz LÁSSA, hogy nem a szabvány beállítás futott.
                 shown_res = (fm.get('resolution') or f'{FURMARK_BENCH_WIDTH}x{FURMARK_BENCH_HEIGHT}').replace('x', '×')
@@ -647,15 +663,22 @@ class GuiBenchmarkMixin:
                 elapsed = time.monotonic() - t0
                 logging.info(f"[BENCHMARK] Automata futtatás kész ({elapsed:.0f} mp): "
                              f"Cinebench={cb_score}, FurMark={fm_fps} FPS")
-                progress('result', 'run', 'Már csak a gép nevét kell beírni!')
+                self._bench_result = {'cinebench': cb_score, 'furmark': fm_fps, 'blockers': blockers}
+                if blockers:
+                    progress('result', 'error', 'Az eredmény nem tölthető fel a ranglistára.')
+                else:
+                    progress('result', 'run', 'Már csak a gép nevét kell beírni!')
                 self.emit('benchmark_auto_result', {
                     'ok': True, 'cinebench': cb_score, 'furmark': fm_fps,
                     'cinebench_settings': CINEBENCH_SETTINGS_LABEL,
                     'furmark_settings': f'{shown_res} · {shown_msaa}× MSAA · '
                                         f'{FURMARK_BENCH_TIME_MS // 1000} mp',
-                    'warnings': warnings,
+                    'warnings': warnings, 'upload_blocked': bool(blockers),
                     'suggested_name': specs.get('machine_name', '')})
-                self.emit('toast', {'message': '🏁 Benchmark kész! Írd be a gép nevét, és megy fel a ranglistára.', 'type': 'success'})
+                if blockers:
+                    self.emit('toast', {'message': f'⛔ A benchmark lefutott, de nem tölthető fel a ranglistára. {blockers[0]}', 'type': 'warning'})
+                else:
+                    self.emit('toast', {'message': '🏁 Benchmark kész! Írd be a gép nevét, és megy fel a ranglistára.', 'type': 'success'})
             except _BenchCancelled:
                 logging.warning("[BENCHMARK] Automata futtatás MEGSZAKÍTVA a felhasználó által.")
                 progress('result', 'error', 'A futtatás megszakítva.')
@@ -736,14 +759,25 @@ class GuiBenchmarkMixin:
                             "a feltöltés ettől függetlenül megy tovább.")
             return None
 
-    def upload_benchmark_result(self, cinebench_score, furmark_fps, name=None):
-        """A gép benchmark-eredményének feltöltése a felhő-ranglistára: a (cache-elt vagy
+    def upload_benchmark_result(self, name=None):
+        """A gép MOST mért benchmark-eredményének feltöltése a felhő-ranglistára. A pontszám a program saját
+        mérése (`_bench_result`), a felület csak a nevet adja; mérés nélkül, vagy ha a mérés nem teljes értékű
+        (`upload_blockers`), nincs feltöltés (explicit user decision, 2026-12-23). A (cache-elt vagy
         frissen felismert) hardver-adatokhoz csatolja az automata futtatás pontszámait,
         POST-tal feltölti (upsert a machine_id-re), majd frissíti a ranglistát a nézetben.
         A `name` a felhasználó által megadott gépnév (a ranglistán ez jelenik meg); ha üres,
         a felismert 'proci / RAM / videokártya' összetett név a tartalék. A GPU-eredmény a
         'furmark' mezőbe kerül, és KOMPATIBILITÁSBÓL a régi 'heaven' oszlopba is ugyanez
         íródik - így a meglévő felhő-táblázat sémáját nem kell átalakítani."""
+        result = getattr(self, '_bench_result', None)
+        if not result or result['blockers']:
+            ok = result['blockers'][0] if result else 'Előbb futtasd le a benchmarkot.'
+            logging.warning(f"[BENCHMARK] Feltöltés MEGTAGADVA: {ok}")
+            self.emit('toast', {'message': f'⛔ Nem tölthető fel a ranglistára. {ok}', 'type': 'error'})
+            self.emit('benchmark_upload_result', {'ok': False})
+            return
+        cinebench_score, furmark_fps = result['cinebench'], result['furmark']
+
         def worker():
             try:
                 specs = getattr(self, '_bench_specs', None) or gather_machine_specs(self._run)

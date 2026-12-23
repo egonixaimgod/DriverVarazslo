@@ -84,6 +84,10 @@ PACKAGES = {
     'macrium': (SOURCE_DRIVE, 'Macrium Reflect'),
     'partitionwizard': (SOURCE_DRIVE, 'MiniTool Partition Wizard'),
     'occt': (SOURCE_DRIVE, 'OCCT'),
+    # 2026-12-23 (explicit user decision): vissza a könyvtárba. 17.4.1.2, a régi stresstools.zip-ből
+    # változatlanul. A példány DEMO, a teljes változat fizetős, és a csomagban nincs terjesztési
+    # engedély, ezért Drive.
+    'thaiphoon': (SOURCE_DRIVE, 'Thaiphoon Burner'),
 }
 
 # Program-kulcs (STRESS_TOOLS / BENCH_TOOLS / RAMTEST_TOOLS, ill. a belső segédek) -> csomag.

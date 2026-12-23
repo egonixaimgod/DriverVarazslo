@@ -569,3 +569,13 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 **Javítás:** az `mcResetLayout` rejt el mindent (`MC_OPTIONAL_ROWS`), emeli a `delPreviewSeq`-et, és minden kérdés ezzel nyílik (a két szövegbekérő és a fix eddig nem hívta), a fix bezárása is ezt hívja a saját 18 soros másolata helyett.
 
 **Ellenőrizve:** `tests/confirm_leak_harness.js` a valódi függvényeken, késleltetett válaszokkal: a javítás nélküli kódon 12 hiba, a javítotton 0. Headless Chrome-ban a valódi oldalon: Mégse az elemzés alatt, válaszok, majd „Napló törlése”: csak a cím, a szöveg és a két gomb látszik; a fix újranyitva teljes. `node --check`, undefined-name scan (930 név, 0 találat). **NEM próbálva:** a kész exében, a Lenovón.
+
+### Letöltés-kártya: minden letöltés látszik (2026-12-23, a felhasználó otthoni gépe, Build 477)
+
+**Bejelentés:** *„amikor letölt valamit a program akkor lássam hogy történik letöltés … mert most csak kiírja felül jobb felül h letölti vmi kis ablakba és nemtom hol tart”*, *„nem látom h éppen tölti-e le a programot, megy a folyamat vagy áll az egész és lefagyott”*, *„ezt mindenhol ahol ilyen van a programban”*.
+
+**Mért ok:** a sáv megvolt és működött (a naplóban `[EMIT:stress_dl_progress]` sorok), de a nézet TETEJÉN állt: a Szervízprogramok könyvtárában legörgetve a képernyőn kívül volt. Emellett a kattintás (22:04:28) és az első sáv-esemény (22:04:33) között 4-5 mp-ig semmi nem látszott (Drive-jelszó, fájl-azonosító). Haladás nélkül futott: a program saját frissítése, a katalógus-csomagok letöltése (3 párhuzamos szál, 1,2 GB-ig), a PowerShell-tartalékág és az Office-eltávolító letöltése.
+
+**Mérések:** az `Invoke-WebRequest` folyamatosan ír a célfájlba (48 MB, 2,8 mp alatt 9 különböző méret 0,25 mp-es mintavétellel), tehát a fájlméretből ott is van haladás. A megjelölt Drive-csomag 4 MB-os darabokban, ~8 mp-enként jön: ezért 20 mp a megakadás-jelzés küszöbe. A folyamatablakban az első (sarok-méretű) kártyaforma három driver mellett összenyomta a fő sávot és kiszorította a naplót 773 px magas ablakban: ott a kártya egysoros.
+
+**Ellenőrizve:** `tests/test_download_progress_1223.py` (a javítás előtt nem futott le), `tests/dl_card_harness.js` (a valódi függvények álórával: villanásgát, két kártya, megakadás és megindulás, folyamatablakba költözés, nem marad időzítő), valódi FurMark-letöltés a program kódjával eldobható mappába (ellenőrzés, kapcsolódás, letöltés, kicsomagolás, ellenőrzés, zárás), képernyőképek 1186×773-on. **NEM próbálva:** a kész exében, Drive-ról, a katalógus-telepítés közben élő gépen, a PowerShell-ág friss Windowson.

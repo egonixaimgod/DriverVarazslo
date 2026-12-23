@@ -214,9 +214,6 @@ class OfficeActivatorBlockedTest(unittest.TestCase):
             def _safe_thread(self, name, fn):
                 fn()
 
-            def _stress_dl_progress_emitter(self, label):
-                return None
-
             def _run(self, *a, **k):
                 return CommandResult(0, '', '')
 

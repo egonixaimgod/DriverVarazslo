@@ -56,8 +56,8 @@ class GuiDisplayMixin:
         """A nézet TELJES állapota egy dict-ben. Minden alrész külön try-ban: egy hibás
         EDID vagy olvashatatlan profil nem viheti el az egész nézetet."""
         st = {'displays': [], 'library': [], 'profile_dir': '', 'calibration': None,
-              'registered': [], 'broken': 0, 'orphans': [], 'acm_guard': False,
-              'acm_guard_last': '', 'profile_guard': False, 'profile_guard_last': '', 'modern_api': colormgmt_core._API_ADD is not None, 'errors': []}
+              'registered': None, 'broken': 0, 'orphans': None, 'acm_guard': None,      # None = még nem / nem olvasható
+              'acm_guard_last': '', 'profile_guard': None, 'profile_guard_last': '', 'modern_api': colormgmt_core._API_ADD is not None, 'errors': []}
         try:
             st['displays'] = display_core.enumerate_displays()
         except Exception as e:
@@ -80,7 +80,8 @@ class GuiDisplayMixin:
                               'slot': 'HDR' if a['hdr'] else 'SDR', 'profiles': a['profiles']}
                              for a in colormgmt_core.orphan_associations(st['displays'], assocs)]
         except Exception as e:
-            logging.warning(f"[DISPLAY] Árva társítások felmérése sikertelen: {e}")
+            logging.warning(f"[DISPLAY] Árva társítások felmérése sikertelen: {e}", exc_info=True)
+            st['errors'].append(f'A régi profil-társítások nem olvashatók: {e}')
         try:
             st['profile_dir'], st['library'] = colormgmt_core.list_library()
         except Exception as e:
@@ -89,13 +90,16 @@ class GuiDisplayMixin:
         try:
             st['calibration'] = display_core.calibration_management()
         except Exception as e:
-            logging.warning(f"[DISPLAY] Profil-betöltés állapota nem olvasható: {e}")
+            logging.warning(f"[DISPLAY] Profil-betöltés állapota nem olvasható: {e}", exc_info=True)
+            st['errors'].append(f'A profil-betöltés állapota nem olvasható: {e}')
         try:
             st['registered'] = display_core.registered_profiles_report()
             st['broken'] = sum(1 for r in st['registered'] if r['missing'])
         except Exception as e:
-            logging.warning(f"[DISPLAY] Regisztrált profilok nem olvashatók: {e}")
+            logging.warning(f"[DISPLAY] Regisztrált profilok nem olvashatók: {e}", exc_info=True)
+            st['errors'].append(f'A regisztrált profilok nem olvashatók: {e}')
         try:
+            # None = nem kérdezhető le (nem „nincs zár”) - a nézet ezt külön kiírja.
             st['acm_guard'] = colormgmt_core.acm_guard_installed(self._run)
             # A hiányos vagy régi zár javítása (2026-11-29, 2026-12-23) - munkamenetenként egyszer.
             if st['acm_guard'] and not getattr(self, '_acm_guard_upgrade_done', False):
@@ -108,7 +112,8 @@ class GuiDisplayMixin:
                 colormgmt_core.refresh_guard(self._run, colormgmt_core.PROFILE_GUARD)
             st['profile_guard_last'] = colormgmt_core.guard_last_line(colormgmt_core.PROFILE_GUARD)
         except Exception as e:
-            logging.warning(f"[DISPLAY] ACM-zár állapota nem olvasható: {e}")
+            logging.warning(f"[DISPLAY] A zárak állapota nem olvasható: {e}", exc_info=True)
+            st['errors'].append(f'A bejelentkezéskori zárak állapota nem olvasható: {e}')
         logging.info(f"[DISPLAY] Állapot: {len(st['displays'])} kijelző, "
                      # Az ÁLLAPOT (HDR/ACM be-ki) és a PROFIL külön nevet kap, és a nyers Windows-érték
                      # is kimegy: 2026-09-22-én egy "HDR=-" mezőről nem derült ki, hogy az a HDR-profil
@@ -121,7 +126,7 @@ class GuiDisplayMixin:
                                  f"[nyers:{(d.get('hdr') or {}).get('raw', '')}]"
                                  for d in st['displays'])
                      + f" | profil-betöltés={st['calibration']}, profil-zár={st.get('profile_guard')}, ACM-zár={st['acm_guard']}, "
-                       f"árva={len(st['orphans'])}, törött regisztráció={st['broken']}")
+                       f"árva={'?' if st['orphans'] is None else len(st['orphans'])}, törött regisztráció={st['broken']}")
         return st
 
     def _emit_display_state(self):
@@ -135,12 +140,16 @@ class GuiDisplayMixin:
             st = self._collect_display_state()
             # Az ACM-zár a nézet megnyitásakor is érvényesül: ha a Windows közben
             # visszakapcsolta (új monitor, frissítés), itt és most kikapcsoljuk - névvel.
-            if st.get('acm_guard'):
-                fixed = colormgmt_core.enforce_acm_off(st['displays'], 'ACM-zár')
+            # (Elavult beolvasásból nem: közben feloldhatták a zárat.)
+            if st.get('acm_guard') and gen == self._disp_gen:
+                fixed, failed = colormgmt_core.enforce_acm_off(st['displays'], 'ACM-zár')
                 if fixed:
                     self.emit('toast', {'message': f"🔒 Az automatikus színkezelés visszakapcsolt ezen: "
                                                    f"{', '.join(fixed)} - a zár kikapcsolta.", 'type': 'warning'})
                     st = self._collect_display_state()
+                if failed:
+                    st['errors'].append('Az automatikus színkezelés tartósan le van tiltva, de ezen a kijelzőn nem '
+                                        f"kapcsolható ki: {', '.join(failed)}")
             if gen != self._disp_gen:
                 logging.info(f"[DISPLAY] A #{gen} beolvasás elavult (azóta #{self._disp_gen} indult) - nem jelenik meg.")
                 return
@@ -185,6 +194,14 @@ class GuiDisplayMixin:
                             'type': 'error'})
         return None
 
+    def _display_target(self, d):
+        """A kapcsoláshoz kellő (LUID, target), vagy (None, None) + üzenet: némán elnyelt
+        kattintás nem lehet."""
+        aid, tid = display_core.find_display_target(d['adapter_low'], d['adapter_high'], d['target_id'])
+        if aid is None:
+            self.emit('toast', {'message': f"❌ {d['name']} már nem elérhető - semmi nem változott.", 'type': 'error'})
+        return aid, tid
+
     # ------------------------------------------------------------------
     # HDR és ACM
     # ------------------------------------------------------------------
@@ -195,7 +212,7 @@ class GuiDisplayMixin:
             d = self._fresh_display(index)
             if not d:
                 return
-            aid, tid = display_core.find_display_target(d['adapter_low'], d['adapter_high'], d['target_id'])
+            aid, tid = self._display_target(d)
             if aid is None:
                 return
             ok, st = display_core.set_hdr(aid, tid, bool(enable))
@@ -206,6 +223,11 @@ class GuiDisplayMixin:
                 self.emit('toast', {'message': '❌ A HDR átkapcsolása nem sikerült - egyes kijelzők csak a '
                                                'Windows beállításaiból engedik.', 'type': 'error'})
             time.sleep(1.5)     # a kijelző újra-egyeztet, a kép 1-2 mp-re elsötétülhet
+            if ok:
+                g = colormgmt_core.gamma_after_hdr(d, bool(enable), self._run)
+                if g and not g[0]:
+                    self.emit('toast', {'message': f"⚠️ {d['name']}: a gamma-tábla nem állt a módhoz: {g[1]}",
+                                        'type': 'warning'})
         self._display_action('hdr', run)
 
     def set_display_acm(self, index, enable):
@@ -216,7 +238,12 @@ class GuiDisplayMixin:
             d = self._fresh_display(index)
             if not d:
                 return
-            aid, tid = display_core.find_display_target(d['adapter_low'], d['adapter_high'], d['target_id'])
+            # A zár mellett a nézet frissítése azonnal visszakapcsolná: a „✅ BE” hazugság lenne.
+            if enable and colormgmt_core.acm_guard_installed(self._run):
+                self.emit('toast', {'message': '⛔ Az automatikus színkezelés tartósan le van tiltva - előbb '
+                                               'engedélyezd a rendszerszintű beállításoknál.', 'type': 'warning'})
+                return
+            aid, tid = self._display_target(d)
             if aid is None:
                 return
             ok, st = display_core.set_acm(aid, tid, bool(enable))
@@ -225,11 +252,8 @@ class GuiDisplayMixin:
                                                f"nem kapcsolható (HDR-ben a Windows mindig színkezelt).",
                                     'type': 'warning'})
             elif ok:
-                extra = ''
-                if enable and colormgmt_core.acm_guard_installed(self._run):
-                    extra = ' ⚠️ Az ACM-zár él: a következő bejelentkezéskor újra kikapcsolja!'
                 self.emit('toast', {'message': f"✅ Automatikus színkezelés {'BE' if enable else 'KI'}: "
-                                               f"{d['name']}.{extra}", 'type': 'warning' if extra else 'success'})
+                                               f"{d['name']}.", 'type': 'success'})
             else:
                 self.emit('toast', {'message': '❌ Az automatikus színkezelés nem kapcsolható ezen a kijelzőn '
                                                '(Windows 11 24H2+ és támogató kijelző kell).', 'type': 'error'})
@@ -245,7 +269,11 @@ class GuiDisplayMixin:
                 if not ok:
                     self.emit('toast', {'message': f'❌ A zár nem telepíthető: {msg}', 'type': 'error'})
                     return
-                fixed = colormgmt_core.enforce_acm_off(display_core.enumerate_displays(), 'ACM-zár bekapcsolása')
+                fixed, failed = colormgmt_core.enforce_acm_off(display_core.enumerate_displays(), 'ACM-zár bekapcsolása')
+                if failed:
+                    self.emit('toast', {'message': f"⚠️ A zár felkerült, de ezen a kijelzőn MOST nem sikerült "
+                                                   f"kikapcsolni: {', '.join(failed)}.", 'type': 'warning'})
+                    return
                 self.emit('toast', {'message': '🔒 Automatikus színkezelés TARTÓSAN kikapcsolva'
                                                + (f" (most kikapcsolva: {', '.join(fixed)})" if fixed else '')
                                                + ' - minden bejelentkezéskor ellenőrizzük.', 'type': 'success'})
@@ -299,16 +327,21 @@ class GuiDisplayMixin:
                 return
             label = 'HDR' if hdr else 'SDR'
             if not profile_file:
-                ok, msg = colormgmt_core.clear_slot(d, hdr)
-                self.emit('toast', {'message': (f"✅ {label}-profil levéve: {d['name']} - Windows alapértelmezés"
-                                                + (f" ({msg})" if msg else '') + '.') if ok
-                                    else f'❌ A levétel nem sikerült: {msg}', 'type': 'success' if ok else 'error'})
+                r = colormgmt_core.clear_slot(d, hdr)
+                if not r['ok']:
+                    self.emit('toast', {'message': f"❌ A levétel nem sikerült: {r['error']}", 'type': 'error'})
+                elif not r['gamma_ok']:
+                    self.emit('toast', {'message': f"⚠️ {label}-profil levéve: {d['name']}, de a gamma-tábla nem "
+                                                   f"állt vissza: {r['gamma']}", 'type': 'warning'})
+                else:
+                    self.emit('toast', {'message': f"✅ {label}-profil levéve: {d['name']} - Windows alapértelmezés"
+                                                   + (f" ({r['gamma']})" if r['gamma'] else '') + '.', 'type': 'success'})
                 return
             if display_core.calibration_management() == 0:
                 self.emit('toast', {'message': '🔒 A profil-betöltés le van tiltva - előbb engedélyezd!',
                                     'type': 'warning'})
                 return
-            r = colormgmt_core.activate_profile(d, profile_file, hdr)
+            r = colormgmt_core.activate_profile(d, profile_file, hdr, self._run)
             if not r['ok']:
                 self.emit('toast', {'message': f"❌ Az aktiválás nem sikerült: {r.get('error') or 'ismeretlen hiba'}",
                                     'type': 'error'})
@@ -319,9 +352,12 @@ class GuiDisplayMixin:
                         else ' A HDR-profil a HDR bekapcsolásakor lép életbe.')
             elif r.get('gamma'):
                 tail = f" Gamma: {r['gamma']}."
-            self.emit('toast', {'message': f"✅ „{profile_file}” aktív ({label}): {d['name']}.{tail}"
-                                           + ('' if r['verified'] else ' ⚠️ A Windows visszaigazolása hiányzik.'),
-                                'type': 'success' if r['verified'] and r.get('gamma_ok', True) else 'warning'})
+            good = r['verified'] and r.get('gamma_ok', True)
+            self.emit('toast', {'message': (f"{'✅' if good else '⚠️'} „{profile_file}” aktív ({label}): {d['name']}.{tail}"
+                                            if r['verified'] else
+                                            f"⚠️ „{profile_file}” beállítva ({label}): {d['name']}, de a Windows nem "
+                                            f"igazolta vissza - bejelentkezés után nézd meg újra.{tail}"),
+                                'type': 'success' if good else 'warning'})
         self._display_action('profile-activate', run)
 
     def reset_display_gamma(self, index):
@@ -353,7 +389,10 @@ class GuiDisplayMixin:
         logging.info(f"[API] uninstall_icc_profile({profile_file!r})")
 
         def run():
-            ok, msg = colormgmt_core.delete_profile(profile_file)
+            ok, msg = colormgmt_core.delete_profile(profile_file, display_core.enumerate_displays())
+            if ok and msg:
+                self.emit('toast', {'message': f'⚠️ „{profile_file}” törölve, de {msg}', 'type': 'warning'})
+                return
             self.emit('toast', {'message': f'✅ „{profile_file}” törölve (minden kijelzőről is leszedve).'
                                 if ok else f'❌ Nem sikerült törölni: {msg}', 'type': 'success' if ok else 'error'})
         self._display_action('icc-delete', run)
@@ -363,13 +402,14 @@ class GuiDisplayMixin:
         logging.info("[API] repair_color_registration()")
 
         def run():
-            removed, errors = display_core.repair_registered_profiles()
-            orphans = colormgmt_core.remove_orphans(display_core.enumerate_displays())
+            removed, errors = display_core.repair_registered_profiles(colormgmt_core.REGISTERED_DEFAULTS)
+            orphans, left = colormgmt_core.remove_orphans(display_core.enumerate_displays())
+            errors += [f'nem törölhető társítás: {x}' for x in left]
             n = len(removed) + len(orphans)
             if errors:
-                self.emit('toast', {'message': f'❌ Nem minden javítható: {errors[0]}', 'type': 'error'})
+                self.emit('toast', {'message': f'❌ Nem minden javítható ({len(errors)} maradt): {errors[0]}', 'type': 'error'})
             else:
-                self.emit('toast', {'message': f'✅ {n} hibás bejegyzés eltávolítva.' if n
+                self.emit('toast', {'message': f'✅ {n} hibás bejegyzés javítva.' if n
                                     else 'ℹ️ Nem volt javítanivaló.', 'type': 'success' if n else 'info'})
         self._display_action('repair', run)
 
@@ -389,12 +429,16 @@ class GuiDisplayMixin:
         logging.info(f"[API] factory_reset_colors(delete_printer_profiles={delete_printer_profiles})")
 
         def run():
-            res = colormgmt_core.factory_reset(self._run, display_core.enumerate_displays(),
-                                               bool(delete_printer_profiles))
+            # Az ablak gombjai az eredményig le vannak tiltva: kivételnél is mennie KELL válasznak.
+            try:
+                res = colormgmt_core.factory_reset(self._run, display_core.enumerate_displays(),
+                                                   bool(delete_printer_profiles))
+            except Exception as e:
+                logging.error(f"[DISPLAY] Gyári visszaállítás hiba: {e}", exc_info=True)
+                res = {'done': [], 'errors': [f'A visszaállítás megszakadt: {e}']}
             self.emit('color_reset_result', res)
             if res['errors']:
-                self.emit('toast', {'message': f"⚠️ Gyári visszaállítás kész, {len(res['errors'])} hibával "
-                                               f"(részletek az ablakban).", 'type': 'warning'})
+                self.emit('toast', {'message': f"⚠️ Gyári visszaállítás: {len(res['errors'])} hiba.", 'type': 'warning'})
             else:
                 self.emit('toast', {'message': '✅ Minden színbeállítás gyári állapotban. A teljes hatáshoz '
                                                'jelentkezz ki és be (vagy indítsd újra a gépet).', 'type': 'success'})

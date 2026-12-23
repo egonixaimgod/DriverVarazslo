@@ -851,6 +851,39 @@ def _ps_download_script(url, dest):
     )
 
 
+# Ennyi időnként nézzük meg a PowerShell-ágon, mekkora már a letöltött fájl.
+DL_WATCH_SECS = 0.5
+
+
+def _run_with_size_watch(run_fn, cmd, dest, progress_cb, **kwargs):
+    """Egy fájlt letöltő külső parancs futtatása úgy, hogy közben a célfájl növekedő mérete a
+    `progress_cb(bájt, None)`-ba megy (az összes méret itt nem ismert). Mérve (2026-12-23): az
+    Invoke-WebRequest folyamatosan ír a lemezre."""
+    import threading
+    stop = threading.Event()
+
+    def watch():
+        last = 0
+        while not stop.wait(DL_WATCH_SECS):
+            try:
+                size = os.path.getsize(dest)
+            except OSError:
+                continue          # még nem hozta létre a fájlt
+            if size != last:
+                last = size
+                try:
+                    progress_cb(size, None)
+                except Exception as e:
+                    logging.debug(f"[DOWNLOAD] progress_cb hiba (figyelmen kívül hagyva): {e}")
+    t = threading.Thread(target=watch, daemon=True, name='dl-watch')
+    t.start()
+    try:
+        return run_fn(cmd, **kwargs)
+    finally:
+        stop.set()
+        t.join(5)
+
+
 def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120,
                                 log_tag='DOWNLOAD', error_msg=None, progress_cb=None):
     """HTTPS letöltés a friss-Windows tanúsítvány-fallbackkel - KÖZÖS példány (korábban
@@ -876,9 +909,8 @@ def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120
 
     progress_cb: opcionális callback(letöltött_bájt, összes_bájt_vagy_None) - a Python-os
     letöltési ágon darabonként (256 KB) hívódik, hogy a hívó százalékos folyamatjelzőt
-    mutathasson. A PowerShell-fallback ágon nincs bájtszintű visszajelzés (az Invoke-WebRequest
-    kimenete nem streamelhető ide) - ott a hívó indeterminate sávot mutasson. A callback
-    kivételei nem szakítják meg a letöltést.
+    mutathasson. A PowerShell-fallback ágon a célfájl növekedő mérete megy ki, összes méret
+    nélkül (`_run_with_size_watch`, 2026-12-23). A callback kivételei nem szakítják meg a letöltést.
 
     Visszaadja a dest-et; hibánál (vagy üres letöltött fájlnál) kivételt dob."""
     import urllib.request
@@ -932,8 +964,10 @@ def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120
                 os.remove(dest)
         except OSError as rm_err:
             logging.debug(f"[{log_tag}] A félbemaradt fájl törlése nem sikerült: {rm_err}")
-        result = run_fn(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-                         _ps_download_script(url, dest)], timeout=ps_timeout)
+        ps_cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+                  _ps_download_script(url, dest)]
+        result = (_run_with_size_watch(run_fn, ps_cmd, dest, progress_cb, timeout=ps_timeout)
+                  if progress_cb else run_fn(ps_cmd, timeout=ps_timeout))
         if not result or result.returncode != 0 or not os.path.exists(dest):
             rc = getattr(result, 'returncode', None)
             err_txt = (getattr(result, 'stderr', '') or '')[:500]

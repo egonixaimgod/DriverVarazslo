@@ -7,9 +7,11 @@ a gpu részen”*). A sorok formátuma élőben mérve (FurMark 1.39.3.0, Intel 
 1. Gyenge kártyán 1 képkocka 9% eltérés volt (a ranglistán két egyforma HD 530: 0,9 és 1,1 FPS).
 2. A vándorló teszt-SSD-n az előző gép ablakkerete maradt elmentve: a mérés végig rossz képméreten ment.
 3. Az összeomlott futás helyett az előző futás sora újra beolvasódott (5 mp ráhagyás a fájl idején).
-4. Rossz GPU, visszavett MSAA, levágott kép, akkumulátor, FPS-korlát: csak a naplóba ment, vagy oda sem."""
+4. Rossz GPU, visszavett MSAA, levágott kép, akkumulátor, FPS-korlát: csak a naplóba ment, vagy oda sem.
+5. Nem teljes értékű mérés nem tölthető fel (*„ne lehessen csalni sehogy sem”*)."""
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -236,8 +238,8 @@ class ParserTest(unittest.TestCase):
 class SuiteTest(FurmarkCase):
     """A teljes gomb: a figyelmeztetés eljut a nézetig, és a valódi MSAA jelenik meg."""
 
-    def futtat(self, battery=False, **kw):
-        b = Bench(delta=(16, 39))
+    def futtat(self, battery=False, work=(1920, 1040), delta=(16, 39), b=None, **kw):
+        b = b or Bench(delta=delta)
         b._bench_specs = {'gpu': 'Intel UHD Graphics 770, RTX 3060', 'machine_name': 'x',
                           'gpus': ['Intel(R) UHD Graphics 770', R3060]}
         b._kill_running_bench_tools = lambda: []
@@ -249,7 +251,7 @@ class SuiteTest(FurmarkCase):
             def __init__(self, target=None, **k):
                 self.start = target
         with mock.patch.object(bg.subprocess, 'Popen', FakeFurmark(self.dir, **kw)), \
-                mock.patch.object(bg, 'get_work_area', return_value=(1920, 1040)), \
+                mock.patch.object(bg, 'get_work_area', return_value=work), \
                 mock.patch.object(bg, 'on_battery', return_value=battery), \
                 mock.patch.object(bg, 'active_refresh_rates', return_value=[60.0]), \
                 mock.patch.object(bg.threading, 'Thread', Szal):
@@ -269,6 +271,10 @@ class SuiteTest(FurmarkCase):
 
     def test_a_ranglistan_a_mert_kartya_all_elol(self):
         _r, b = self.futtat(fps=34.21, renderer=R3060)
+        kuldott = self.feltolt(b)
+        self.assertEqual(kuldott[0]['gpu'], 'RTX 3060, Intel UHD Graphics 770')
+
+    def feltolt(self, b):
         kuldott = []
 
         class Szal:
@@ -277,8 +283,134 @@ class SuiteTest(FurmarkCase):
         with mock.patch.object(bg.threading, 'Thread', Szal), \
                 mock.patch.object(bg, 'core_upload_result', lambda run, e: kuldott.append(e)), \
                 mock.patch.object(bg, 'core_fetch_leaderboard', lambda run: {'entries': []}):
-            b.upload_benchmark_result(4158, 34.2, 'teszt')
-        self.assertEqual(kuldott[0]['gpu'], 'RTX 3060, Intel UHD Graphics 770')
+            b.upload_benchmark_result('teszt')
+        return kuldott
+
+    # --- Csak teljes értékű mérés mehet a ranglistára (explicit user decision, 2026-12-23) ---
+
+    def tiltva(self, r, b, *szovegek):
+        self.assertTrue(r['upload_blocked'])
+        for s in szovegek:
+            self.assertIn(s, ' '.join(r['warnings']))
+        b.events.clear()
+        self.assertEqual(self.feltolt(b), [])            # a program maga tagadja meg, nem csak a gomb
+        self.assertIn(('benchmark_upload_result', {'ok': False}), b.events)
+        self.assertTrue([d for ev, d in b.events if ev == 'toast' and d['type'] == 'error'])
+
+    def test_hibatlan_meres_feltoltheto_es_a_mert_szam_megy(self):
+        r, b = self.futtat(fps=34.21, renderer=R3060)
+        self.assertFalse(r['upload_blocked'])
+        k = self.feltolt(b)[0]
+        self.assertEqual((k['cinebench'], k['furmark'], k['heaven']), (4158.0, 34.2, 34.2))
+
+    def test_kis_kijelzo_nem_toltheto_fel(self):
+        for work, screen in (((800, 560), (800, 600)), ((1024, 728), (1024, 768)), ((1280, 672), (1280, 720)),
+                             ((1366, 728), (1366, 768))):
+            for delta in (None, (16, 39)):
+                with self.subTest(screen=screen, delta=delta):
+                    shutil.rmtree(self.dir), os.mkdir(self.dir)
+                    r, b = self.futtat(fps=74.2, renderer=R3060, work=work, screen=screen, delta=delta)
+                    elore = [d['message'] for ev, d in b.events if ev == 'toast' and 'Nagyobb felbontás kell' in d['message']]
+                    self.assertTrue(elore)
+                    self.tiltva(r, b, 'Nagyobb felbontás kell', '1920×1080')
+
+    def test_a_kep_epp_nem_fer_ki_a_kerettel(self):
+        r, b = self.futtat(fps=74.2, renderer=R3060, work=(1600, 800), screen=(1600, 860), delta=None)
+        self.tiltva(r, b, 'Nagyobb felbontás kell')
+
+    def test_nagyobb_kijelzon_ujramerve_mehet(self):
+        _r, b = self.futtat(fps=74.2, renderer=R3060, work=(800, 560), screen=(800, 600))
+        r, b = self.futtat(fps=74.2, renderer=R3060, b=b)
+        self.assertFalse(r['upload_blocked'])
+        self.assertEqual(len(self.feltolt(b)), 1)
+
+    def test_nem_teljes_erteku_meres(self):
+        for kw, szoveg in ((dict(msaa=4), '4×'), (dict(renderer='Intel(R) UHD Graphics 770'), 'beépített'),
+                           (dict(battery=True), 'akkumulátor'), (dict(fps=60.0), '60 Hz'),
+                           (dict(crash={2, 3, 4}), 'mérj újra')):
+            with self.subTest(**kw):
+                shutil.rmtree(self.dir), os.mkdir(self.dir)
+                r, b = self.futtat(**{'fps': 74.2, 'renderer': R3060, **kw})
+                self.tiltva(r, b, szoveg)
+
+    def test_mas_okbol_rossz_kepmeret(self):
+        """Nagy kijelző, de a keret kitanulása után minden futás elszállt: nem a felbontás a hiba."""
+        r, b = self.futtat(fps=74.2, renderer=R3060, delta=None, crash={2, 3, 4})
+        self.tiltva(r, b, '1008×729')
+        self.assertNotIn('Nagyobb felbontás', ' '.join(r['warnings']))
+
+    def test_meres_nelkul_nincs_feltoltes(self):
+        b = Bench()
+        b._bench_specs = {'gpu': 'x', 'machine_name': 'x'}
+        self.assertEqual(self.feltolt(b), [])
+
+    def test_a_felbeszakadt_meres_utan_a_regi_szam_sem_megy(self):
+        _r, b = self.futtat(fps=34.21, renderer=R3060)
+        self.futtat(fps=34.21, renderer=R3060, crash=range(1, 9), b=b)
+        self.assertEqual(self.feltolt(b), [])
+
+
+class BlockerTest(unittest.TestCase):
+    def test_amit_nem_tudunk_ellenorizni_az_nem_mehet_fel(self):
+        jo = {**WarningTest.JO, 'exact_runs': 3}
+        self.assertEqual(bc.upload_blockers(jo), [])
+        self.assertEqual(len(bc.upload_blockers({**jo, 'resolution': None})), 1)
+        self.assertEqual(len(bc.upload_blockers({**jo, 'msaa': None})), 1)
+
+    def test_a_lehuzott_teljesitmenykorlat_csak_figyelmeztet(self):
+        nv = bc.parse_nvidia_smi('NVIDIA GeForce RTX 3060, 566.36, P0, 61, 118.9, 119.00, 170.00, 1402, 2130, 7300, 4, 16')
+        self.assertEqual(bc.upload_blockers(dict(WarningTest.JO)), [])
+        self.assertEqual(len(bc.benchmark_warnings(dict(WarningTest.JO), nv=nv)), 1)
+
+
+class WorkAreaTest(unittest.TestCase):
+    def test_a_nagyitas_nem_torzitja(self):
+        """Egy nem DPI-tudatos folyamat (CLI) 150%-on 1707x912-t kapott a valódi 2560x1368 helyett: egy Full HD
+        laptop így „nem fér ki” lett volna."""
+        import ctypes
+        from app.win32 import get_work_area
+        u = ctypes.WinDLL('user32')
+        u.SetThreadDpiAwarenessContext.argtypes, u.SetThreadDpiAwarenessContext.restype = [ctypes.c_void_p], ctypes.c_void_p
+        u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        elozo = u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-1))     # nem DPI-tudatos szál
+        try:
+            elotte = u.GetThreadDpiAwarenessContext()
+            nem_tudatos = get_work_area()
+            self.assertEqual(u.GetThreadDpiAwarenessContext(), elotte)   # a szál módja visszaállt
+            u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+            self.assertEqual(nem_tudatos, get_work_area())
+        finally:
+            u.SetThreadDpiAwarenessContext(ctypes.c_void_p(elozo))
+
+
+class CliUploadTest(unittest.TestCase):
+    def futtat(self, eredmeny):
+        from app.cli import menu
+        api = mock.Mock()
+        api._cli_take.return_value = eredmeny
+        with mock.patch.object(menu, 'ui') as ui, mock.patch.object(menu, '_sync'):
+            ui.confirm.return_value, ui.ask.return_value = True, 'Teszt gép'
+            menu._benchmark_flow(api)
+        return api, ui
+
+    def test_tiltott_eredmenynel_nevet_sem_ker(self):
+        api, ui = self.futtat({'ok': True, 'cinebench': 1, 'furmark': 2, 'warnings': ['x'], 'upload_blocked': True})
+        ui.ask.assert_not_called()
+        api.upload_benchmark_result.assert_not_called()
+
+    def test_jo_eredmeny_feltoltheto(self):
+        api, _ui = self.futtat({'ok': True, 'cinebench': 1, 'furmark': 2, 'warnings': [], 'upload_blocked': False})
+        api.upload_benchmark_result.assert_called_once_with('Teszt gép')
+
+
+class UploadUiTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'nincs node a gépen')
+    def test_felulet(self):
+        gyoker = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run(['node', os.path.join(gyoker, 'tests', 'bench_upload_harness.js'),
+                            os.path.join(gyoker, 'ui.html')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('MIND RENDBEN', r.stdout)
 
 
 class SpecsTest(unittest.TestCase):

@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 477
+BUILD_NUMBER = 478
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER

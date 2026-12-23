@@ -3,7 +3,7 @@ csere (a közös logika: app/update_core.py)."""
 
 # === AUTO-IMPORTS ===
 import logging
-from app import update_core
+from app import dlprogress_core, update_core
 # === /AUTO-IMPORTS ===
 
 
@@ -31,10 +31,13 @@ class GuiUpdaterMixin:
         def worker():
             try:
                 self.emit('task_start', {'task': 'update', 'title': 'Program Frissítése'})
+                build = getattr(self, '_update_new_build', None)
+                letoltes = dlprogress_core.task(self.emit, 'update', f'DriverVarázsló Build {build}' if build
+                                                else 'Új verzió')
                 bat_path = update_core.stage_update(
                     lambda msg: self.emit('task_progress', {'task': 'update', 'log': msg, 'indeterminate': True}),
                     exe_url=getattr(self, '_update_exe_url', None),
-                    expect_build=getattr(self, '_update_new_build', None))
+                    expect_build=build, progress_cb=lambda d, t: letoltes('download', d, t))
                 import time
                 time.sleep(2)
                 update_core.launch_update_and_exit(bat_path)

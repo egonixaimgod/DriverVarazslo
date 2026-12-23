@@ -28,6 +28,7 @@ AMI TOVÁBBRA SINCS ITT: ICC-profil generálás és a vezetett nit-teszt.
 
 # === AUTO-IMPORTS ===
 import os
+import filecmp
 import struct
 import ctypes
 import logging
@@ -47,6 +48,7 @@ _ICM_BASE = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM'
 _ICM_CALIB = _ICM_BASE + r'\Calibration'
 _ICM_REGISTERED = _ICM_BASE + r'\RegisteredProfiles'
 _EDID_ROOT = r'SYSTEM\CurrentControlSet\Enum\DISPLAY'
+_DEVICE_CLASS_ROOT = r'SYSTEM\CurrentControlSet\Control\Class'
 
 # A DisplayConfig SDR-fehérszint nyers értéke ezzel a képlettel nit: raw / 1000 * 80.
 # (A Windows 1000-et ad alapon, ami a szabványos 80 nites SDR fehér.)
@@ -58,22 +60,31 @@ SDR_WHITE_LEVEL_UNIT = 80.0 / 1000.0
 # ============================================================================
 
 def _query_display_paths():
-    """Az aktív megjelenítési utak lekérése. Visszaad: [(path, mode-tömb)] vagy [] hibánál."""
-    n_path = ctypes.wintypes.UINT()
-    n_mode = ctypes.wintypes.UINT()
-    rc = _user32.GetDisplayConfigBufferSizes(w32.QDC_ONLY_ACTIVE_PATHS,
-                                             ctypes.byref(n_path), ctypes.byref(n_mode))
-    if rc != 0:
-        logging.error(f"[DISPLAY] GetDisplayConfigBufferSizes hiba: {rc}")
-        return [], []
-    paths = (w32._DISPLAYCONFIG_PATH_INFO * n_path.value)()
-    modes = (w32._DISPLAYCONFIG_MODE_INFO * n_mode.value)()
-    rc = _user32.QueryDisplayConfig(w32.QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_path), paths,
-                                    ctypes.byref(n_mode), modes, None)
-    if rc != 0:
-        logging.error(f"[DISPLAY] QueryDisplayConfig hiba: {rc}")
-        return [], []
-    return list(paths)[:n_path.value], list(modes)[:n_mode.value]
+    """Az aktív megjelenítési utak lekérése. Visszaad: [(path, mode-tömb)] vagy [] hibánál.
+
+    A méret-lekérdezés és a tényleges lekérdezés között változhat a kijelzők száma (épp
+    bedugott monitor, HDR-váltás): ilyenkor 122 (ERROR_INSUFFICIENT_BUFFER) jön, és a
+    Microsoft leírása szerint elölről kell kezdeni - nem „nincs kijelző”."""
+    rc = 122
+    for _attempt in range(4):
+        n_path = ctypes.wintypes.UINT()
+        n_mode = ctypes.wintypes.UINT()
+        rc = _user32.GetDisplayConfigBufferSizes(w32.QDC_ONLY_ACTIVE_PATHS,
+                                                 ctypes.byref(n_path), ctypes.byref(n_mode))
+        if rc != 0:
+            logging.error(f"[DISPLAY] GetDisplayConfigBufferSizes hiba: {rc}")
+            return [], []
+        paths = (w32._DISPLAYCONFIG_PATH_INFO * n_path.value)()
+        modes = (w32._DISPLAYCONFIG_MODE_INFO * n_mode.value)()
+        rc = _user32.QueryDisplayConfig(w32.QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_path), paths,
+                                        ctypes.byref(n_mode), modes, None)
+        if rc == 0:
+            return list(paths)[:n_path.value], list(modes)[:n_mode.value]
+        if rc != 122:
+            break
+        logging.info("[DISPLAY] A kijelzők száma a lekérdezés közben változott (122) - újra.")
+    logging.error(f"[DISPLAY] QueryDisplayConfig hiba: {rc}")
+    return [], []
 
 
 def _device_info(struct_obj, info_type, adapter_id, target_id):
@@ -98,7 +109,14 @@ def read_hdr_state(adapter_id, target_id):
     if _device_info(aci, w32.DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
                     adapter_id, target_id) == 0:
         v = aci.value
-        out.update(supported=bool(v & 0x1), enabled=bool(v & 0x2),
+        # A 0x4 (wideColorEnforced) az ACM jele: MÉRVE, bekapcsolt ACM + kikapcsolt HDR mellett
+        # aci9=0x7 (0x1|0x2|0x4), alapállapotban 0x1. Az ACM a Win11 22H2 óta létezik, az új (15)
+        # lekérdezés viszont csak 24H2 óta: a kettő között ez az ág dönt, és a puszta 0x2 az
+        # ACM-et is HDR-nek mutatná (ugyanaz a hiba, mint 2026-09-22-én az ACI2-ágon).
+        wide = bool(v & 0x2) and bool(v & 0x4)
+        out.update(supported=bool(v & 0x1), enabled=bool(v & 0x2) and not wide,
+                   wcg_enabled=wide,
+                   mode=w32.DISPLAY_ADVANCED_COLOR_MODE[1 if wide else 2 if v & 0x2 else 0],
                    limited_by_policy=bool(v & 0x8),
                    bits=aci.bitsPerColorChannel,
                    encoding=w32.DISPLAY_COLOR_ENCODING.get(aci.colorEncoding, str(aci.colorEncoding)),
@@ -112,8 +130,7 @@ def read_hdr_state(adapter_id, target_id):
         # 2026-09-22: bekapcsolt ACM + kikapcsolt HDR mellett value=0xD7, activeColorMode=1
         # (WCG), a 0x20 NINCS beállítva - a régi `or (v & 0x2)` ebből "HDR BEKAPCSOLVA"-t
         # olvasott, a nézet HDR-t mutatott, az ACM-kapcsolót letiltotta, a HDR-kikapcsolás
-        # pedig "nem sikerült"-tel bukott. A régi ACI(9) ágon (Win11 24H2 előtt) nincs ACM,
-        # ott a 0x2 valóban a HDR - azt a fenti tartalék-ág kezeli.
+        # pedig "nem sikerült"-tel bukott.
         out.update(supported=bool(v & 0x10),
                    enabled=bool(v & 0x20) or aci2.activeColorMode == 2,
                    limited_by_policy=bool(v & 0x8),
@@ -162,8 +179,8 @@ def set_hdr(adapter_id, target_id, enable):
         return True, state
     # A régi SET_ADVANCED_COLOR_STATE(10) Win11 24H2-n az egész "advanced color"-t kapcsolja,
     # vagyis az ACM-et (WCG) is - ott TILOS tartaléknak használni, mert a HDR helyett az
-    # ACM-et kapcsolná ki/be. Csak ott hívjuk, ahol az új (ACI2) API nincs meg: ott ACM
-    # nem is létezik, és a 10-es hívás valóban a HDR.
+    # ACM-et kapcsolná ki/be. Csak ott hívjuk, ahol az új (ACI2) API nincs meg; a verdikt
+    # ott is a visszaolvasás.
     if state.get('api') == 'win11':
         logging.error(f"[DISPLAY] A HDR átkapcsolása NEM sikerült (kért: {want}, tényleges: "
                       f"{state['enabled']}, rc={rc_new}); a régi tartalék-hívás Win11 24H2-n az "
@@ -257,22 +274,17 @@ def read_gamma_ramp(gdi_name):
 
     A DC-t a konkrét kijelzőre nyitjuk (CreateDCW a GDI-névvel), nem a teljes asztalra:
     több monitornál külön-külön más rámpa lehet betöltve.
-    Visszaad: dict(linear, max_deviation, curve) vagy None, ha nem olvasható."""
+    Visszaad: dict(linear, max_deviation, curve) vagy None, ha nem olvasható (az elsődleges
+    kijelző DC-je NEM tartalék: az egy másik monitor gammáját mutatná ennek a neve alatt)."""
     hdc = ctypes.windll.gdi32.CreateDCW(None, gdi_name, None, None) if gdi_name else 0
-    own = bool(hdc)
-    if not hdc:      # tartalék: az elsődleges kijelző asztali DC-je
-        hdc = ctypes.windll.user32.GetDC(0)
-        if not hdc:
-            logging.warning(f"[DISPLAY] Nem sikerült DC-t nyitni a gamma-rámpához ({gdi_name}).")
-            return None
+    if not hdc:
+        logging.warning(f"[DISPLAY] Nem sikerült DC-t nyitni a gamma-rámpához ({gdi_name}).")
+        return None
     ramp = (ctypes.c_ushort * 768)()
     try:
         ok = ctypes.windll.gdi32.GetDeviceGammaRamp(hdc, ctypes.byref(ramp))
     finally:
-        if own:
-            ctypes.windll.gdi32.DeleteDC(hdc)
-        else:
-            ctypes.windll.user32.ReleaseDC(0, hdc)
+        ctypes.windll.gdi32.DeleteDC(hdc)
     if not ok:
         logging.info(f"[DISPLAY] GetDeviceGammaRamp nem támogatott ezen a kijelzőn ({gdi_name}).")
         return None
@@ -297,8 +309,75 @@ def read_gamma_ramp(gdi_name):
             'tolerance': GAMMA_LINEAR_TOLERANCE, 'curve': curve}
 
 
+def _gdi_monitors(gdi_name):
+    """Egy GDI-kijelzőn lévő ÖSSZES monitor. Tükrözött (klón) módban több is van, és a lista
+    első eleme egy épp nem használt monitor is lehet - ezért a párosítás nem sorszám, hanem
+    az eszközútvonal szerint megy (pick_monitor). A felület-út a dwFlags=1
+    (EDD_GET_DEVICE_INTERFACE_NAME) lekérdezésből jön: MÉRVE betűre a DisplayConfig
+    monitorDevicePath értéke."""
+    out = []
+    j = 0
+    while True:
+        mon = w32._DISPLAY_DEVICEW()
+        mon.cb = ctypes.sizeof(mon)
+        if not _user32.EnumDisplayDevicesW(gdi_name, j, ctypes.byref(mon), 0):
+            break
+        iface = w32._DISPLAY_DEVICEW()
+        iface.cb = ctypes.sizeof(iface)
+        path = iface.DeviceID if _user32.EnumDisplayDevicesW(gdi_name, j, ctypes.byref(iface), 1) else ''
+        out.append({'id': mon.DeviceID, 'name': mon.DeviceString, 'path': path,
+                    'active': bool(mon.StateFlags & 1)})
+        j += 1
+    return out
+
+
+def pick_monitor(monitors, device_path):
+    """A DisplayConfig eszközútvonalához tartozó monitor-bejegyzés ({} ha nincs monitor)."""
+    want = (device_path or '').lower()
+    for m in monitors:
+        if want and m['path'].lower() == want:
+            return m
+    if len(monitors) > 1:
+        logging.warning(f"[DISPLAY] A(z) {device_path!r} útvonalhoz nincs pontos monitor-bejegyzés "
+                        f"({len(monitors)} jelölt) - az első aktív lesz.")
+    return next((m for m in monitors if m['active']), monitors[0] if monitors else {})
+
+
+def monitor_inf(monitor_device_id):
+    """A monitor-példány driverének INF-je (MONITOR\\AOCA610\\{guid}\\0004 -> 'monitor.inf') vagy None."""
+    parts = (monitor_device_id or '').split('\\')
+    if len(parts) < 4:
+        return None
+    try:
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f'{_DEVICE_CLASS_ROOT}\\{parts[2]}\\{parts[3]}')
+        return str(winreg.QueryValueEx(k, 'InfPath')[0]) or None
+    except OSError as e:
+        logging.info(f"[DISPLAY] A monitor INF-je nem olvasható ({monitor_device_id}): {e}")
+        return None
+
+
+def is_generic_monitor(inf, driver_name):
+    """A Windows általános monitor-drivere fut-e (True/False), vagy None, ha nem eldönthető.
+    Az INF dönt: a driver NEVE lefordított (magyar Windowson „Általános PnP monitor”), a régi
+    „generic” szó-keresés ott gyári drivernek mutatta."""
+    if inf:
+        return inf.lower() == 'monitor.inf'
+    name = (driver_name or '').lower()
+    return True if 'generic' in name or 'általános' in name else None
+
+
+def display_name(friendly, edid, tech, gdi_name, idx):
+    """A kijelző neve a felületen. A laptop-panelnek többnyire nincs saját neve, és eddig a
+    VIDEOKÁRTYA neve állt a helyén."""
+    if friendly or (edid or {}).get('name'):
+        return friendly or edid['name']
+    if tech in w32.DISPLAY_BUILTIN_OUTPUTS:
+        return 'Beépített kijelző'
+    return f"Kijelző ({(gdi_name or '').split(chr(92))[-1] or idx + 1})"
+
+
 def _gdi_devices():
-    """A rendszer GDI kijelző-nevei (\\\\.\\DISPLAY1, ...) és a rajtuk lévő monitor neve."""
+    """A rendszer GDI kijelző-nevei (\\\\.\\DISPLAY1, ...) és a rajtuk lévő monitorok."""
     out = {}
     i = 0
     while True:
@@ -309,21 +388,10 @@ def _gdi_devices():
         i += 1
         if not (d.StateFlags & w32.DISPLAY_DEVICE_ATTACHED_TO_DESKTOP):
             continue
-        mon = w32._DISPLAY_DEVICEW()
-        mon.cb = ctypes.sizeof(mon)
-        mon_id, mon_name = '', ''
-        if _user32.EnumDisplayDevicesW(d.DeviceName, 0, ctypes.byref(mon), 0):
-            mon_id = mon.DeviceID
-            mon_name = mon.DeviceString
         out[d.DeviceName] = {
             'adapter': d.DeviceString,
             'primary': bool(d.StateFlags & w32.DISPLAY_DEVICE_PRIMARY_DEVICE),
-            'monitor_device_id': mon_id,
-            # A MONITOR illesztőprogramjának neve ("Generic PnP Monitor" vs. a gyári modellnév).
-            # Ez dönti el, hogy VAN-E egyáltalán gyári ICC-profil esély ezen a gépen: a gyári
-            # monitor-INF telepít és társít egy gyári profilt, a generikus monitor.inf nem.
-            # Enélkül a "miért nem olyan a kép, mint gyárilag" kérdés megválaszolhatatlan.
-            'monitor_driver': mon_name,
+            'monitors': _gdi_monitors(d.DeviceName),
         }
     return out
 
@@ -362,16 +430,23 @@ def enumerate_displays():
         hdr_state = read_hdr_state(p.targetInfo.adapterId, p.targetInfo.id)
         rr = p.targetInfo.refreshRate
         info = gdi.get(gdi_name, {})
+        mon = pick_monitor(info.get('monitors') or [], dev_path)
+        inf = monitor_inf(mon.get('id'))
         edid = match_edid(dev_path, edids)
         displays.append({
             'index': idx,
             'gdi_name': gdi_name,
-            'name': friendly or info.get('adapter') or gdi_name or f'Kijelző {idx + 1}',
+            'name': display_name(friendly, edid, tech, gdi_name, idx),
             'device_path': dev_path,
             'adapter': info.get('adapter', ''),
-            'monitor_driver': info.get('monitor_driver', ''),
-            'monitor_device_id': info.get('monitor_device_id', ''),
-            'generic_monitor': 'generic' in (info.get('monitor_driver', '') or '').lower(),
+            # A MONITOR illesztőprogramja ("Generic PnP Monitor" vs. a gyári modellnév). Ez dönti
+            # el, hogy VAN-E egyáltalán gyári ICC-profil esély ezen a gépen: a gyári monitor-INF
+            # telepít és társít egy gyári profilt, a Windows monitor.inf-je nem. Enélkül a "miért
+            # nem olyan a kép, mint gyárilag" kérdés megválaszolhatatlan.
+            'monitor_driver': mon.get('name', ''),
+            'monitor_inf': inf,
+            'monitor_device_id': mon.get('id', ''),
+            'generic_monitor': is_generic_monitor(inf, mon.get('name')),
             'primary': info.get('primary', False),
             'connection': w32.DISPLAY_OUTPUT_TECHNOLOGY.get(tech, f'0x{tech:x}' if tech else '?'),
             'refresh_hz': round(rr.Numerator / rr.Denominator, 2) if rr.Denominator else None,
@@ -420,11 +495,18 @@ def find_display_target(adapter_low, adapter_high, target_id):
 def _edid_luminance(raw):
     """A CTA-861 HDR Static Metadata blokkból a fényerő-adatok.
     A kódolás a szabvány szerint: nit = 50 * 2^(érték/32); a minimum ebből százalékosan
-    származik. Visszaad: dict vagy None, ha nincs ilyen blokk (nem HDR-képes EDID)."""
-    if len(raw) < 256 or raw[128] != 0x02:
-        return None
-    cta = raw[128:256]
-    end = cta[2] if cta[2] > 4 else 128     # a DTD-k kezdete = a data block gyűjtemény vége
+    származik. A 0 nyers érték a szabványban „nincs megadva” (nem 50 nit). A CTA-blokk nem
+    mindig az első kiterjesztés. Visszaad: dict vagy None, ha nincs ilyen blokk (nem HDR-képes EDID)."""
+    for start in range(128, len(raw) - 127, 128):
+        if raw[start] == 0x02:
+            lum = _cta_luminance(raw[start:start + 128])
+            if lum:
+                return lum
+    return None
+
+
+def _cta_luminance(cta):
+    end = min(cta[2], 127)      # az időzítés-leírók kezdete = az adatblokkok vége; 0 és 4 = nincs adatblokk
     idx = 4
     while idx < end and idx < len(cta):
         b0 = cta[idx]
@@ -437,11 +519,11 @@ def _edid_luminance(raw):
                 'eotf_pq': bool(eotf & 4), 'eotf_hlg': bool(eotf & 8),
                 'peak_nits': None, 'frame_avg_nits': None, 'min_nits': None,
             }
-            if len(body) > 3:
+            if len(body) > 3 and body[3]:
                 out['peak_nits'] = round(50 * (2 ** (body[3] / 32.0)))
-            if len(body) > 4:
+            if len(body) > 4 and body[4]:
                 out['frame_avg_nits'] = round(50 * (2 ** (body[4] / 32.0)))
-            if len(body) > 5 and out['peak_nits']:
+            if len(body) > 5 and body[5] and out['peak_nits']:
                 out['min_nits'] = round(out['peak_nits'] * ((body[5] / 255.0) ** 2) / 100.0, 4)
             return out
         idx += 1 + ln
@@ -462,6 +544,12 @@ def _edid_chromaticity(raw):
         'blue':  (q(raw[31], 6, lo2), q(raw[32], 4, lo2)),
         'white': (q(raw[33], 2, lo2), q(raw[34], 0, lo2)),
     }
+    (rx, ry), (gx, gy), (bx, by) = out['red'], out['green'], out['blue']
+    if abs((gx - rx) * (by - ry) - (bx - rx) * (gy - ry)) / 2 < 0.02 or not out['white'][1]:
+        # Kitöltetlen színpontok (virtuális/olcsó kijelző): az sRGB háromszöge 0,112, egy valódi
+        # panelé soha nem esik 0,02 alá. A „0% sRGB” hamis állítás lenne.
+        logging.info("[DISPLAY] Az EDID színpontjai kitöltetlenek - nincs színtartomány-adat.")
+        return None
     out = {k: (round(v[0], 4), round(v[1], 4)) for k, v in out.items()}
     out['gamma'] = round((raw[23] + 100) / 100.0, 2) if raw[23] != 0xFF else None
     return out
@@ -545,13 +633,14 @@ def match_edid(device_path, edids):
     példányokon nincs HDR-adat, lásd collect_edids)."""
     if not device_path or not edids:
         return None
-    parts = device_path.split('#')
+    parts = device_path.lower().split('#')       # a registry kulcsnevei nem különböztetnek kis- és nagybetűt
     if len(parts) >= 3:
         exact = f'{parts[1]}\\{parts[2]}'
-        if exact in edids:
-            return edids[exact]
+        for k, v in edids.items():
+            if k.lower() == exact:
+                return v
         model = parts[1]
-        same = [v for k, v in edids.items() if k.split('\\')[0] == model]
+        same = [v for k, v in edids.items() if k.lower().split('\\')[0] == model]
         if same:
             best = max(same, key=lambda e: e['bytes'])
             logging.debug(f"[DISPLAY] EDID: a pontos példány ({exact}) nincs meg, "
@@ -683,6 +772,10 @@ def install_profile(src_path):
     if not os.path.exists(dest):
         logging.warning(f"[DISPLAY] A telepítés sikeresnek tűnt, de a fájl nincs a mappában: {dest}")
         return False, 'A telepítés nem hozta létre a fájlt a színprofil-mappában.'
+    if not filecmp.cmp(src_path, dest, shallow=False):
+        logging.error(f"[DISPLAY] A mappában lévő {name} tartalma eltér a telepített fájltól.")
+        return False, (f'Már van ugyanilyen nevű, de más tartalmú profil a gépen ({name}), és a Windows azt '
+                       'hagyta meg. Töröld a régit, vagy nevezd át az új fájlt.')
     logging.info(f"[DISPLAY] Telepítve: {dest}")
     return True, name
 
@@ -800,13 +893,13 @@ def registered_profiles_report():
     return out
 
 
-def repair_registered_profiles(dry_run=False):
+def repair_registered_profiles(defaults=None):
     """A törött (nem létező fájlra mutató) profil-regisztrációk eltávolítása.
 
     Csak azokat a bejegyzéseket törli, amelyek fájlja BIZONYÍTOTTAN hiányzik - ép
     regisztrációhoz nem nyúlunk. A törlés előtt minden érintett bejegyzést névvel
-    naplózunk (destruktív lépés). A Windows a hiányzó bejegyzést a saját beépített
-    alapértelmezésével pótolja, tehát a törlés a helyreállítás, nem a kár.
+    naplózunk (destruktív lépés). A Windows saját gépszintű bejegyzéseit (`defaults`:
+    név -> (típus, érték)) nem töröljük, hanem a gyári értékre írjuk vissza.
     Visszaad: (eltavolitott_lista, hiba_lista)."""
     removed, errors = [], []
     for entry in registered_profiles_report():
@@ -814,13 +907,14 @@ def repair_registered_profiles(dry_run=False):
             continue
         root = winreg.HKEY_CURRENT_USER if entry['root'] == 'HKCU' else winreg.HKEY_LOCAL_MACHINE
         label = f"{entry['root']}\\RegisteredProfiles\\{entry['name']} -> '{entry['profile']}'"
-        if dry_run:
-            removed.append(label)
-            continue
-        logging.warning(f"[DISPLAY] Törött regisztráció ELTÁVOLÍTÁSA: {label}")
+        default = (defaults or {}).get(entry['name'].lower()) if entry['root'] == 'HKLM' else None
+        logging.warning(f"[DISPLAY] Törött regisztráció {f'-> gyári érték ({default[1]})' if default else 'ELTÁVOLÍTÁSA'}: {label}")
         try:
             k = winreg.OpenKey(root, _ICM_REGISTERED, 0, winreg.KEY_SET_VALUE)
-            winreg.DeleteValue(k, entry['name'])
+            if default:
+                winreg.SetValueEx(k, entry['name'], 0, default[0], default[1])
+            else:
+                winreg.DeleteValue(k, entry['name'])
             removed.append(label)
         except OSError as e:
             logging.error(f"[DISPLAY] Nem sikerült eltávolítani ({label}): {e}")

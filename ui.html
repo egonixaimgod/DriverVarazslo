@@ -1176,8 +1176,35 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .btn-stress:disabled{opacity:0.4;cursor:not-allowed;transform:none;box-shadow:none}
 .btn-stress.btn-ramtest{background:linear-gradient(135deg,#3ee85f,#0fa83a);box-shadow:0 8px 30px rgba(30,220,70,0.38)}
 .btn-stress.btn-ramtest:hover{box-shadow:0 10px 40px rgba(30,220,70,0.6)}
-.stress-dl-box{padding:14px 18px;margin-bottom:16px;flex-direction:column;gap:8px}
-.stress-dl-label{font-size:12.5px;color:var(--text2);font-weight:600}
+/* Letöltés-kártya (2026-12-23): a jobb felső sarokban, az értesítések fölött; folyamat közben az ablakban */
+.dl-cards{display:flex;flex-direction:column;gap:10px}
+.dl-cards:empty{display:none}
+.dl-card{width:360px;max-width:calc(100vw - 36px);padding:13px 16px 12px;border-radius:14px;background:#21133d;
+  border:1px solid rgba(190,120,255,0.55);box-shadow:0 14px 44px rgba(0,0,0,0.55);display:flex;flex-direction:column;gap:7px;
+  font-variant-numeric:tabular-nums}
+.dl-top,.dl-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.dl-name{flex:1;min-width:0;font-size:14.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dl-pct{font-size:19px;font-weight:800;color:#fff}
+.dl-phase{font-size:12.5px;color:var(--text2)}
+.dl-row{font-size:12px;color:var(--text2);min-height:17px}
+.dl-info{color:#fff;font-weight:600}
+.dl-card.stall{border-color:#ffb454}
+.dl-card.stall .dl-phase{color:#ffc98a;font-weight:700}
+/* A folyamatablakban egy letöltés egy sor + sáv: három driver jön le egyszerre, a napló is férjen el. */
+#mp-dl{gap:6px;flex-shrink:0}
+#mp-dl .dl-card{width:100%;max-width:none;box-shadow:none;background:rgba(180,100,255,0.08);border-color:rgba(180,100,255,0.25);
+  padding:7px 12px 8px;border-radius:10px;display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto;
+  grid-template-areas:"name phase info eta pct" "bar bar bar bar bar";gap:5px 12px;align-items:baseline}
+#mp-dl .dl-top,#mp-dl .dl-row{display:contents}
+#mp-dl .dl-name{grid-area:name;font-size:12.5px}
+#mp-dl .dl-phase{grid-area:phase;font-size:12px}
+#mp-dl .dl-card:not(.busy):not(.stall) .dl-phase{display:none}
+#mp-dl .dl-info{grid-area:info;font-size:12px}
+#mp-dl .dl-eta{grid-area:eta;font-size:12px;color:var(--text2)}
+#mp-dl .dl-pct{grid-area:pct;font-size:13px;min-width:34px;text-align:right}
+#mp-dl .progress{grid-area:bar;height:6px}
+#mp-dl .dl-card.stall{border-color:#ffb454;
+  grid-template-areas:"name name info eta pct" "bar bar bar bar bar" "phase phase phase phase phase"}
 .tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:12px}
 /* 2026-11-26 (explicit user decision: „ocd-zése”): a 22 program témánként, al-dobozokban
    (A–E); minden dobozban ugyanaz a kártyaszélesség, hogy az oszlopok egymás alatt legyenek. */
@@ -2422,7 +2449,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
            amiket össze lehetne vonni h halal"*. A két korábbi nézet (`view-wu`,
            `view-winact`) tartalma VÁLTOZATLANUL került ide, két szakaszként - minden
            elem-azonosító a régi, mert a JS azokra hivatkozik (wu-status, winact-windows,
-           winact-office, btn-winact, btn-officeact, stress-dl-office*, officeact-plan).
+           winact-office, btn-winact, btn-officeact, officeact-plan).
            Az oldalsáv így 15 helyett 13 elem.
 
            SZÁNDÉKOSAN EGYMÁS ALATT, NEM AL-FÜLEKEN: négy rövid panelről van szó, és egy
@@ -2527,13 +2554,6 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
           <div id="winact-office">Állapot lekérdezése...</div>
           <div class="winact-btnrow">
             <button class="btn btn-big btn-primary" onclick="activateOffice()" id="btn-officeact">📄 Office Aktiválása</button>
-          </div>
-          <!-- Letöltési folyamat-sáv. Ugyanaz a `stress_dl_progress` esemény hajtja, mint
-               a Stress és a Benchmark nézetét (onStressDlProgress) - így a letöltés
-               megjelenítése EGY helyen él, és nem kell felugró folyamat-modál. -->
-          <div class="glass stress-dl-box" id="stress-dl-office" style="display:none;margin-top:12px">
-            <div class="stress-dl-label" id="stress-dl-office-label">Letöltés...</div>
-            <div class="progress" id="stress-dl-office-prog"><div class="progress-fill" id="stress-dl-office-fill"></div></div>
           </div>
           <!-- A gomb melletti magyarázat CSAK AKKOR jelenik meg, ha van mit mondani:
                nincs beállítva a csomag linkje (ilyenkor a gomb le is van tiltva), vagy
@@ -3023,7 +3043,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
       <!-- VIEW: Szervízprogramok könyvtára (2026-10-30, explicit user decision: a programok külön
            menüpontba, a régi 621 MB-os stresstools.zip helyett programonkénti csomagokkal; a
            licences programok a bolt Drive-járól, jelszóval - app/toollib_core.py). Az azonosítók
-           (tool-grid, svc-badge, stress-dl*, btn-tools-*) változatlanok, csak ide költöztek. -->
+           (tool-grid, svc-badge, btn-tools-*) változatlanok, csak ide költöztek. -->
       <div class="view" id="view-toollib">
         <div class="view-hero vh-teal" data-emoji="🧰">
           <div class="vh-text">
@@ -3038,12 +3058,6 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
           <div class="vh-actions">
             <button class="btn btn-sm" id="toollib-forget" style="display:none" onclick="forgetToollibPassword()" title="A megjegyzett Drive-jelszó törlése erről a gépről">🔓 Jelszó elfelejtése</button>
           </div>
-        </div>
-
-        <!-- Letöltési folyamat-sáv (egyenkénti indítás első letöltésekor) -->
-        <div class="glass stress-dl-box" id="stress-dl" style="display:none">
-          <div class="stress-dl-label" id="stress-dl-label">Letöltés...</div>
-          <div class="progress" id="stress-dl-prog"><div class="progress-fill" id="stress-dl-fill"></div></div>
         </div>
 
         <!-- Szervíz programok -->
@@ -3120,12 +3134,6 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
           </div>
         </div>
 
-        <!-- Letöltési folyamat-sáv (első indításkor a stresstools.zip letöltése) -->
-        <div class="glass stress-dl-box" id="stress-dl-bench" style="display:none">
-          <div class="stress-dl-label" id="stress-dl-bench-label">Letöltés...</div>
-          <div class="progress" id="stress-dl-bench-prog"><div class="progress-fill" id="stress-dl-bench-fill"></div></div>
-        </div>
-
         <!-- Automata futtató panel (rejtett; a "Benchmark futtatása" gomb nyitja, feltöltés után bezárul) -->
         <div class="panel glass" id="bench-auto-panel" style="display:none">
           <div class="bench-auto-head">
@@ -3169,7 +3177,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
             <div class="bench-warn" id="bench-warn"></div>
             <div class="toolbar" style="margin:0">
               <button class="btn btn-primary" onclick="promptAndUploadBenchResult()" id="btn-bench-upload">🏆 Feltöltés a ranglistára</button>
-              <span style="font-size:11.5px;color:var(--text3)">Már csak a gép nevét kell megadni — a hardver-adatok automatikusan mennek. Ugyanarról a gépről újra feltöltve a korábbi sor <b style="color:var(--text2)">frissül</b> (nem duplikálódik).</span>
+              <span id="bench-upload-hint" style="font-size:11.5px;color:var(--text3)">Már csak a gép nevét kell megadni — a hardver-adatok automatikusan mennek. Ugyanarról a gépről újra feltöltve a korábbi sor <b style="color:var(--text2)">frissül</b> (nem duplikálódik).</span>
             </div>
           </div>
         </div>
@@ -3386,6 +3394,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
         <div class="progress"><div class="progress-fill" id="mp-store-fill"></div></div>
         <div class="mp-store-row"><span id="mp-store-state"></span><span id="mp-store-speed"></span></div>
       </div>
+      <div class="dl-cards" id="mp-dl"></div>
       <div class="modal-counter" id="mp-counter"></div>
       <div class="modal-status" id="mp-status"></div>
       <div class="modal-time" id="mp-time"></div>
@@ -3570,7 +3579,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
 </div>
 
 <!-- Toast container -->
-<div class="toast-container" id="toasts"></div>
+<div class="toast-container" id="toasts"><div class="dl-cards" id="dl-cards"></div></div>
 
 <script>
 /* ========== STATE ========== */
@@ -3960,8 +3969,8 @@ window.handlePyEvent = function(payload) {
     case 'boot_fixer_ready':
       onBootFixerReady(data);
       break;
-    case 'stress_dl_progress':
-      onStressDlProgress(data);
+    case 'dl_progress':
+      onDlProgress(data);
       break;
     case 'shoplabel_result':
       onShopLabelResult(data);
@@ -4451,7 +4460,10 @@ function switchView(name) {
    új állapotot a következő display_info rajzolja ki. Így egy elbukott kapcsolás nem
    hagyhat a képernyőn hamis "BE" feliratot. */
 let displayState = null;
-let cmSel = null;          // a kiválasztott kijelző `index` mezője
+let cmSel = null;          // a kiválasztott kijelző AZONOSSÁGA (cmId), nem a sorszáma: egy
+                           // közben bedugott monitor elcsúsztatja a sorszámokat
+let cmDetOpen = false;     // nyitva van-e a „Részletes kijelző-adatok” (egy művelet ne csukja be)
+let cmPlanSeq = 0;         // a gyári előnézet sorszáma: egy megkésett válasz ne írjon a futó ablakba
 let cmBusy = false;
 let cmBusyTimer = null;
 let cmWcsOpen = false;     // a Windows WCS-fájlok csoportja a könyvtárban (alapból zárva)
@@ -4490,9 +4502,11 @@ function cmAct(label, fn) {
   fn();
 }
 
+function cmId(m) { return [m.adapter_low, m.adapter_high, m.target_id].join(':'); }
+
 function cmMon() {
   const mons = (displayState && displayState.displays) || [];
-  for (let i = 0; i < mons.length; i++) { if (mons[i].index === cmSel) return mons[i]; }
+  for (let i = 0; i < mons.length; i++) { if (cmId(mons[i]) === cmSel) return mons[i]; }
   return mons[0] || null;
 }
 
@@ -4503,8 +4517,9 @@ function cmLib(file) {
   return null;
 }
 
-/* A kijelző aktuális színmódja. ACM (WCG) módban a Windows a HDR/advanced color profilt
-   használja, ezért a "most ez fut" jelölés ilyenkor a HDR-helyre kerül. */
+/* A kijelző aktuális színmódja. ACM (WCG) módban is az SDR-hely profilja hat: a Microsoft
+   leírása szerint az SDR-társítás "akár hagyományos, akár Advanced Color SDR" módra szól, a
+   HDR-társítás pedig csak HDR-re (2026-12-23-ig itt fordítva állt). */
 function cmMode(m) {
   const h = (m && m.hdr) || {};
   if (h.enabled) return 'HDR';
@@ -4516,9 +4531,9 @@ function renderDisplayInfo(d) {
   displayState = d || {};
   cmSetBusy(false);
   const mons = displayState.displays || [];
-  if (mons.length && !mons.some(function (m) { return m.index === cmSel; })) {
+  if (mons.length && !mons.some(function (m) { return cmId(m) === cmSel; })) {
     const prim = mons.filter(function (m) { return m.primary; })[0];
-    cmSel = (prim || mons[0]).index;
+    cmSel = cmId(prim || mons[0]);
   }
   cmRenderAlerts();
   cmRenderTabs();
@@ -4563,13 +4578,17 @@ function cmRenderTabs() {
   if (mons.length < 2) { el.innerHTML = ''; el.style.display = 'none'; return; }
   el.style.display = '';
   el.innerHTML = mons.map(function (m) {
-    return '<button class="cm-mon-tab' + (m.index === cmSel ? ' active' : '') + '" onclick="cmSelect(' + m.index + ')">' +
-      (m.primary ? '⭐ ' : '🖥️ ') + dispEsc(m.name) + ' <span style="opacity:.7">· ' + dispEsc(m.connection) + '</span></button>';
+    /* Két egyforma monitornál a név nem különböztet meg: ott a Windows-név is kell. */
+    const twin = mons.some(function (x) { return x !== m && x.name === m.name; });
+    return '<button class="cm-mon-tab' + (cmId(m) === cmSel ? ' active' : '') + '" onclick="cmSelect(' + m.index + ')">' +
+      (m.primary ? '⭐ ' : '🖥️ ') + dispEsc(m.name) + ' <span style="opacity:.7">· ' + dispEsc(m.connection) +
+      (twin ? ' · ' + dispEsc(String(m.gdi_name || '').split('\\').pop()) : '') + '</span></button>';
   }).join('');
 }
 
 function cmSelect(idx) {
-  cmSel = idx;
+  const m = ((displayState && displayState.displays) || []).filter(function (x) { return x.index === idx; })[0];
+  if (m) cmSel = cmId(m);
   cmRenderTabs();
   cmRenderMonitor();
 }
@@ -4604,15 +4623,15 @@ function cmRenderMonitor() {
   const h = m.hdr || {};
   const pr = m.profiles || {};
   const mode = cmMode(m);
-  const live = mode === 'SDR' ? pr.active_sdr : pr.active_hdr;
+  const live = mode === 'HDR' ? pr.active_hdr : pr.active_sdr;
   const liveP = cmLib(live);
 
   /* --- fejléc: név + a két legfontosabb tény (mód, épp használt profil) --- */
   let head = '<div class="cm-mon-head"><div class="cm-mon-icon">🖥️</div><div>' +
     '<div class="cm-mon-name">' + dispEsc(m.name) +
     (m.primary ? ' <span class="cm-badge sdr">ELSŐDLEGES</span>' : '') +
-    (m.monitor_driver ? (m.generic_monitor ? ' <span class="cm-badge warn">generikus monitor-driver</span>'
-                                           : ' <span class="cm-badge on">gyári monitor-driver</span>') : '') + '</div>' +
+    (m.generic_monitor === true ? ' <span class="cm-badge off" title="A Windows általános monitor-drivere (monitor.inf) fut. Ez rendben van, csak gyári színprofil nem jött vele.">általános monitor-driver</span>'
+      : m.generic_monitor === false ? ' <span class="cm-badge on">gyári monitor-driver</span>' : '') + '</div>' +
     '<div class="cm-mon-meta">' + dispEsc(m.connection) + (m.refresh_hz ? ' · ' + m.refresh_hz + ' Hz' : '') +
     (h.bits ? ' · ' + h.bits + ' bit' : '') + (h.encoding ? ' · ' + dispEsc(h.encoding) : '') +
     ' · ' + dispEsc(m.adapter || '') + '</div></div>' +
@@ -4624,7 +4643,7 @@ function cmRenderMonitor() {
     '</div></div>';
 
   /* --- 3 kapcsoló-kártya: HDR, ACM, gamma --- */
-  const hdrNa = !h.supported;
+  const hdrNa = !h.supported && !h.enabled;   /* ami BE van, azt ki is lehessen kapcsolni */
   const hdrCard = '<div class="cm-ctl"' + (h.enabled ? ' data-on="1"' : '') + (hdrNa ? ' data-na="1"' : '') + '>' +
     '<div class="cm-ctl-top"><div class="cm-ctl-t">🌗 HDR<small>nagy dinamikatartomány</small></div>' +
     cmSwitch(h.enabled, hdrNa, 'cmToggleHdr(this)') + '</div>' +
@@ -4634,18 +4653,19 @@ function cmRenderMonitor() {
                    : 'Bekapcsoláskor a kép 1-2 másodpercre elsötétülhet — ez normális.')) +
     (h.limited_by_policy ? ' <span class="cm-badge warn">házirend korlátozza</span>' : '') + '</div></div>';
 
-  const acmNa = !h.wcg_supported;
+  const acmNa = !h.wcg_supported && !h.wcg_enabled;
   const locked = !!displayState.acm_guard;
   /* Tartós tiltás alatt a kijelzőnkénti kapcsoló le van tiltva: a zár a következő
      frissítéskor (és bejelentkezéskor) úgyis visszakapcsolná - egy kapcsoló, ami
      egy pillanatra működni látszik, rosszabb, mint egy letiltott. */
-  const acmDis = acmNa || h.enabled || locked;
+  const acmDis = !h.wcg_supported || h.enabled || locked;
   const acmCard = '<div class="cm-ctl"' + (h.wcg_enabled ? ' data-warn="1"' : '') + (acmNa ? ' data-na="1"' : '') + '>' +
     '<div class="cm-ctl-top"><div class="cm-ctl-t">🎨 Automatikus színkezelés<small>Windows: „Automatically manage color for apps”</small></div>' +
     cmSwitch(h.wcg_enabled, acmDis, 'cmToggleAcm(this)') + '</div>' +
     '<div class="cm-ctl-v">' + (acmNa ? 'Nem elérhető' : (h.enabled ? 'HDR-ben nem értelmezett'
       : (h.wcg_enabled ? 'BEKAPCSOLVA' : 'Kikapcsolva'))) + '</div>' +
     '<div class="cm-ctl-h">' + (acmNa ? 'Windows 11 24H2 és támogató kijelző kell hozzá.'
+      : !h.wcg_supported ? 'Ezen a Windowson csak a Beállításokban kapcsolható (innen Windows 11 24H2-től).'
       : (locked ? '⛔ <b>Tartósan letiltva</b> — a 2. résznél engedélyezheted újra.'
                 : 'A Windows színkezeli az appokat; széles gamutú panelen tompíthatja a színeket.')) + '</div></div>';
 
@@ -4688,7 +4708,7 @@ function cmRenderMonitor() {
       '</div>' +
       '<div class="cm-slot-row">' +
       '<select class="cm-select" id="cm-sel-' + key + '"' + (dis ? ' disabled' : '') + '>' +
-      (active ? '' : '<option value="" selected>— válassz profilt —</option>') + opts + '</select>' +
+      (opts.indexOf('" selected>') >= 0 ? '' : '<option value="" selected>— válassz profilt —</option>') + opts + '</select>' +
       '<button class="btn btn-sm btn-primary" onclick="cmActivate(\'' + key + '\')"' + (dis ? ' disabled' : '') + '>✔ Aktiválás</button>' +
       (active ? '<button class="btn btn-sm" onclick="cmClearSlot(\'' + key + '\')">✖ Levétel</button>' : '') +
       '</div></div>';
@@ -4700,8 +4720,8 @@ function cmRenderMonitor() {
   } else if (!lib.length) {
     slots += '<div class="cm-locked">ℹ️ <div>Nincs kijelzőre tehető profil a gépen — telepíts egyet a 3. résznél.</div></div>';
   }
-  slots += slot('sdr', '☀️', 'SDR-profil', 'Normál (SDR) módban ezt használja a kijelző.', pr.active_sdr, mode === 'SDR') +
-    slot('hdr', '🌗', 'HDR / ACM-profil', 'HDR-ben és bekapcsolt automatikus színkezelésnél ezt használja.', pr.active_hdr, mode !== 'SDR') +
+  slots += slot('sdr', '☀️', 'SDR-profil', 'Normál (SDR) módban ezt használja a kijelző, bekapcsolt automatikus színkezelésnél is.', pr.active_sdr, mode !== 'HDR') +
+    slot('hdr', '🌗', 'HDR-profil', 'Bekapcsolt HDR mellett ezt használja.', pr.active_hdr, mode === 'HDR') +
     '</div>';
 
   box.innerHTML = head + '<div class="cm-ctl-grid">' + hdrCard + acmCard + gCard + '</div>' + slots + cmDetails(m);
@@ -4716,7 +4736,7 @@ function cmDetails(m) {
   let facts = '';
   const F = function (k, v) { facts += '<div class="cm-fact"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
   F('GDI-név', dispEsc(m.gdi_name));
-  F('Monitor-driver', dispEsc(m.monitor_driver || '—'));
+  F('Monitor-driver', dispEsc(m.monitor_driver || '—') + (m.monitor_inf ? ' (' + dispEsc(m.monitor_inf) + ')' : ''));
   F('Aktív színmód', dispEsc(h.mode || (h.enabled ? 'HDR' : 'SDR')));
   F('Bitmélység', h.bits ? h.bits + ' bit' : '—');
   if (ch && ch.gamma) F('EDID gamma', ch.gamma);
@@ -4760,13 +4780,15 @@ function cmDetails(m) {
       '</b>/65535 (tűrés ' + gr.tolerance + ').</div>'
     : '<div class="cm-note">A gamma-tábla nem olvasható ezen a kijelzőn.</div>';
 
-  return '<details class="cm-details"><summary>📊 Részletes kijelző-adatok — fényerő, színtartomány, gamma-görbe</summary>' +
+  return '<details class="cm-details"' + (cmDetOpen ? ' open' : '') + ' ontoggle="cmDetToggle(this)"><summary>📊 Részletes kijelző-adatok — fényerő, színtartomány, gamma-görbe</summary>' +
     '<div class="cm-det-body">' +
     '<div class="cm-det-box"><div class="cm-det-t">Adatok</div><div class="cm-facts">' + facts + '</div></div>' +
     '<div class="cm-det-box"><div class="cm-det-t">Fényerő &amp; színtartomány</div>' + bright + '</div>' +
     '<div class="cm-det-box"><div class="cm-det-t">Gamma-görbe (GPU LUT)</div>' + gamma + '</div>' +
     '</div></details>';
 }
+
+function cmDetToggle(el) { cmDetOpen = !!el.open; }
 
 function cmRenderSystem() {
   /* KÉT EGYFORMA LOGIKÁJÚ KÁRTYA (2026-09-22, explicit user decision: "alapból legyen
@@ -4786,16 +4808,19 @@ function cmRenderSystem() {
     '<small>' + (calOn
       ? 'Kikapcsolva: minden profil azonnal lekerül, a gamma lineáris lesz, és tartósan így is marad.'
       : (pGuard ? 'Utolsó ellenőrzés: ' + (pLast ? dispEsc(pLast) : 'még nem futott (a következő bejelentkezéskor fut)')
+                : d.profile_guard === null ? '❔ A bejelentkezéskori zár állapota nem olvasható - nyomj a Frissítésre.'
                 : '⚠️ A bejelentkezéskori zár NINCS telepítve (korábbi verzióval tiltottad le). ' +
                   '<a href="#" onclick="cmLoadingGuardFix();return false" style="color:#ffc978">Telepítés most</a>')) +
     '</small></div></div>' + cmSwitch(calOn, false, 'cmToggleLoading(this)') + '</div>';
   const aGuard = !!d.acm_guard;
+  const aUnk = d.acm_guard === null;   /* a feladat nem volt lekérdezhető: ez nem „nincs zár” */
   const aLast = cut(d.acm_guard_last);
-  const card2 = '<div class="cm-sys" data-on="' + (aGuard ? '0' : '1') + '">' +
+  const card2 = '<div class="cm-sys" data-on="' + (aGuard ? '0' : aUnk ? '' : '1') + '">' +
     '<div class="cm-sys-body"><div class="cm-sys-t">' + (aGuard ? '⛔ AUTOMATIKUS SZÍNKEZELÉS TARTÓSAN LETILTVA'
-                                                                 : '✅ AUTOMATIKUS SZÍNKEZELÉS ENGEDÉLYEZVE') + '</div>' +
+      : aUnk ? '❔ AUTOMATIKUS SZÍNKEZELÉS: A TILTÁS ÁLLAPOTA NEM OLVASHATÓ' : '✅ AUTOMATIKUS SZÍNKEZELÉS ENGEDÉLYEZVE') + '</div>' +
     '<div class="cm-sys-h">' + (aGuard
       ? 'Minden kijelzőn ki van kapcsolva, és minden bejelentkezéskor újra kikapcsolja. Ha a Windows közben visszakapcsolja (pl. 10 bites mód), a következő bejelentkezéskor vagy e nézet megnyitásakor kapcsol ki újra.'
+      : aUnk ? 'Nem derült ki, él-e a tartós tiltás. Nyomj a Frissítésre; ha így marad, a kapcsolóval újra beállíthatod.'
       : 'A Windows dönt, kijelzőnként pedig kézzel is kapcsolhatod (1. rész).') +
     '<small>' + (aGuard
       ? 'Utolsó ellenőrzés: ' + (aLast ? dispEsc(aLast) : 'még nem futott (a következő bejelentkezéskor fut)')
@@ -4804,8 +4829,8 @@ function cmRenderSystem() {
   const nb = (d.registered || []).filter(function (r) { return r.missing; }).length;
   const no = (d.orphans || []).length;
   const chips = '<div class="cm-health">' +
-    '<span class="cm-chip ' + (nb ? 'warn' : 'ok') + '">' + (nb ? '⚠️ ' + nb + ' törött regisztráció' : '✅ Színkezelés-regisztráció ép') + '</span>' +
-    '<span class="cm-chip ' + (no ? 'warn' : 'ok') + '">' + (no ? '⚠️ ' + no + ' árva társítás' : '✅ Nincs árva társítás') + '</span>' +
+    '<span class="cm-chip ' + (nb || !d.registered ? 'warn' : 'ok') + '">' + (!d.registered ? '❔ A színkezelés-regisztráció nem olvasható' : nb ? '⚠️ ' + nb + ' törött regisztráció' : '✅ Színkezelés-regisztráció ép') + '</span>' +
+    '<span class="cm-chip ' + (no || !d.orphans ? 'warn' : 'ok') + '">' + (!d.orphans ? '❔ Az árva társítások nem olvashatók' : no ? '⚠️ ' + no + ' árva társítás' : '✅ Nincs árva társítás') + '</span>' +
     (nb || no ? '<button class="btn btn-sm btn-danger" onclick="cmRepair()">🩺 Javítás</button>' : '') + '</div>';
   document.getElementById('cm-system').innerHTML = '<div class="cm-sys-grid">' + card1 + card2 + '</div>' + chips;
 }
@@ -4969,12 +4994,15 @@ function openColorReset() {
   document.getElementById('cmr-cancel').textContent = 'Mégse';
   document.getElementById('cmr-cancel').disabled = false;
   document.getElementById('modal-colorreset').classList.add('active');
-  api().get_color_reset_preview().then(cmRenderResetPlan).catch(function (e) {
+  const seq = ++cmPlanSeq;
+  api().get_color_reset_preview().then(function (p) { if (seq === cmPlanSeq) cmRenderResetPlan(p); }).catch(function (e) {
+    if (seq !== cmPlanSeq) return;
     document.getElementById('cmr-body').innerHTML = '<div class="cm-alert bad">❌ Az előnézet nem készült el: ' + dispEsc(e) + '</div>';
   });
 }
 
 function closeColorReset() {
+  cmPlanSeq++;
   document.getElementById('modal-colorreset').classList.remove('active');
 }
 
@@ -4995,20 +5023,21 @@ function cmRs(icon, title, items, emptyText) {
 function cmRenderResetPlan(p) {
   const body = document.getElementById('cmr-body');
   if (!p || p.error) {
-    body.innerHTML = '<div class="cm-alert bad">❌ Az előnézet nem készült el: ' + dispEsc(p && p.error) + '</div>';
+    body.innerHTML = '<div class="cm-alert bad">❌ Az előnézet nem készült el: ' + dispEsc((p && p.error) || 'nem érkezett válasz') + '</div>';
     return;
   }
   const live = [];
   (p.hdr_on || []).forEach(function (n) { live.push(n + ': HDR kikapcsolása'); });
   (p.acm_on || []).forEach(function (n) { live.push(n + ': automatikus színkezelés kikapcsolása'); });
-  if (p.acm_guard) live.push('Az automatikus színkezelés tartós zárjának feloldása');
-  if (p.profile_guard) live.push('A profil-betöltés tartós tiltásának (bejelentkezéskori zár) feloldása');
+  if (p.acm_guard !== false) live.push('Az automatikus színkezelés tartós zárjának feloldása' + (p.acm_guard ? '' : ' (a zár állapota most nem olvasható)'));
+  if (p.profile_guard !== false) live.push('A profil-betöltés tartós tiltásának (bejelentkezéskori zár) feloldása' + (p.profile_guard ? '' : ' (a zár állapota most nem olvasható)'));
   const files = (p.files || []).map(function (f) { return f.desc + ' (' + f.file + ')' + (f.hdr ? ' · HDR' : ''); });
   const other = [];
   if (p.calibration === 0) other.push('Profil-betöltés engedélyezése (most le van tiltva)');
   (p.gamma_modified || []).forEach(function (n) { other.push(n + ': gamma lineárisra'); });
   if (p.night_light) other.push('Éjszakai fény beállításai alapra (kijelentkezés után él)');
-  if (p.color_filter === 1) other.push('Színszűrő (Kisegítő lehetőségek) kikapcsolása');
+  if (p.color_filter) other.push('Színszűrő (Kisegítő lehetőségek) kikapcsolása');
+  if ((p.per_user || []).length) other.push('A „saját beállításaim” jelző törlése ' + p.per_user.length + ' monitor-példányról (Színkezelés vezérlőpult)');
   let h = '<div style="font-size:12.5px;color:var(--text2);line-height:1.55">Ez történik <b>ezen a gépen</b> — a lista ugyanabból a felmérésből készül, amiből a visszaállítás dolgozik:</div>' +
     cmRs('🔌', 'Kijelző-állapot', live, 'már alapállapotban') +
     cmRs('🎯', 'Profil-társítások törlése', p.associations) +
@@ -5032,6 +5061,7 @@ function cmRenderResetPlan(p) {
 function cmDoReset() {
   const pr = document.getElementById('cmr-printer');
   const delPrinters = pr ? pr.checked : true;
+  cmPlanSeq++;
   document.getElementById('cmr-go').disabled = true;
   document.getElementById('cmr-cancel').disabled = true;
   document.getElementById('cmr-body').innerHTML = '<div class="empty-state">⏳ Visszaállítás folyamatban... (a kép egy pillanatra elsötétülhet)</div>';
@@ -5044,7 +5074,7 @@ function cmShowResetResult(res) {
   const errs = r.errors || [];
   document.getElementById('cmr-body').innerHTML =
     '<div class="cm-alert ' + (errs.length ? 'bad' : 'info') + '"><div><b>' +
-    (errs.length ? '⚠️ Kész, ' + errs.length + ' hibával.' : '✅ Minden színbeállítás gyári állapotban.') +
+    (errs.length ? '⚠️ Nem minden állt vissza: ' + errs.length + ' hiba.' : '✅ Minden színbeállítás gyári állapotban.') +
     '</b> A teljes hatáshoz jelentkezz ki és be (vagy indítsd újra a gépet).</div></div>' +
     '<div class="cm-rs cm-rs-res"><div class="cm-rs-h">Elvégzett lépések</div><ul>' +
     (r.done || []).map(function (x) { return '<li>' + dispEsc(x) + '</li>'; }).join('') +
@@ -7731,8 +7761,8 @@ async function activateOffice() {
   /* SZÁNDÉKOSAN NINCS MEGERŐSÍTŐ ABLAK ÉS NINCS FOLYAMAT-MODÁL (2026-09-14, explicit user
      decision: *"nem kell ilyen felugro faszom ablak amikor ranyomok h office aktivalasa
      es le kell okezni, ranyomok töltse le es inditsa el a bat filet a zipbe ennyi"*).
-     Egy kattintás = letöltés + indítás. A folyamatot a nézetbe ágyazott sáv mutatja
-     (`stress_dl_progress`), az eredményt egy toast + a gomb alatti doboz
+     Egy kattintás = letöltés + indítás. A folyamatot a letöltés-kártya mutatja
+     (`dl_progress`), az eredményt egy toast + a gomb alatti doboz
      (`officeact_result`) - ugyanaz a minta, mint az egyenkénti stresstool-indításnál.
      A gomb a művelet idejére letiltva, hogy a türelmetlen dupla kattintás ne indítson
      két párhuzamos letöltést (a `_safe_thread` amúgy is elutasítaná, de egy "már fut egy
@@ -8222,7 +8252,7 @@ function showPasswordPrompt(title, message) {
 async function startStressTool(name) {
   // Szándékosan nincs progress-modal / megerősítő ablak: egy kattintásra csendben
   // elindul, automatizálás NÉLKÜL (a program saját beállító képernyőjével). Az első
-  // letöltés folyamatát a nézetbe ágyazott sáv (stress_dl_progress esemény) mutatja,
+  // letöltés folyamatát a sarokban álló letöltés-kártya (dl_progress esemény) mutatja,
   // az eredményről egy rövid toast tájékoztat.
   try {
     const pw = await askToollibPassword([name], true);
@@ -8250,6 +8280,7 @@ const SERVICE_TOOLS = [
   {key:'cpuz',        icon:'🧩', name:'CPU-Z',                     cat:'Infó',      cls:'info', desc:'Processzor, alaplap és memória részletes adatai.'},
   {key:'gpuz',        icon:'🎮', name:'GPU-Z',                     cat:'Infó',      cls:'info', desc:'Videokártya részletes adatai — BIOS, szenzorok, órajelek.'},
   {key:'zentimings',  icon:'⏱️', name:'ZenTimings',                cat:'Infó',      cls:'info', desc:'AMD Ryzen memória-időzítések áttekintése.'},
+  {key:'thaiphoon',   icon:'🏷️', name:'Thaiphoon Burner',          cat:'Infó',      cls:'info', drive:true, desc:'A RAM-modulok SPD-adatai — gyártó, memóriachip, gyári időzítések. DEMO; Windows 11 letilthatja a driverét.'},
   {key:'ismylcdok',   icon:'🖥️', name:'IsMyLcdOK',                 cat:'Kijelző',   cls:'info', desc:'Halott/beragadt pixelek keresése színes teljes képernyőkkel.'},
   {key:'tm5',         icon:'🧪', name:'TestMem5',                  cat:'RAM teszt', cls:'ram',  desc:'Memória stabilitás-teszt (benne az anta777 Extreme konfig) — RAM-tuning ellenőrzése.'},
   {key:'ycruncher',   icon:'🔢', name:'y-cruncher',                cat:'RAM teszt', cls:'ram',  desc:'CPU + memóriavezérlő stressz (Stress Tester: VT3, FFTv4) — SOC/FCLK-instabilitás kiszűrése.'},
@@ -8268,7 +8299,7 @@ const SERVICE_TOOLS = [
 const TOOL_GROUPS = [
   ['🔥 Stressz és terhelés', ['furmark', 'prime95', 'linpack', 'occt']],
   ['🧪 Memóriateszt', ['tm5', 'ycruncher', 'hcimemtest']],
-  ['📟 Diagnosztika és infó', ['hwinfo', 'hdsentinel', 'aida64', 'cpuz', 'gpuz', 'zentimings']],
+  ['📟 Diagnosztika és infó', ['hwinfo', 'hdsentinel', 'aida64', 'cpuz', 'gpuz', 'zentimings', 'thaiphoon']],
   ['💽 Lemez, fájlok, Windows', ['macrium', 'partitionwizard', 'treesize', 'dismpp', 'teracopy', 'totalcmd']],
   ['🧰 Egyéb eszközök', ['bluescreenview', 'ismylcdok', 'rustdesk', 'wlu']],
 ];
@@ -8293,6 +8324,7 @@ const TOOL_ICON_IMG = {
   prime95: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAExSURBVGhD3ZFBbsMwDAT9/0+n6KkxVxRHtBR0gwEPHpErCr6ulzki3BDhhgg3RLghwg0RbohwQ4QbIla5XlozvxsRXWbLZn4HIrp81QMySM8qIrqQ5UjPKiK6kOVIzyoiupDlSM8qIrq8LxcXzPwORHT5qgfE71PL/yKiy+lFM0R0+XcPiL+/Wo70rEIyB6KulX5KnIuVMRB1rfRT4lysjGnI7CyePyVmx8pIQzJIzy7IXY2BumcX5C4RFSR0F+QuERkkbNRLKoP1QEjYqJdUBusBkKB34oJVZbCeCSTgJOR+EffDOuAk5H4Rfwf18GnIDgNRD30KsstA1EOfguySDpDaScye1X2uGRKDnhKzZ3Wfa4bEoKfE7Fnd58wR4YYIN0S4IcINEW6IcEOEGyLM+AE1Oe8AOBKKxQAAAABJRU5ErkJggg==',
   rustdesk: 'data:image/png;base64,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',
   teracopy: 'data:image/png;base64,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',
+  thaiphoon: 'data:image/png;base64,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',
   tm5: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAACpSURBVGhD7Y+xDYMwEEVdRGKQdJkiYgxqT5AN0sACDMEozMISThXrKxIKxHbOiPek1xzizs85AAAAgBNzHbtwNAmwdjXg8rxXq77Tex8l4F9uChjmKao/1zAnwHpOgPX8HAHucYvqohrmBFjPNwU0fVutBFi7GrAsLrwNoax6+PPbN/WdBPwqAQQkWiRA0Q+lzXVX9yQt2muuu7onadFec93VPQAAAIfjBYnGFpqDLBCCAAAAAElFTkSuQmCC',
   totalcmd: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAASiSURBVGhD7ZldSBRRFMeDnqLM6qEg6KGytIgiLFFTy+iLIhJfiiIIKomioMgegvWhl0xrLVLKSgihL9NAoijSB9Olj23JJRQt/ECW2MAHQazeTvzv7h3v3Lmzc90dbDc68OfO7szV/++cc+djZ8aM/5FEUXphmLjW7XtlbNvp58/fTOPjEyaNjY3T6OgYhcOjFAqFaWQkRIODI9TfP0B9fd8oGOyhDx8CTNju7e1n+6BAIEjF5cOUf/Qz5Rzsouz9b2ltaTutKXlDq/a+JtmzETC0YEvA0Jys66bPKk1M/GJmRYnGYXpgYMgw3dj4gCoqLpHXW0te702qrb1Njx41MxAcg+M7O320tXyI5hX5LFq5+yVl7HquhnADQGUe2YV5ZPbGjTqav/m9RTgWCoW+U3PzMzNAYYdpXLq9lZYUt1ghZIC09Q0Ww7J4u9iZ55mHeZ/PzzIvm4dgHPMwPnz4OAIAwzZaXNREZWVlZoh4AND/dubFzMN8e3uXUQG5NTAX6wTz0GYmAJ59QQvzHzgD6LQQKqAyL2ce5iH0vAyAz+HwD2OeBUAhLQCdCmANiGcau8xD2K6vv2cBgNA6MI+5OMYJYEFOozsAyL5O5rHt9wepoeG+KfN8G/NhHvMsAAXt5rGwg3lzBNBpIQDoZB7m+WlUzj6E+ZinBFBIC0CnAsg+vwA5mccxT548tZiHULlPnz4zoUoGgJz96KgFoFMBDgCDMBrLPNoE53jDOAxFRxHAqIDQMrJcA4ApncxHLlJhampqtmQfhtB+MG9pIUAopAWg00K8d3XMY63gIqWqAF/AkQrcnawAl9RGWgBOFZi/5SMzqWsesD7fO2YULcPFTwC8hSorq6wA8VQgvaCN/SE74Y7x+JXImQVXWAjlxyLEd7hJQ89j4SLz+A77cMyk7hqqq7vFzO+60EOZB7otpqcMwLOsEt8nH89l6XMdKYzaKWEAlfjxMKO62hpSnFUMKcyqpAUgZ1o1MsUyK8CwUTasUtQkWlglbYBZeS1sIUd0LSq+LY/ytqDMqw6qtkqYPzuzmmZuuEPpm14ZignAMwtDyRI4abAKAKCgzRkAI+iTJRiATgXERfkfwMWYGgCeUyWAryuyp13xA0QhkrECc/NfOAAIvxQk3VlIC4C3UBJWAOa57AFMFfiHAOQFNh2KC0C8d0npCqQ0AL+LTDmAkvODpttgtwDw2Hj69FlBZ9j3Fy962GedMAHktU4dQF5gukJw43hc9Hg8VFNTw74XAfBrBR4xxf8lBgPIazWkBNh9pi9iHg8VLlYAJi9frpK/NgFgf6xqmADsWmjnqV7bCiQS5vY5y1oKwQFkqUKrAttOfDE92uFpyY2QDaKNENa1kSBA8fHuyRZyGQD9zw0j83Jgv515hBbA5qMB2wrIi1NXCJ5Z3jJOAHEv4oIjfluAREJuFb4GxHClAnmHIz97LMrYQ8tzz7kG4EYAYOHyHbRs40lKy32mBsBLZQDAfASgWv47fy0AAPMxAfBG3NxC1fT+0LGkEACYcS4VAAKv9PE6H8Ib8aurC5WqytrEJG7rKp45MCwK5pUACL4z2SX7Ttn4A1mUt0hhI2S1AAAAAElFTkSuQmCC',
   treesize: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAQZSURBVGhDzZq/axRBFMdfIljZikVQIUTzD+SvsBNmIhaJhR4aQdMqV2sj2GghHJgyImKjIFjMWFzCCYqE6KGFYnNC1PgTNblgRr47t/Hy3u7e3m4yyYMPLDczb75vb2/2zZsjKmtWD5LVI2R1hayukdV1srpFVrfJKNcB1y0yqk5G1cioChk1QkYNcnfhzOohsrpKVi+S1X/Jaif4H0ASf8moRTKqSkYNcffbZ1YPk9UzZPUfIZgjRafxh4yaIaOG+XRbZ0btI6OukNUrQmgaUmgvVqI5MNeWmlVjZFWTrJIis5AC89Iko8a4jGJm1AQZ9XvDOReZhRTWD5hzgsvJb0YNkFGXyaj1BOcu+jZ6XZcHc0PDAJfX29LE87ucBR9bDB9EX2bUZKJ4wEVmwccWB1pyPk748XQ/82mkPTbxtdVujz0RsUXBQFOPHzaWL6w2cvB/+F1OYO+Tk+7h5+fuw8rXiEfLL6LPhK/+gbaMJdavwXzQZhIEc440LjrY+vr6BkcbF6WvYlzhsr35N2z+l1QGo0+nRQCjjWkupCh42SW8sX16IMQUYZsDADNcPBKz3rlNTgIEgNypKwH0WaUQUpQAAYBqLB75PFJiIaQogQJAKj6IALAZSc7nCxIoAOwnRhAAdlJCRBkCBQAqCADbQCGiDAEDqCEA7GGFiDIEDKCOALABFyLKEDCAFgJocwFlCRhAG/kP/7AUA3bcVd/NbhIPqm9nozbevzTigxKMNC44+/WlEB+DNvTh40rRKTrJhj4YtOPu/Jua+7H2W4jmoM/Um1o0hvspQPQIoWLGG3JzeH7KPV5eEEJ7gTGH5qeEvz5pIQCU+3hDT3AHK69vuW9rv4Q40Fr54o4vXovANW8HGAsfJb6NOgJArZI3ZHJw/ly04+KCYmaX6m5//fRGf1zfWZoT/WIefH4W+eTz5KCGAFBo5Q2pTDZvuuX2TyECfFz97sZfXvfLKR9rddT2afW7GAfgE77FuGwqCABVYiRGvFFw9f19MXHMvY8Nd6B+RozhoA/68vExmIOPSaGTzCEl9akp7yC4uzQvJvzU/uEmmjeS73oaVrvJ5o1oLPeHOUT/ZDrpNMyXuHkHAdbw7qUSv4OhubOiX14wtvu3BN99vCc6GxofwFBnm8Y7CY4tXI2WwFN4Xvu562lYHfmCT/gW7cmwLaUPAvV53nG3cnuzeB/AcKdkwTvvNlLKKrA8ha2dJ6WwBfOnMNmlxZ3lVXZpEZa3uBueHMXd2PypTHJ5fWfoo7weW9oBR3gKHHDAeh0xhQFzXyp2xBQbP+QLR8lDvm7zP+yQq9MWHrPGFh90b+/LbpsOurvNv7GRduTKnXIS4K8G3HwCiCwWaW2u/QRjh/7swc3vJ7Apws4O21PssVEoCPJ3m3+xCE4GkdIx2wAAAABJRU5ErkJggg==',
@@ -8441,31 +8473,74 @@ async function uninstallServiceTools() {
   }
 }
 
-function onStressDlProgress(d) {
-  // A stresstools.zip letöltésének/kicsomagolásának nézetbe ágyazott folyamat-sávja
-  // (egyenkénti program-indítás első letöltésekor - a telepítés a progress-modalt
-  // használja helyette). Ugyanaz az esemény a Stress és a Benchmark nézet sávját is
-  // kezeli - csak az épp aktív nézeté látszik (a rejtett nézeté display:flex is ártalmatlan).
-  const bars = [
-    {box:'stress-dl', label:'stress-dl-label', prog:'stress-dl-prog', fill:'stress-dl-fill'},
-    {box:'stress-dl-bench', label:'stress-dl-bench-label', prog:'stress-dl-bench-prog', fill:'stress-dl-bench-fill'},
-    {box:'stress-dl-office', label:'stress-dl-office-label', prog:'stress-dl-office-prog', fill:'stress-dl-office-fill'},
-  ];
-  for (const b of bars) {
-    const box = document.getElementById(b.box);
-    if (!box) continue;
-    if (!d || !d.active) { box.style.display = 'none'; continue; }
-    box.style.display = 'flex';
-    document.getElementById(b.label).textContent = d.label || 'Letöltés...';
-    const prog = document.getElementById(b.prog);
-    const fill = document.getElementById(b.fill);
-    if (d.percent === null || d.percent === undefined) {
-      prog.classList.add('progress-indeterminate');
-    } else {
-      prog.classList.remove('progress-indeterminate');
-      fill.style.width = d.percent + '%';
-    }
+/* ===== LETÖLTÉS-KÁRTYÁK (2026-12-23, explicit user decision: „lássam hogy történik letöltés …
+   hol tart mennyivel tölt mennyit tölt mit tölt”) =====
+   Minden letöltés (`dl_progress`, app/dlprogress_core.py) saját kártyát kap a jobb felső sarokban,
+   bármelyik nézetben és bárhová görgetve; nyitott folyamatablaknál az ablakban. Nincs mit
+   bezárni rajta. Az eltelt idő másodpercenként lép, tehát látszik, hogy a program él. */
+const dlCards = new Map();
+const DL_STALL_MS = 20000;   // a darabolt Drive-letöltés két darabja között ~8 mp telik el
+const DL_PHASE = {check: '🔎 Megvan-e már a gépen?', wait: '⏳ Várakozás egy másik letöltésre', connect: '🌐 Kapcsolódás',
+                  download: '⬇️ Letöltés', extract: '📦 Kicsomagolás', verify: '🔎 A kicsomagolt fájlok ellenőrzése'};
+function dlStallText(ms) {
+  return '⚠️ ' + Math.floor(ms / 1000) + ' mp-e nem jön új adat: lassú vagy megakadt a net';
+}
+function dlCardCreate() {
+  const mk = (cls, parent) => {
+    const e = document.createElement('div');
+    e.className = cls;
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const root = mk('dl-card'), top = mk('dl-top', root), name = mk('dl-name', top), pct = mk('dl-pct', top);
+  const phase = mk('dl-phase', root), bar = mk('progress', root), fill = mk('progress-fill', bar), row = mk('dl-row', root);
+  return {root, name, pct, phase, bar, fill, info: mk('dl-info', row), eta: mk('dl-eta', row)};
+}
+function dlCardDraw(c) {
+  const d = c.d, now = performance.now();
+  // Ami fél másodperc alatt kész (már megvan a gépen, pár száz KB-os csomag), az ne villanjon fel.
+  if (!c.ui) {
+    if (now - c.t0 < 600) return;
+    c.ui = dlCardCreate();
   }
+  const u = c.ui, open = document.getElementById('modal-progress').classList.contains('active');
+  const host = document.getElementById(open ? 'mp-dl' : 'dl-cards');
+  if (u.root.parentNode !== host) host.appendChild(u.root);
+  const set = (e, v) => { if (e.textContent !== v) e.textContent = v; };
+  const mb = b => (b / 1048576).toFixed(b < 104857600 ? 1 : 0).replace('.', ',');
+  const stall = d.phase === 'download' && now - c.at > DL_STALL_MS;
+  const known = d.percent !== null && d.percent !== undefined;
+  set(u.name, (d.count ? d.idx + '/' + d.count + ' · ' : '') + d.name);
+  set(u.pct, known ? d.percent + '%' : '');
+  set(u.phase, stall ? dlStallText(now - c.at) : DL_PHASE[d.phase] || '⏳ Folyamatban');
+  u.bar.classList.toggle('progress-indeterminate', !known);
+  u.fill.style.width = known ? d.percent + '%' : '30%';
+  set(u.info, d.phase === 'download'
+    ? mb(d.done) + (d.total ? ' / ' + mb(d.total) : '') + ' MB' + (d.speed && !stall ? ' · ' + mb(d.speed) + ' MB/s' : '')
+    : d.total ? d.done + ' / ' + d.total + ' fájl' : '');
+  set(u.eta, d.eta && !stall ? 'még ~' + mpFmtSecs(Math.max(1, d.eta)) : 'eltelt: ' + mpFmtSecs((now - c.t0) / 1000));
+  u.root.classList.toggle('stall', stall);
+  u.root.classList.toggle('busy', d.phase !== 'download');
+}
+function onDlProgress(d) {
+  if (!d || !d.id) return;
+  let c = dlCards.get(d.id);
+  if (!d.active) {
+    if (!c) return;
+    clearInterval(c.timer);
+    if (c.ui) c.ui.root.remove();
+    dlCards.delete(d.id);
+    return;
+  }
+  const now = performance.now();
+  if (!c) {
+    c = {t0: now, at: now, d, ui: null};
+    c.timer = setInterval(() => dlCardDraw(c), 500);
+    dlCards.set(d.id, c);
+  }
+  if (d.done !== c.d.done || d.phase !== c.d.phase) c.at = now;
+  c.d = d;
+  dlCardDraw(c);
 }
 
 /* ========== BENCHMARK ========== */
@@ -8473,7 +8548,7 @@ let benchSpecs = null;
 let leaderboard = [];
 let benchLbPayload = null;                        // az utolsó ranglista-adat (újrarendezéshez)
 let benchSort = { key: 'furmark', dir: 'desc' };  // alapból FurMark (videokártya) szerint, csökkenő
-let lastBenchResult = null;                       // az automata futtatás eredménye ({cinebench, furmark})
+let lastBenchResult = null;                       // az automata futtatás végén: {warnings, blocked}
 
 // A GPU-oszlop értéke: az új sorokban 'furmark', a régiekben 'heaven' (kompatibilitás).
 function benchScoreOf(r, key) {
@@ -8625,11 +8700,18 @@ function onBenchmarkAutoResult(d) {
     return;
   }
   const warnings = d.warnings || [];
-  lastBenchResult = { cinebench: d.cinebench, furmark: d.furmark, warnings: warnings };
+  // Nem teljes értékű mérés nem tölthető fel (explicit user decision, 2026-12-23); a program maga is megtagadja.
+  const blocked = !!d.upload_blocked;
+  lastBenchResult = { warnings: warnings, blocked: blocked };
+  const upBtn = document.getElementById('btn-bench-upload');
+  if (upBtn) upBtn.disabled = blocked;
+  const hint = document.getElementById('bench-upload-hint');
+  if (hint) hint.style.display = blocked ? 'none' : '';
   const warnEl = document.getElementById('bench-warn');
   if (warnEl) {
     warnEl.style.display = warnings.length ? 'block' : 'none';
-    warnEl.innerHTML = '<b>⚠️ A FurMark-eredmény nem vethető össze a ranglistával:</b><br>' + warnings.map(esc).join('<br>');
+    warnEl.innerHTML = (blocked ? '<b>⛔ Ez az eredmény nem tölthető fel a ranglistára:</b><br>' : '<b>⚠️ Figyelem:</b><br>') +
+                       warnings.map(esc).join('<br>');
   }
   const cbEl = document.getElementById('br-val-cb');
   const fmEl = document.getElementById('br-val-fm');
@@ -8645,7 +8727,7 @@ function onBenchmarkAutoResult(d) {
   if (res) res.classList.add('show');
   if (d.suggested_name) { benchSpecs = benchSpecs || {}; if (!benchSpecs.machine_name) benchSpecs.machine_name = d.suggested_name; }
   // A név-ablak MAGÁTÓL feljön; ha a felhasználó Mégsét nyom, a 🏆 gombbal újra előhozható.
-  promptAndUploadBenchResult();
+  if (!blocked) promptAndUploadBenchResult();
 }
 
 async function launchBenchTool(name) {
@@ -8655,11 +8737,12 @@ async function launchBenchTool(name) {
 
 async function promptAndUploadBenchResult() {
   if (!lastBenchResult) { toast('⚠️ Előbb futtasd le a benchmarkot!', 'warning'); return; }
+  if (lastBenchResult.blocked) { toast('⛔ Ez az eredmény nem tölthető fel a ranglistára. ' + (lastBenchResult.warnings[0] || ''), 'error'); return; }
   // Név bekérése: a ranglistán EZ a név jelenik meg (nem a felismert proci/RAM/GPU).
   const suggested = benchSpecs ? (benchSpecs.machine_name || '') : '';
   const name = await showNamePrompt('Feltöltés a ranglistára',
     (lastBenchResult.warnings.length
-      ? '⚠️ A FurMark-eredmény nem vethető össze a többi gépével:\n' + lastBenchResult.warnings.join('\n') + '\n\n' : '') +
+      ? '⚠️ Figyelem:\n' + lastBenchResult.warnings.join('\n') + '\n\n' : '') +
     'A pontszámok megvannak — milyen néven kerüljön fel a gép a ranglistára? (pl. becenév, vevő neve, gép típusa)',
     '🏆 Feltöltés', suggested || 'Add meg a gép nevét...');
   if (name === null) {  // Mégse: az eredmény megmarad, a 🏆 gombbal bármikor feltölthető
@@ -8675,7 +8758,7 @@ async function promptAndUploadBenchResult() {
   }
   try {
     // A feltöltés a háttérben fut - a gombot a 'benchmark_upload_result' esemény állítja vissza.
-    await api().upload_benchmark_result(lastBenchResult.cinebench, lastBenchResult.furmark, finalName);
+    await api().upload_benchmark_result(finalName);
   } catch (e) {
     toast('Feltöltési hiba: ' + e, 'error');
     onBenchmarkUploadResult({ok: false});
@@ -8686,7 +8769,7 @@ function onBenchmarkUploadResult(d) {
   // A háttérben futó feltöltés befejeződött: a gomb visszaáll. Sikernél az automata
   // panel bezárul; hibánál nyitva marad, hogy az eredmény újrapróbálható legyen.
   const btn = document.getElementById('btn-bench-upload');
-  if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || '🏆 Feltöltés a ranglistára'; }
+  if (btn) { btn.disabled = !!(lastBenchResult && lastBenchResult.blocked); btn.textContent = btn.dataset.orig || '🏆 Feltöltés a ranglistára'; }
   if (d && d.ok) {
     lastBenchResult = null;
     const p = document.getElementById('bench-auto-panel');
@@ -9070,6 +9153,12 @@ function showProgressModal(title, phase) {
    másodpercenként eggyel fogy, és csak negyedével közelít az új becsléshez - egyenletesen fogy,
    mégis követi a valóságot. Új szakasznál (a mérés újraindul) elölről kezdi. */
 function mpEtaTick() {
+  const all = performance.now() - mpProg.at;
+  if (mpProg.unit === 'bytes' && mpProg.total > 0 && mpProg.cur < mpProg.total && all > DL_STALL_MS) {
+    mpProg.stall = true; mpProg.etaShown = null;
+    mpSetHead({eta: '', sub: dlStallText(all)});
+    return;
+  }
   const eta = mpEtaSecs();
   if (eta == null) { mpProg.etaShown = null; mpSetHead({eta: ''}); return; }
   const prev = mpProg.etaShown;
@@ -9153,6 +9242,8 @@ function updateProgressModal(data) {
     if (mpProg.t0 == null || mpProg.total !== data.total || mpProg.unit !== unit || (data.current || 0) < mpProg.cur) {
       mpProg.t0 = performance.now(); mpProg.cur0 = data.current || 0; mpProg.etaShown = null;
     }
+    if (mpProg.stall) { mpProg.stall = false; head.sub = ''; }
+    mpProg.at = performance.now();
     mpProg.cur = data.current || 0;
     mpProg.total = data.total;
     mpProg.unit = unit;
@@ -9162,7 +9253,7 @@ function updateProgressModal(data) {
     // mezője mondja meg: 'bytes' -> MB-ban, 'percent'/'seconds' -> nincs külön chip (a
     // kör és a "hátra" úgyis ezt mutatja), mező nélkül -> darab ("lépés: 3 / 12").
     if (unit === 'bytes') {
-      const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0);
+      const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',');
       head.step = mb(mpProg.cur) + ' / ' + mb(mpProg.total) + ' MB';
       head.stepLabel = 'letöltve';
     } else if (unit === 'percent' || unit === 'seconds') {

@@ -10,6 +10,7 @@
 
 A generált szkriptek VALÓDI PowerShellben futnak, csonkolt feladat- és folyamat-parancsokkal."""
 import json
+import html
 import os
 import shutil
 import subprocess
@@ -161,11 +162,15 @@ class GuardScriptMissingTest(unittest.TestCase):
     def refresh(self, with_script):
         d = tempfile.mkdtemp(prefix='dv_guard_')
         self.addCleanup(shutil.rmtree, d, True)
-        if with_script:
-            open(os.path.join(d, 'color_guard.ps1'), 'w').close()
-        run = mock.Mock(return_value=CommandResult(0, '<Command>conhost.exe</Command>', ''))
-        with mock.patch.object(cm, '_app_data_dir', return_value=d), \
+        with mock.patch.object(cm, '_guard_dir', return_value=d), \
                 mock.patch.object(cm, 'install_guard', return_value=(True, 'ok')) as ig:
+            path = cm.guard_script_path(cm.ACM_GUARD)
+            if with_script:
+                with open(path, 'w', encoding='utf-8-sig', newline='\r\n') as fh:
+                    fh.write(cm.guard_script_text(cm.ACM_GUARD))
+            exe, args = cm.guard_action(path)
+            run = mock.Mock(return_value=CommandResult(
+                0, f'<Command>{exe}</Command><Arguments>{html.escape(args)}</Arguments>', ''))
             return cm.refresh_guard(run, cm.ACM_GUARD), ig.call_count
 
     def test_hianyzo_szkript_ujra_felkerul(self):

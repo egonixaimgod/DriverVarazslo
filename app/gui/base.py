@@ -196,10 +196,11 @@ class GuiBaseMixin:
         threading.Thread(target=_kesleltetve, name='overlay-notice', daemon=True).start()
 
     def emit(self, event, data=None):
-        # Log minden emit event-et (a `store_progress` másodpercenként jön: az állapotváltást a
-        # storeapps_core naplózza, a sáv minden lépése csak elárasztaná a naplót)
+        # Log minden emit event-et (a `store_progress` és a `dl_progress` másodpercenként többször
+        # jön: az állapotváltást a storeapps_core, a kész letöltést a dlprogress_core naplózza, a
+        # sáv minden lépése csak elárasztaná a naplót)
         try:
-            if event == 'store_progress':
+            if event in ('store_progress', 'dl_progress'):
                 pass
             elif isinstance(data, dict):
                 log_msg = data.get('log') or data.get('status') or data.get('error') or data.get('phase')

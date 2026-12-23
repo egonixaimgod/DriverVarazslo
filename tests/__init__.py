@@ -68,6 +68,15 @@ def _no_real_device_tree():
 _w32.read_installed_drivers = _no_real_device_tree
 
 
+# A színkezelés (2026-12-23): a bejelentkezéskori zárak szkriptje a valódi Program Filesba és a
+# valódi C:\DriverVarazslo-ba kerülne, illetve onnan törlődne.
+from app import colormgmt_core as _cmg  # noqa: E402
+
+REAL_GUARD_DIR = getattr(_cmg, '_guard_dir', None)
+_cmg._app_data_dir = lambda: TEST_APP_DATA
+_cmg._guard_dir = lambda: os.path.join(TEST_APP_DATA, 'zar')
+
+
 def _no_real_process(cmd, *a, **k):
     raise RuntimeError(f"Teszt NEM indíthat valódi folyamatot (backup_core._stream_cmd): {cmd}")
 
