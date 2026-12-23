@@ -52,6 +52,8 @@ from app.wu_core import is_specific_hwid
 from app.wu_core import extract_inf_hardware_ids
 from app.wu_core import _read_text_best_effort
 from app.wu_core import driverstore_package_inf
+from app.wu_core import _pnputil_device_lines
+from app.wu_core import inf_is_placeholder
 from app.wu_core import STORAGE_RISK_CLASSES
 from app.wu_core import FIRMWARE_RISK_CLASSES
 from app.wu_core import _collect_boot_path_protection
@@ -243,7 +245,7 @@ class GuiRebindMixin:
     def _rebind_device(self, pnp, inf_path, dev_name, dev_class, task_id, verify=True, allow_remove=True):
         """Egy eszköz visszakötése a stage-elt gyári driverre.
 
-        Visszatérés: 'fixed' | 'needs_reboot' | 'failed'.
+        Visszatérés: 'fixed' | 'needs_reboot' | 'removed' | 'kept' | 'failed'.
 
         A LÉPCSŐK ÉS AZ INDOKLÁSUK (terepen mérve, ThinkPad T580):
           1) a csomag újratelepítése (`pnputil /add-driver ... /install`) - ez önmagában
@@ -264,10 +266,12 @@ class GuiRebindMixin:
 
         A tárolóvezérlőket/lemezeket SOSEM távolítjuk el: ott a csomópont eltűnése a futó
         rendszert viheti el. Beviteli/egyéb eszköznél ez ártalmatlan."""
+        add_out = ''
         if inf_path:
             logging.info(f"[REBIND] 1. lépés - újratelepítés: {dev_name} <- {inf_path}")
-            self._run(['pnputil', '/add-driver', inf_path, '/install'],
-                      timeout=600, ok_codes=(0, 259, 3010))
+            res = self._run(['pnputil', '/add-driver', inf_path, '/install'],
+                            timeout=600, ok_codes=(0, 259, 3010))
+            add_out = getattr(res, 'stdout', '') or ''
             self._run(['pnputil', '/scan-devices'], timeout=300)
             if self._device_on_vendor_driver(pnp):
                 logging.warning(f"[REBIND] SIKER (újratelepítéssel): {dev_name}")
@@ -276,6 +280,15 @@ class GuiRebindMixin:
         if not allow_remove:
             logging.info(f"[REBIND] {dev_name}: az újratelepítés nem kötött rá - eltávolítás ezen a ponton nincs.")
             return 'failed'
+        # A CHIPSET-INF SZÁNDÉKOSAN RÉGI DÁTUMA (2026-12-23, HP 830 G8; 2026-11-17, ASUS X421EA): az Intel az
+        # elnevező INF-jeit 1968-ra dátumozza, hogy a Windows működő driverével szemben mindig veszítsenek. Ha
+        # a pnputil a SAJÁT példányra ki is mondja, hogy marad a mostani driver, az eltávolítás és az
+        # újraindítás ugyanezt adná vissza. Más csomagra ez NEM igaz (T580 tapipad): ott megy a 2) lépcső.
+        if (('up-to-date', (pnp or '').strip().upper()) in _pnputil_device_lines(add_out)
+                and inf_is_placeholder(_read_text_best_effort(inf_path))):
+            logging.info(f"[REBIND] {dev_name}: a csomag ({inf_path}) szándékosan régi dátumú elnevező INF, a pnputil "
+                         f"szerint a Windows a mostani drivert tartja - eltávolítás és újraindítás nincs.")
+            return 'kept'
         cls = (dev_class or '').strip().upper()
         if cls in STORAGE_RISK_CLASSES or cls in FIRMWARE_RISK_CLASSES:
             logging.info(f"[REBIND] {dev_name} [{cls}]: tároló/firmware - eltávolítás KIHAGYVA "
@@ -607,6 +620,8 @@ class GuiRebindMixin:
                 # az ellenőrzést szándékosan meghagytuk) - itt már nem kell újra kérdezni.
                 fixed += 1
                 self.emit('task_progress', {'task': task_id, 'log': '   ✅ Sikerült - a gyári driver újratelepítéssel felkötött.'})
+            elif state == 'kept':
+                self.emit('task_progress', {'task': task_id, 'log': f'   ℹ️ Marad a Windows drivere ({info.get("inf")}): a gyári csomag dátuma szándékosan régi, a Windows a sajátját tartja jobbnak. Nincs teendő.'})
             elif state == 'removed':
                 removed_devs.append((d, name))
                 self.emit('task_progress', {'task': task_id, 'log': '   🔄 Eltávolítva - a Windows az ÚJRAINDÍTÁS után deríti fel újra (ez a lemez visszadugásának megfelelője).'})

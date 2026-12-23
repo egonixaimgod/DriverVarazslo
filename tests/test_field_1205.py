@@ -368,7 +368,6 @@ class ReplacedNeedsEvidenceTest(_ChainCase):
         c = self.chain(('ok', 0.0))
         c._driver_list_checked = lambda: (CUR, None)
         c._health_lost_vendor = []
-        c._collect_present_device_names = lambda cur=None: {}
         with mock.patch.object(af, '_present_devices', return_value=present):
             c._emit_missing_packages(pre)
         return c.text()
@@ -376,7 +375,7 @@ class ReplacedNeedsEvidenceTest(_ChainCase):
     def test_xbox_szolgaltatas_driverei_nem_kerultek_vissza(self):
         # a Razer egér itt van (példány-azonosító szerint), csak a neve más az új driverrel
         t = self._report(XBOX_GONE + [RAZER_OLD],
-                         ({'USB\\VID_1532&PID_00B9&MI_00\\7&1&0&0000'}, {'hid-compliant mouse'}))
+                         ({'USB\\VID_1532&PID_00B9&MI_00\\7&1&0&0000': 'input.inf'}, {'hid-compliant mouse': {'input.inf'}}))
         gone = t.split('NEM került vissza', 1)[1]
         self.assertIn('synthgpdriver.inf', gone)
         self.assertIn('xboxsyntheticdeviceext.inf', gone)
@@ -386,7 +385,7 @@ class ReplacedNeedsEvidenceTest(_ChainCase):
 
     def test_eltunt_eszkoz_nem_mukodik(self):
         razer = dict(RAZER_OLD)
-        t = self._report([razer], (set(), set()))
+        t = self._report([razer], ({}, {}))
         self.assertIn('rzold.inf', t.split('NEM került vissza', 1)[1])
         self.assertNotIn('LECSERÉLŐDÖTT', t)
 

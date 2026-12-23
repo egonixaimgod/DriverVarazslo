@@ -106,7 +106,22 @@ STORE_ERROR_TEXT = {
     # rendelkező gépre engedi.
     '0x803FB005': 'a Store szerint ez az alkalmazás erre a gépre nem telepíthető '
                   '(a gyártó csak a hozzá tartozó driverrel engedi)',
+    # 2026-12-23, HP 830 G8, 80 mp-cel a bejelentkezés után (WU_E_SERVICE_STOP); 5 mp-cel később a Store
+    # frissítés-keresése már hibátlanul futott.
+    '0x8024001E': 'a Windows Update szolgáltatás épp leállt vagy újraindult (átmeneti hiba)',
 }
+
+# Átmeneti Store-hiba: ugyanaz a kérés kis várakozás után átmehet. Csak mért kód kerül ide.
+STORE_TRANSIENT_CODES = ('0x8024001E',)
+STORE_RETRY_WAITS = (15, 30, 45)      # mp az egyes próbák előtt
+# Végleges elutasítás: erre a gépre a Store nem engedi, újrapróbálni fölösleges.
+STORE_FINAL_CODES = ('0x803FB005',)
+
+# A winget a Store-forrást ezen a gépen nem tudja megnyitni (0x8A15005E: a szerver tanúsítványa nem az,
+# amit ez a winget-változat vár; HP 830 G8, mind a 4 alkalmazásra). Nem az alkalmazás hibája, tehát a
+# többinél is ez jönne: a futás végéig a Windows saját Store-API-ja dolgozik. A tanúsítvány-ellenőrzést
+# kikapcsolni tilos.
+WINGET_SOURCE_BROKEN_CODES = {0x8A15005E}
 
 
 def store_error_text(detail):
@@ -608,6 +623,8 @@ def install_via_winget(run, product_id):
         return 'uptodate', tail
     if rc == 9009:
         return 'missing', 'a winget nem indítható'
+    if rc in WINGET_SOURCE_BROKEN_CODES:
+        return 'missing', f"a winget Store-forrása ezen a gépen nem használható (0x{rc:08X}) {tail}"
     return 'fail', f"rc={rc} {tail}"
 
 
@@ -666,6 +683,22 @@ def install_via_appinstaller(run, product_id):
     return 'fail', f"{state} {code}".strip()
 
 
+def _install_via_api(run, product_id, name, log, check_cancel=None):
+    """`install_via_appinstaller`, átmeneti hibánál (`STORE_TRANSIENT_CODES`) várakozással újrapróbálva."""
+    how, detail = install_via_appinstaller(run, product_id)
+    for n, wait in enumerate(STORE_RETRY_WAITS, 2):
+        if how == 'ok' or not any(c in detail for c in STORE_TRANSIENT_CODES):
+            break
+        logging.warning(f"[STOREAPP] {name}: átmeneti hiba ({detail}) - {n}. próba {wait} mp múlva.")
+        log(f"   ⏳ {name}: {store_error_text(detail)} - {wait} mp múlva újra...")
+        for _ in range(wait):
+            if check_cancel and check_cancel():
+                return how, detail
+            time.sleep(1)
+        how, detail = install_via_appinstaller(run, product_id)
+    return how, detail
+
+
 def missing_store_apps(run, published_infs, inf_dir=None, present_hwid_sets=None):
     """Hálózat NÉLKÜL: a használt driverek által kért, de hiányzó / túl régi alkalmazások.
     Visszatérés: lista [{'pfn','name','min_version','installed'}], vagy None, ha a telepített
@@ -692,11 +725,13 @@ def missing_store_apps(run, published_infs, inf_dir=None, present_hwid_sets=None
 
 
 def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
-                           inf_dir=None, present_hwid_sets=None, on_progress=None, monitor_factory=None):
+                           inf_dir=None, present_hwid_sets=None, on_progress=None, monitor_factory=None,
+                           only=None):
     """A driverekhez tartozó Store-alkalmazások telepítése/frissítése, és kivárása.
 
     `on_progress(dict)`: a folyamatsáv állapota (`StoreProgress`); `monitor_factory`: a Store-sor
-    figyelője (`StoreQueueMonitor`), enélkül a sáv alkalmazásonként lép.
+    figyelője (`StoreQueueMonitor`), enélkül a sáv alkalmazásonként lép. `only`: csak ezek a csomagcsaládok
+    (kisbetűs PFN-ek; a kimaradtak második próbája).
 
     Visszatérés: {'required': [...], 'ok': [...], 'installed': [...], 'failed': [...],
     'unverified': bool} - minden lista elem {'pfn','title','min_version',...}.
@@ -704,6 +739,8 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
     report = {'required': [], 'ok': [], 'installed': [], 'failed': [], 'unverified': False}
     req = collect_required_store_apps(published_infs, inf_dir=inf_dir,
                                       present_hwid_sets=present_hwid_sets)
+    if only is not None:
+        req = {k: v for k, v in req.items() if k in only}
     logging.info(f"[STOREAPP] A használt driverek {len(req)} Store-alkalmazást kérnek: "
                  + ', '.join(f"{v['pfn']} (>= {v['min_version'] or '?'}, {','.join(v['infs'])})"
                              for v in req.values()))
@@ -731,6 +768,23 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
     _verify_required(run, log, report)
     prog.finish(len(report['ok']) + len(report['installed']), [e['title'] for e in report['failed']])
     return report
+
+
+def retryable_failures(report):
+    """A mérleg azon hibás tételei (kisbetűs PFN-ek), amelyeknél egy későbbi próba segíthet: nem a Store
+    utasította el véglegesen, és a katalógusa sem mondta, hogy nincs ilyen."""
+    return {e['pfn'].lower() for e in (report or {}).get('failed') or []
+            if e.get('result') != 'nincs_termek'
+            and not any(c in (e.get('method_result') or '') for c in STORE_FINAL_CODES)}
+
+
+def merge_reports(first, second):
+    """A második próba mérlege felülírja az elsőét azoknál az alkalmazásoknál, amelyeket érintett."""
+    done = {e['pfn'].lower() for e in second.get('required') or []}
+    out = {k: [e for e in first.get(k) or [] if e['pfn'].lower() not in done] + list(second.get(k) or [])
+           for k in ('required', 'ok', 'installed', 'failed')}
+    out['unverified'] = bool(first.get('unverified') or second.get('unverified'))
+    return out
 
 
 def report_gap(report):
@@ -784,8 +838,9 @@ def _install_required(run, log, req, before, report, fetch, check_cancel, prog, 
             log(f"   ✅ {name}: nem kell - a gyártó asztali változata már fent van "
                 f"({asztali[0]}).")
             continue
-        log(f"   ⬇️ {name} ({pid}) - " + (f"fent: {was}, frissítés keresése..." if was
-                                          else "HIÁNYZIK, telepítés..."))
+        log(f"   ⬇️ {name} ({pid}) - " + ("HIÁNYZIK, telepítés..." if not was else
+                                          f"fent: {was}, ellenőrzés..." if winget_missing else
+                                          f"fent: {was}, frissítés keresése..."))
         how, detail = ('missing', '') if winget_missing else install_via_winget(run, pid)
         if how == 'fail' and _wait_store_queue(monitor, pfn, pid, name, log, check_cancel):
             how, detail = 'ok', f'a Store a háttérben fejezte be ({detail})'
@@ -796,8 +851,9 @@ def _install_required(run, log, req, before, report, fetch, check_cancel, prog, 
                 # Naprakész-e: ezt a winget nélkül nem tudjuk megkérdezni; a fent lévő,
                 # a driver kérését teljesítő alkalmazást a záró Store-frissítés viszi tovább.
                 how, detail = 'uptodate', 'winget nélkül nincs külön frissítés-keresés'
+                entry['unchecked'] = True
             else:
-                how, detail = install_via_appinstaller(run, pid)
+                how, detail = _install_via_api(run, pid, name, log, check_cancel)
         elif how == 'fail':
             if was and version_ok(was, need):
                 # A fent lévő, a driver kérését teljesítő alkalmazást a tartalék út NEM
@@ -806,9 +862,10 @@ def _install_required(run, log, req, before, report, fetch, check_cancel, prog, 
                 # Store-frissítés (run_store_update_scan) viszi.
                 logging.warning(f"[STOREAPP] winget sikertelen ({pid}): {detail} - az alkalmazás "
                                 f"fent van ({was}), újratelepítést nem indítunk.")
+                entry['unchecked'] = True
             else:
                 logging.warning(f"[STOREAPP] winget sikertelen ({pid}): {detail} - a Windows Store-API-ja jön.")
-                how, detail = install_via_appinstaller(run, pid)
+                how, detail = _install_via_api(run, pid, name, log, check_cancel)
         if how == 'fail' and _wait_store_queue(monitor, pfn, pid, name, log, check_cancel):
             how, detail = 'ok', f'a Store a háttérben fejezte be ({detail})'
         entry['method_result'] = f"{how}: {detail}"[:300]
@@ -838,7 +895,9 @@ def _verify_required(run, log, report):
             if entry['before'] and version_tuple(now) <= version_tuple(entry['before']):
                 entry['result'] = 'naprakesz'
                 report['ok'].append(entry)
-                log(f"   ✅ {entry['title']}: naprakész ({now}).")
+                # „Naprakész” csak akkor, ha a frissítés-keresés tényleg lefutott (3. elv).
+                log(f"   ✅ {entry['title']}: " + (f"fent van ({now}) - újabb verziót most nem tudtunk keresni."
+                                                   if entry.get('unchecked') else f"naprakész ({now})."))
             else:
                 entry['result'] = 'telepitve'
                 report['installed'].append(entry)

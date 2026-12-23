@@ -315,9 +315,8 @@ class ProgramOwnedMissingTest(unittest.TestCase):
         c = _Lanc()
         c._health_lost_vendor = []
         c._driver_list_checked = lambda: ([{'published': 'oem0.inf', 'original': 'x.inf', 'provider': 'Intel'}], None)
-        c._collect_present_device_names = lambda cur=None: {}
         c._collect_extension_device_names = lambda cur=None: {}
-        with mock.patch.object(af, '_present_devices', return_value=({'PCI\\X'}, {'x'})):
+        with mock.patch.object(af, '_present_devices', return_value=({'PCI\\X': 'pci.inf'}, {'x': {'pci.inf'}})):
             c._emit_missing_packages([dict(p) for p in csomagok])
         return '\n'.join(c.sorok)
 

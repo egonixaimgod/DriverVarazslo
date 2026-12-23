@@ -464,9 +464,8 @@ class MissingPackagesTextTest(_ChainCase):
         c = self.chain(('ok', 0.0))
         c._driver_list_checked = lambda: (CUR, None)
         c._health_lost_vendor = []
-        c._collect_present_device_names = lambda cur=None: {}
         c._collect_extension_device_names = lambda cur=None: ext_now
-        with mock.patch.object(af, '_present_devices', return_value=({WIFI_PNP.upper()}, {WIFI['name'].lower()})):
+        with mock.patch.object(af, '_present_devices', return_value=({WIFI_PNP.upper(): 'oem0.inf'}, {WIFI['name'].lower(): {'oem0.inf'}})):
             c._emit_missing_packages([dict(p) for p in pre])
         return c.text()
 

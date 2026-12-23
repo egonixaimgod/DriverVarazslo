@@ -1303,6 +1303,9 @@ HEALTH_REPORT_SKIP_INFS = {
     # (ACPI\INT33A1): mindkettő a Windows része, a gyári csomag a szenzorhubé, ill. nincs (2026-12-23, Dell
     # G15 5530: hibátlan gépen teendőként; a katalógusban egyik azonosítójukra sincs sor, élőben is mérve).
     'sensorshidclassdriver.inf', 'intelpep.inf',
+    # Intel Platform Monitoring (PCI\VEN_8086&DEV_9A0D): az egyetlen gyári csomag az 1968-ra dátumozott
+    # elnevező chipset-INF, ami a Windows driverével szemben mindig veszít (2026-12-23, HP 830 G8).
+    'intelpmt.inf',
     # USB-C UCSI (ACPI\USBC000): a firmware-ben megvalósított UCSI-hoz a Microsoft drivere
     # A driver. Terepen (2026-11-10, HP ProDesk 600 G5): egyetlen sorként állt a "gyári
     # driver jobb lenne" listán, a katalógus az ACPI\USBC000-ra 3 lábon sem adott semmit.
@@ -2397,6 +2400,14 @@ def _pnputil_device_lines(stdout):
 def _subsys_tokens(ids):
     return {m.group(1) for s in ids
             for m in [re.search(r'&(SUBSYS_[0-9A-F]{8})', (s or '').upper())] if m}
+
+
+def inf_is_placeholder(text):
+    """Az INF dátuma (`DriverVer`) régebbi-e a Windows saját drivereinek egységes 2006-06-21-i dátumánál?
+    Az Intel elnevező chipset-INF-jei ilyenek (1968-07-18): azonos egyezésnél szándékosan mindig veszítenek.
+    Olvashatatlan vagy hiányzó dátumra False (nem tudjuk)."""
+    m = re.search(r'^\s*DriverVer\s*=\s*(\d{1,2})/(\d{1,2})/(\d{4})', text or '', re.IGNORECASE | re.MULTILINE)
+    return bool(m) and (int(m.group(3)), int(m.group(1)), int(m.group(2))) < (2006, 6, 21)
 
 
 def package_bound_to_device_family(stdout, dev, own_uptodate_counts=True):

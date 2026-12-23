@@ -814,3 +814,17 @@ Mérve a fejlesztői gépen (scratchpad, 618 karakteres útvonal, 200 fájl): `o
 **Ami NINCS mérve:** valódi letöltés közbeni sebesség és százalék. A fejlesztői gép driverei egyetlen Store-alkalmazást sem kérnek; a sávot rögzített sorozattal és képernyőképpel ellenőriztük. Az első valódi futás naplójában a `[STOREAPP] Store-sor: <név> - Downloading …` sorokat kell megnézni.
 
 Teszt: `tests/test_store_progress_1223.py` (22) + `tests/progress_modal_harness.js`.
+
+## 2026-12-23: Store-telepítés egy leálló Windows Update szolgáltatás mellett (HP EliteBook 830 G8, Build 473)
+
+**Mért:** a záró lábon, ~80 mp-cel a bejelentkezés után a `winget install --source msstore` mind a 4 kért alkalmazásra `rc=2316632158` = `0x8a15005e : The server certificate did not match any of the expected values` (a Store-forrás nem nyitható meg; ez a winget-változat más tanúsítványt vár). A hiányzó Thunderbolt Control Centerre (`9N6F0JV38PH1`) a tartalék `AppInstallManager` 17:11:19-kor `Error 0x8024001E`-t adott. Ez a Microsoft hibakód-listája szerint `WU_E_SERVICE_STOP` („Operation did not complete because the service or system was being shut down”). 17:11:24 és 17:13:01 között a Store teljes frissítés-keresése már hibátlanul lefutott (`RV=0`). A program ebben az időben a szolgáltatást nem állította le. Más terepi naplóban ez a kód nem fordul elő.
+
+**A program hibája:** egyetlen próba után feladta egy átmeneti hibára. A másik három alkalmazásra „✅ naprakész”-t írt, pedig a frissítés-keresés el sem indult.
+
+**Javítás (`storeapps_core`):**
+- `_install_via_api`: `STORE_TRANSIENT_CODES` (`0x8024001E`) esetén 15, 30, majd 45 mp múlva újra, megszakíthatóan, képernyő-sorral.
+- `0x8A15005E` → a winget a futás végéig nem használható (`WINGET_SOURCE_BROKEN_CODES`), a többi alkalmazás is a Store-API-n megy. A tanúsítvány-ellenőrzést nem kerüljük meg.
+- A fixben a Store teljes frissítés-keresése UTÁN a kimaradtak még egyszer sorra kerülnek (`retryable_failures`, `only=`, `merge_reports`), és a záró verdikt ezt nézi. Végleges elutasításnál (`0x803FB005`, „nincs ilyen termék”) nincs második próba.
+- Ha a frissítés-keresés nem futott le: „fent van (x) - újabb verziót most nem tudtunk keresni”.
+
+Teszt: `tests/test_field_1223_hp.py: StoreRetryTest, SecondTryAfterScanTest`. **Az újrapróba valódi gépen még nem futott**, hogy a második kérés átment volna-e, nem tudjuk.

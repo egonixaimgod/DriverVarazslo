@@ -245,16 +245,35 @@ def _present_device_ids_by_inf():
 
 
 def _present_devices():
-    """(jelenlévő példány-azonosítók NAGYBETŰVEL, jelenlévő eszköznevek kisbetűvel) - bármilyen
-    driveren; None, ha az eszközfa nem olvasható (akkor nem döntünk róla, 3. elv)."""
+    """A jelenlévő eszközök, bármilyen driveren: ({PÉLDÁNY-AZONOSÍTÓ: INF}, {név kisbetűvel: {INF-ek}});
+    az INF kisbetűs, driver nélküli eszköznél ''. None, ha az eszközfa nem olvasható (akkor nem döntünk
+    róla, 3. elv)."""
     try:
         from app.win32 import enumerate_device_nodes
         nodes = [n for n in enumerate_device_nodes() if n.get('present')]
     except Exception as e:
         logging.warning(f"[AUTOFIX] Az eszközfa nem olvasható a „visszakerült-e” jelentéshez: {e}")
         return None
-    names = {_clean_dev_name(n.get(k)).lower() for n in nodes for k in ('friendly', 'desc')}
-    return {(n.get('id') or '').upper() for n in nodes}, names - {''}
+    by_id, by_name = {}, {}
+    for n in nodes:
+        inf = (n.get('inf') or '').strip().lower()
+        by_id[(n.get('id') or '').upper()] = inf
+        for k in ('friendly', 'desc'):
+            by_name.setdefault(_clean_dev_name(n.get(k)).lower(), set()).add(inf)
+    by_name.pop('', None)
+    return by_id, by_name
+
+
+def current_infs_of(pkg, present):
+    """Egy eltűnt csomag eszközeit MOST melyik INF hajtja ('' = nincs drivere); üres halmaz: az eszköz nincs
+    a gépben. Előbb példány-azonosító, aztán név szerint. A nyomtatósor nem az eszköz: a nyomtató
+    kihúzva is megvan. Tiszta függvény."""
+    by_id, by_name = present
+    infs = {by_id[i.upper()] for i in pkg.get('device_ids') or [] if i.upper() in by_id}
+    if not infs:
+        for name in pkg.get('devices') or []:
+            infs |= by_name.get(_clean_dev_name(name).lower(), set())
+    return infs - {'printqueue.inf'}
 
 
 _SOFTWARE_ENUMS = ('ROOT\\', 'SWD\\', 'HTREE\\')
@@ -270,6 +289,16 @@ def working_hardware(nodes):
             and not n['id'].upper().startswith(_SOFTWARE_ENUMS)]
 
 
+def faulty_hardware(nodes):
+    """A jelenlévő, HIBAKÓDOS hardver-eszközök ({'id','name','code'}): a záró jelentés ebből tudja, hogy
+    egy hiba már a fix előtt is megvolt (2026-12-23, HP 830 G8: ujjlenyomat-olvasó, kód 43)."""
+    return [{'id': n['id'], 'name': _clean_dev_name(n.get('friendly') or n.get('desc')) or n['id'],
+             'code': n['problem']}
+            for n in nodes or []
+            if n.get('present') and n.get('problem') and n.get('id')
+            and not n['id'].upper().startswith(_SOFTWARE_ENUMS)]
+
+
 _AUDIO_CODEC_RE = re.compile(r'^(?:HDAUDIO|INTELAUDIO)\\(FUNC_01&VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}&SUBSYS_[0-9A-F]{8})')
 
 
@@ -281,10 +310,13 @@ def _presence_stem(dev_id):
     return 'AUDIO\\' + m.group(1) if m else dev_id.rsplit('\\', 1)[0]
 
 
-def broken_since(pre_ok, nodes):
+def broken_since(pre_ok, nodes, pre_bad=()):
     """A fix előtt működő eszközökből: (eltűntek, [(eszköz, hibakód)]). Ugyanaz az eszköz-azonosító
     új példánnyal (pl. a kijelző a GPU-driver cseréje után) nem eltűnés, és a buszt váltó hangkártya
-    sem (`_presence_stem`). Tiszta függvény."""
+    sem (`_presence_stem`). Egy másik busz alatt ÚJONNAN megjelent, azonos nevű, hibátlan eszköz egy
+    eltűnést magyaráz (HP 830 G8: a Smart Sound észlelés-ellenőrzője), de csak gyári INF-en: a Windows
+    saját nevei („USB beviteli eszköz”) nem azonosítanak. `pre_bad`: a fix előtt hibás eszközök.
+    Tiszta függvény."""
     by_id = {(n.get('id') or '').upper(): n for n in nodes or [] if n.get('present')}
     stems = {}
     for i, n in by_id.items():
@@ -302,6 +334,21 @@ def broken_since(pre_ok, nodes):
             gone.append(d)
         elif n.get('problem'):
             bad.append((d, n['problem']))
+    if gone:
+        known = {_presence_stem((d.get('id') or '').upper()) for d in list(pre_ok or []) + list(pre_bad or [])}
+        fresh = {}
+        for i, n in by_id.items():
+            if (not n.get('problem') and (n.get('inf') or '').lower().startswith('oem')
+                    and not i.startswith(_SOFTWARE_ENUMS) and _presence_stem(i) not in known):
+                fresh.setdefault(_clean_dev_name(n.get('friendly') or n.get('desc')).lower(), []).append(i)
+        lost = []
+        for d in gone:
+            moved = fresh.get((d.get('name') or '').lower())
+            if moved:
+                logging.info(f"[AUTOFIX] Nem tűnt el, másik busz alá került: {d['name']} - {d['id']} -> {moved.pop()}")
+            else:
+                lost.append(d)
+        gone = lost
     return gone, bad
 
 
@@ -829,6 +876,10 @@ class GuiAutofixMixin:
                 pre_nodes = enumerate_device_nodes()
                 ok_devs = working_hardware(pre_nodes)
                 self._autofix_stats_set('pre_working_devices', ok_devs)
+                bad_devs = faulty_hardware(pre_nodes)
+                self._autofix_stats_set('pre_problem_devices', bad_devs)
+                logging.info(f"[AUTOFIX] Törlés előtt {len(bad_devs)} hardvereszköz volt hibakódos: "
+                             f"{[(d['name'], d['code']) for d in bad_devs]}")
                 logging.info(f"[AUTOFIX] Törlés előtt {len(ok_devs)} hardvereszköz működött hibátlanul "
                              f"(a lánc végén összevetjük).")
             except Exception as e:
@@ -2863,6 +2914,25 @@ class GuiAutofixMixin:
                     and not p.get('devices') and not p.get('device_ids')]
             missing = [p for p in missing if p not in idle]
 
+            # MI HAJTJA MOST AZ ELTŰNT CSOMAG ESZKÖZÉT? (2026-12-23, HP 830 G8). A régi ellenőrzés a
+            # csomagonkénti használat-térképet kérdezte, amiben csak GYÁRI csomagon futó eszköz van: a
+            # Windows-driverre visszaesett eszközre „dugd be” jött, a MÁSIK gyártó csomagjára került hang-
+            # effektre pedig „NEM találtunk pótlást”. Az eszközfa mindkettőt látja. Egy program csomagja
+            # kimarad: azt a programja teszi vissza.
+            other_vendor, still_here, really_gone = [], [], []
+            if missing and pres is None:
+                pres = _present_devices() or ()
+            for p in missing:
+                infs = current_infs_of(p, pres) if pres and not p.get('program') else set()
+                if not infs:
+                    really_gone.append(p)
+                    continue
+                p['_now'] = sorted(infs)
+                (other_vendor if all(i.startswith('oem') for i in infs) else still_here).append(p)
+                logging.info(f"[AUTOFIX] Nem jött vissza: {p.get('original')} ({p.get('provider')}), de az eszköze a "
+                             f"gépben van: {p.get('devices')} - most: {p['_now']}")
+            missing = still_here + really_gone
+
             def _emit_idle():
                 if not idle:
                     return
@@ -2879,10 +2949,19 @@ class GuiAutofixMixin:
                 _emit_bucket(replaced, f'\nℹ️ {len(replaced)} csomag LECSERÉLŐDÖTT ugyanannak a gyártónak egy másik csomagjára (az eszköz működik):')
             if vendor_other:
                 _emit_bucket(vendor_other, f'\nℹ️ {len(vendor_other)} csomag helyett a gyártó MÁSIK csomagja került fel (jellemzően általánosabb; az eszköz működik, de a gyártói szoftver extra funkciói hiányozhatnak):')
+            if other_vendor:
+                by_pub = {(c.get('published') or '').strip().lower(): c for c in current}
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'\nℹ️ {len(other_vendor)} csomag helyett MÁSIK gyártó csomagja hajtja az eszközt (nincs teendő):'})
+                for p in other_vendor:
+                    now_pkgs = ', '.join(f"{c.get('original')} - {c.get('provider')} ({c.get('version')})" if c else i
+                                         for i in p['_now'] for c in [by_pub.get(i)])
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              f"{_line(p)} → {', '.join((p.get('devices') or [])[:2])}: {now_pkgs}"})
             if not missing:
                 self.emit('task_progress', {'task': task_id, 'log':
                           '✅ A külön felsoroltakon kívül minden csomag visszakerült vagy lecserélődött.'
-                          if idle or ext_lost else '✅ Nincs olyan csomag, ami nyom nélkül eltűnt volna.'})
+                          if idle or ext_lost or other_vendor else '✅ Nincs olyan csomag, ami nyom nélkül eltűnt volna.'})
                 _emit_idle()
                 return
 
@@ -2894,29 +2973,18 @@ class GuiAutofixMixin:
             # (Terepi eset: AOC AG276QZD2 monitor - a gyári monitor-INF-fel a gyári ICC
             # színprofil is elveszett, és a Kijelző nézet is emiatt mutat "Generic PnP
             # Monitor"-t.)
-            # A `current` (a most telepített csomagok) MÁR betöltve van pár sorral feljebb,
-            # tehát a published->original párosítás ingyen átadható - és kell is, különben
-            # a nyomtató-jel néma marad (lásd `_collect_present_device_names`).
-            present_names = {n.strip().lower()
-                             for names in (self._collect_present_device_names(current) or {}).values()
-                             for n in names}
-            still_here, really_gone = [], []
-            for p in missing:
-                devs = [d for d in (p.get('devices') or []) if d.strip().lower() in present_names]
-                if devs:
-                    p['_present_devices'] = devs
-                    still_here.append(p)
-                else:
-                    really_gone.append(p)
-
             if still_here:
                 self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(still_here)} db csomaghoz NEM találtunk pótlást, pedig az eszköz A GÉPBEN VAN:'})
                 for p in still_here:
-                    self.emit('task_progress', {'task': task_id,
-                                                'log': f"{_line(p)} → {', '.join(p['_present_devices'][:2])}"})
-                    logging.info(f"[AUTOFIX] Nincs pótlás, de az eszköz jelen van: "
-                                 f"{p.get('original')} ({p.get('provider')}) - {p['_present_devices']}")
-                self.emit('task_progress', {'task': task_id, 'log': '   Az eszköz működik (a Windows beépített driverével), de a GYÁRI driver hiányzik: sem a Windows Update, sem a Microsoft Update Catalog nem ismer hozzá csomagot.'})
+                    drv = ', '.join(i or 'nincs drivere' for i in p['_now'])
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              f"{_line(p)} → {', '.join((p.get('devices') or [])[:2])} (most: {drv})"})
+                # „Nem ismer hozzá csomagot” csak TELJES keresés után mondható (3. elv).
+                self.emit('task_progress', {'task': task_id, 'log':
+                          '   Ezek GYÁRI driver nélkül, a Windows saját driverén futnak (vagy driver nélkül állnak). '
+                          + ('A driver-keresés most nem volt teljes, ezért lehet hozzájuk csomag.'
+                             if getattr(self, '_autofix_summary_gaps', None) else
+                             'Sem a Windows Update, sem a Microsoft Update Catalog nem adott hozzájuk gyári csomagot.')})
                 # A SZÖVEG NEM HIVATKOZHAT A "gyártói kártyákra": azok a link-kártyák
                 # 2026-09-02-án (videokártya) és 09-18-án (gép/alaplap) TELJESEN kikerültek
                 # a programból, tehát a technikus egy nem létező felületi elemet keresett.
@@ -2959,24 +3027,6 @@ class GuiAutofixMixin:
             _emit_idle()
         except Exception as e:
             logging.warning(f"[AUTOFIX] Eltűnt csomagok összevetése sikertelen (nem kritikus): {e}", exc_info=True)
-
-    def _collect_present_device_names(self, drivers=None):
-        """A JELENLEG telepített driver-csomagokat használó eszközök nevei
-        ({INF: [eszköznevek]}). A záró jelentés ebből tudja eldönteni, hogy egy eltűnt
-        csomag eszköze még a gépben van-e. Hibánál üres dict (a jelentés ilyenkor a
-        régi, óvatosabb szöveget adja).
-
-        A `drivers` (a dism-csomaglista) átadása NEM opcionális kényelem: a
-        published->original párosítás nélkül a NYOMTATÓ-jel néma marad (a spooler az
-        EREDETI INF-nevet ismeri, nem az `oemNN.inf`-et), és a nyomtató-csomagok
-        "nem használt"-nak látszanak - terepen mérve (Dell Latitude 5480, Build 326)
-        a napló kétszer is kimondta: *"a hívó nem adott published->original párosítást"*.
-        Ha a hívónak nincs kéznél a lista, a mag maga kérdezi le az INF-mappából."""
-        try:
-            return collect_driver_usage(self._run, drivers or None) or {}
-        except Exception as e:
-            logging.warning(f"[AUTOFIX] A jelenlévő eszközök nevei nem kérdezhetők le: {e}")
-            return {}
 
     def _collect_extension_device_names(self, drivers):
         """{publikált INF: [jelenlévő eszköznevek]} a gépen lévő kiegészítő (Extension) csomagokra; None, ha
@@ -3452,7 +3502,7 @@ class GuiAutofixMixin:
         except Exception as e:
             logging.warning(f"[AUTOFIX] A nem-kötő katalógus-csomagok jelentése hiba (nem kritikus): {e}")
 
-    def _emit_broken_since(self, pre_working, task_id='autofix'):
+    def _emit_broken_since(self, pre_working, task_id='autofix', pre_problem=None):
         """Ami a fix előtt hibátlanul működött, és most eltűnt vagy hibakódos lett - név szerint."""
         if not pre_working:
             logging.info("[AUTOFIX] Nincs fix előtti működő-eszköz pillanatkép (régebbi build indította "
@@ -3465,7 +3515,7 @@ class GuiAutofixMixin:
             logging.warning(f"[AUTOFIX] Az eszközfa nem olvasható a záró összevetéshez: {e}")
             self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Nem ellenőrizhető, hogy minden eszköz megvan-e, ami a fix előtt működött ({e}).'})
             return
-        gone, bad = broken_since(pre_working, nodes)
+        gone, bad = broken_since(pre_working, nodes, pre_problem)
         logging.info(f"[AUTOFIX] Záró összevetés: a fix előtt {len(pre_working)} hardvereszköz működött; "
                      f"eltűnt: {[d['name'] for d in gone]}, hibakódos lett: {[(d['name'], c) for d, c in bad]}")
         if not gone and not bad:
@@ -3480,7 +3530,7 @@ class GuiAutofixMixin:
         self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: ha közben kihúztál egy eszközt, az rendben van. Ha a gépben van: indítsd újra a gépet, és ha utána is így van, a "Driver Keresés és Telepítés" nézet 🔴 Hibás fülén ott a teendő - és küldd el a naplót.'})
 
     def _emit_autofix_summary(self, chain_total, pre_packages=None, task_id='autofix', no_bind=None,
-                              clock_note=None, search_gaps=None, pre_working=None):
+                              clock_note=None, search_gaps=None, pre_working=None, pre_problem=None):
         """ZÁRÓ ÖSSZEFOGLALÓ a lánc legvégén: hány driver települt a TELJES lánc alatt,
         MELY csomagok nem kerültek vissza, mely katalógus-csomagokat nem vett át az eszköz,
         és mely eszközök maradtak hibakódosak (hogy a maradék lyuk sose legyen néma).
@@ -3522,13 +3572,23 @@ class GuiAutofixMixin:
                 pass    # fent már kimondtuk, hogy nem ellenőrizhető
             elif problems:
                 self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Továbbra is hibakódos eszköz: {len(problems)} db'})
+                # AMI A FIX ELŐTT IS HIBÁS VOLT, azt kimondjuk (2026-12-23, HP 830 G8): enélkül a technikus a
+                # fix hibájának nézi. A régi buildek pillanatképe nélkül nem állítunk semmit.
+                before = {(d.get('id') or '').upper(): d.get('code') for d in pre_problem or []}
+                same_fault = []
                 for p in problems:
                     desc = PNP_ERROR_CODE_DESCRIPTIONS.get(p['err_code'], f"Hibakód: {p['err_code']}")
-                    self.emit('task_progress', {'task': task_id, 'log': f"   • {p['name']} - {desc} (kód {p['err_code']})"})
+                    old = before.get((p.get('pnp_id') or '').upper())
+                    if old == p['err_code'] and old in (10, 43):
+                        same_fault.append(p['name'])
+                    self.emit('task_progress', {'task': task_id, 'log': f"   • {p['name']} - {desc} (kód {p['err_code']})"
+                                                + (f' - a fix ELŐTT is hibás volt (kód {old})' if old else '')})
+                if same_fault:
+                    self.emit('task_progress', {'task': task_id, 'log': f'   ℹ️ {", ".join(same_fault)}: a driver cseréje után is ugyanaz a hiba, ezért az ok valószínűleg nem a driver, hanem a BIOS-beállítás, a csatlakozás vagy maga az alkatrész.'})
                 self.emit('task_progress', {'task': task_id, 'log': 'Ezekhez a "Driver Keresés és Telepítés" nézet 🔴 Hibás fülén soronként ott a teendő.'})
             else:
                 self.emit('task_progress', {'task': task_id, 'log': '✅ Nem maradt hibakódos eszköz a rendszerben!'})
-            self._emit_broken_since(pre_working, task_id)
+            self._emit_broken_since(pre_working, task_id, pre_problem)
             # Egészségjelentés: mi maradt Windows-alapdriveren (a leg csendesebb hiány).
             if pnp_data is not None:
                 self._emit_driver_health(all_devs, task_id)
@@ -4700,6 +4760,7 @@ class GuiAutofixMixin:
                     no_bind = self._autofix_stats_get('catalog_no_bind') or []
                     clock_note = self._autofix_stats_get('clock_fixed')
                     pre_working = self._autofix_stats_get('pre_working_devices')
+                    pre_problem = self._autofix_stats_get('pre_problem_devices')
                     # A lánc alatt telepített driverek száma. VÁLTOZÓBA MENTVE, mert a
                     # `_autofix_stats_total_and_clear()` TÖRLI a stats-fájlt - egy második
                     # hívás már 0-t adna. A napló-feltöltés (lentebb) is ezt az értéket
@@ -4730,7 +4791,7 @@ class GuiAutofixMixin:
                     self._emit_autofix_summary(chain_total,
                                                pre_packages=pre_packages, no_bind=no_bind,
                                                clock_note=clock_note, search_gaps=search_gaps,
-                                               pre_working=pre_working)
+                                               pre_working=pre_working, pre_problem=pre_problem)
                     
                     # ZÁRÓ WINDOWS UPDATE-ÁLLAPOT (a fix indításakor bepipálható választás).
                     # A lánc ALATT a WU mindenképp szüneteltetve van - enélkül a Windows a

@@ -53,20 +53,24 @@ class GuiStoreAppsMixin:
         if self.target_os_path:
             logging.info("[STOREAPP] Offline cél-OS: a Store-alkalmazások a futó gépre mennének - kihagyva.")
             return None
-        report = None
+        report, retry = None, set()
 
         def savra(d):
             self.emit('store_progress', dict(d, task=task_id))
-        try:
-            log('\n🛍️ A driverekhez tartozó Microsoft Store-alkalmazások (vezérlőpultok) ellenőrzése...')
-            infs = self._driver_infs_for_store_apps()
-            report = storeapps_core.sync_driver_store_apps(
-                self._run, log, infs, self._store_fetch,
+
+        def szinkron(**kw):
+            return storeapps_core.sync_driver_store_apps(
+                self._run, log, self._driver_infs_for_store_apps(), self._store_fetch,
                 check_cancel=getattr(self, '_check_cancel', None),
                 present_hwid_sets=self._store_present_hwids(fresh=True),
-                on_progress=savra, monitor_factory=storeapps_core.StoreQueueMonitor)
+                on_progress=savra, monitor_factory=storeapps_core.StoreQueueMonitor, **kw)
+
+        def merleg():
             if not report['required']:
                 log('   ✅ A telepített driverek egyike sem kér Store-alkalmazást.')
+            elif retry:
+                log(f"   ⏳ {len(retry)} driver-alkalmazás most nem ment fel - a Store frissítés-keresése után "
+                    f"még egyszer megpróbáljuk.")
             elif report['failed']:
                 log(f"   ⚠️ {len(report['failed'])} driver-alkalmazás nem került fel - a fenti "
                     f"sorok megmondják, melyik és miért. Kézzel: Microsoft Store → a név keresése.")
@@ -75,6 +79,11 @@ class GuiStoreAppsMixin:
             if report.get('unverified'):
                 log('   ⚠️ A telepített alkalmazások listája nem volt lekérdezhető - a fenti '
                     'eredmény NEM ellenőrzött.')
+        try:
+            log('\n🛍️ A driverekhez tartozó Microsoft Store-alkalmazások (vezérlőpultok) ellenőrzése...')
+            report = szinkron()
+            retry = storeapps_core.retryable_failures(report) if update_all else set()
+            merleg()
         except Exception as e:
             logging.warning(f"[STOREAPP] A driver-alkalmazások szinkronja elhasalt: {e}", exc_info=True)
             log(f'   ⚠️ A driver-alkalmazások ellenőrzése nem sikerült ({e}) - a driverek fent vannak.')
@@ -90,8 +99,21 @@ class GuiStoreAppsMixin:
                 log('ℹ️ A Store frissítés-keresése 10 perc alatt nem végzett - a Windows a '
                     'háttérben folytatja.')
             else:
-                log(f'⚠️ A Store frissítés-keresése NEM sikerült ({detail[:120]}). A driverek és '
-                    f'a fenti driver-alkalmazások ettől függetlenül fent vannak.')
+                log(f'⚠️ A Store frissítés-keresése NEM sikerült ({detail[:120]}). A driverek '
+                    f'ettől függetlenül fent vannak.')
+        # MÁSODIK PRÓBA (2026-12-23, HP 830 G8: a Thunderbolt Control Center egy épp leálló Windows Update
+        # szolgáltatásba futott, 5 mp-cel később a Store már dolgozott). A frissítés-keresés az App
+        # Installert is frissítheti, így utána a winget is használható lehet.
+        cancel = getattr(self, '_check_cancel', None)
+        if retry and not (cancel and cancel()):
+            log(f'\n🔁 A kimaradt driver-alkalmazások második próbája ({len(retry)} db)...')
+            try:
+                masodik = szinkron(only=retry)
+                report, retry = storeapps_core.merge_reports(report, masodik), set()
+                merleg()
+            except Exception as e:
+                logging.warning(f"[STOREAPP] A második próba elhasalt: {e}", exc_info=True)
+                log(f'   ⚠️ A második próba nem futott le ({e}).')
         return report
 
     def _store_present_hwids(self, fresh=False, devices=None):
