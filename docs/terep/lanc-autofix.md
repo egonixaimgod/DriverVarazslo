@@ -449,3 +449,23 @@ Napló: `2026-12-22_17-42-05_DSPC_2026_27510_build467.log`. A bolt vándorló te
 - **A legfrissebb kiadás keresése a fixben továbbra is ki van kapcsolva** (`AUTOFIX_DEEP_CATALOG = False`, 2026-12-16); a felhasználó 2026-12-23-án megerősítette: *„az 1 katt fixnél ez a legújabb verzio keresés ez sztem felesleges, csak viszi az időt”*.
 
 Teszt: `tests/test_second_fix_1223.py`. Részletek: `docs/terep/kereso-katalogus-wu.md` (grep: `két garancia`).
+
+### 2026-12-23: Lenovo 20Q1S1VF00, Build 468 - hibátlan fix, hét javítandó részlet
+
+Napló: `2026-12-23 12-44 - build468 - DSPC_2026_27510 - LENOVO 20Q1S1VF00`. **Az eredmény:** 32 perc 3 mp, 45 driver ment fel, mind a Windows Update-ből, 0 végleges hiba; 70 csomag törölve, a tiszta lap 56 eszközt vett le; mind a 113, a fix előtt hibátlan eszköz megvan és hibátlan. A hang teljes lánca (Intel hangbusz 10.23.0.4880, Realtek 6.0.9430.1, Dolby, Fortemedia) a WU-ból jött. A Vantage szünetelt, utána visszakapcsolt. A felhasználó ránézésre: *„minden működik, multitouch, fn gombok, hang … nincs felkiáltójel, sárga”*.
+
+**Ami NEM lett kipróbálva ezzel a futással:** a katalógus-kör nem talált telepítenivalót, tehát az új katalógus-motor és a hangbusz-kapu valódi gépen továbbra sem telepített semmit; a Store-alkalmazások mind naprakészek voltak, így a letöltési sáv sem.
+
+1. **A Wi-Fi két kiegészítője nem jött vissza** (`prosetextension.inf`, `prosetswcomponent.inf`): a WU mind a 7 körben felajánlotta a kiegészítőt, a downgrade-szűrő mindig kidobta. Bizonyíték és javítás: `kereso-katalogus-wu.md` (grep: `Extension és az alap-driver`).
+2. **Hamis záró Wi-Fi sor:** „a Wi-Fi kártya ÚJABB drivert kapott (oem0.inf), de a régi csomag a DriverStore-ban maradt”. A valóság: a teljes újraépítés levette, majd ugyanazt a kiadást (`netwtw08.inf` 23.110.0.5) visszatette, `oem44` helyett `oem0` számon; az `oem44` számot közben az `iigd_ext.inf` kapta meg. Most „újraépült”.
+3. **Hamis teendő:** a `mtconfig.inf` („Microsoft Input Configuration Device”) „Windows-alapdriveren maradt”. Ez az érintőpárna beállító-kollekciója, a Windows része.
+4. **`ROOT\SYSTEM\0001`, „Virtual Gamepad Emulation Bus”, kód 28:** egy korábban eltávolított gamepad-program (ViGEmBus) maradéka a vándorló teszt-SSD-n; driver sehol nincs hozzá. Két egymás utáni fixben is hibakódosként állt a jelentésben. A tiszta lap nem érte el, mert annak a futásnak a törölt csomagjai között nem volt a drivere.
+5. **`ScFilter` a katalógusban:** 12:41:07-12:42:58, 25 + 300 idegen sor, semmi jó. Saját hiba: a névből álló kulcsot (`ish_miniport` miatt) a Build 468 vezette be minden GUID-os buszra, és nem néztem meg, mit ad a Windows saját neveire.
+6. **Az első WU-keresés 185,4 mp volt a 200-as korlátból.** A korlát története: 300, majd 180 (2026-09-01, a felhasználó döntése: egy bukott keresés ne vigyen el plusz 2 percet; a bukások valódi oka a DNS volt, az külön javult), majd 200 (09-27). Most 300: egy valóban beragadt keresés legfeljebb 100 mp-cel tart tovább, egy elvágott jó keresés viszont teljes WU-resetbe és plusz újraindításba kerül (terep: Dell G15, kétszer).
+7. **„⚠️ 4 db csomag NEM került vissza a fix után” „dugd be az eszközt” tanáccsal:** `glpcisd.inf` (a Vantage bővítménye tette fel, eszköz nem használta), `wireguard.inf` (program, nem futott), `fn.inf` (a Lenovo szoftveres „Fn and function keys” eszköze, a tiszta lap vitte el; az Fn-gombok mennek), `prosetswcomponent.inf` (az 1. pont következménye). A `prosetextension.inf` közben hamisan „LECSERÉLŐDÖTT” volt, mert az Intelnek a grafikához is van kiegészítője.
+
+**Nem hiba:** az SSD majdnem tele van (3,8 GB szabad), ezért a törlés előtti driver-mentés kimaradt (8 GB kell hozzá).
+
+**NEM ellenőrizve gép nélkül:** a driver nélküli virtuális eszköz eltávolítása és a kiegészítők visszatérése valódi gépen. A következő futás naplójában: `[DEVCLEAN] ELTÁVOLÍTÁS (driver nélküli virtuális eszköz)`, `[WU-EXT]`, `prosetextension.inf`.
+
+Teszt: `tests/test_field_1223_lenovo.py` (30 teszt; a javítás nélküli kódon az eredeti 29-ből 24 bukott).

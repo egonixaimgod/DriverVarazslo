@@ -32,6 +32,9 @@ from app.wu_core import _iso_date_or_none
 from app.wu_core import _iter_process_lines
 from app.wu_core import _match_wu_updates_to_devices
 from app.wu_core import wu_match_target_device
+from app.wu_core import wu_is_older_than_installed
+from app.wu_core import installed_extensions
+from app.wu_core import is_extension_update
 from app.wu_core import release_rank
 from app.wu_core import base_vendor_hwid
 from app.wu_core import catalog_query_key
@@ -175,7 +178,10 @@ PNP_ERROR_CODE_REMEDIES = {
 # kimaradnak, és azt a naplóból utólag alig lehet megkülönböztetni a valódi WU-hibától.
 # 2026-09-27: +20 mp, mert a szkript azóta két rövid PLUSZ keresést is futtat (opcionális
 # BrowseOnly=1 és elrejtett IsHidden=1 driverek, mérve ~5 mp/db) - a ráhagyás így marad.
-WU_SEARCH_TIMEOUT = 200
+# 2026-12-23: 200 -> 300. Mérve (Lenovo 20Q1, Build 468): egy SIKERES első keresés 185,4 mp volt (127 ajánlat, a
+# vándorló teszt-SSD más gépeinek eszközeire is). A korábbi 93 keresés mediánja 23, a leghosszabb 171 mp. Egy elvágott
+# keresés teljes WU-resetbe, újraindításba és plusz körbe kerül; a hosszabb korlát csak a valóban beragadtnál számít.
+WU_SEARCH_TIMEOUT = 300
 
 # --- Microsoft Update Catalog: lapozás, rendezés, holtverseny-kezelés ---
 #
@@ -824,10 +830,12 @@ class GuiHwScanMixin:
                 # az AutoFix is pontosan ezt hívja - ne ide írj párosítási logikát!)
                 wu_by_uid = {w.get('UpdateID'): w for w in wu_results if w.get('UpdateID')}
                 matches = _match_wu_updates_to_devices(wu_results, devices_to_check)
+                extensions = (installed_extensions()
+                              if any(is_extension_update(wu_by_uid.get(m['uid'])) for m in matches) else [])
                 matched_hwids = set()
                 matched_uids = set()
                 for m in matches:
-                    dev = wu_match_target_device(m, wu_by_uid.get(m['uid']) or {}, inst_info)
+                    dev = wu_match_target_device(m, wu_by_uid.get(m['uid']) or {}, inst_info, extensions)
                     # A `matched_uids` itt frissül (a csomag TÉNYLEG párosult, akkor is, ha
                     # utána kiszűrjük), a `matched_hwids` viszont csak lentebb, a
                     # firmware-kapu UTÁN: az kizárja az eszközt a katalógus-körből, és egy
@@ -872,11 +880,10 @@ class GuiHwScanMixin:
                         # listából nem rejtjük el, csak megjelöljük, a döntés a felhasználóé.
                         # (Az AutoFix ezzel szemben automatikusan kihagyja az ilyet, lásd
                         # wu_core._filter_wu_downgrades.)
-                        # (_is_inbox_driver: a beépített generikus driver frissebb dátuma
-                        # nem downgrade-jelzés - lásd wu_core._filter_wu_downgrades.)
-                        "downgrade": bool(wu_date and inst_date and wu_date < inst_date
-                                          and not dev.get('err_code')
-                                          and not _is_inbox_driver(inst)),
+                        # (A beépített generikus driver frissebb dátuma nem downgrade-jelzés, és egy
+                        # kiegészítőt nem az alap-driverhez mérünk - lásd wu_core._filter_wu_downgrades.)
+                        "downgrade": wu_is_older_than_installed(
+                            m['title'], wu_by_uid.get(m['uid']) or {}, dev, inst, extensions),
                         # A pontos WU UpdateID a telepítéshez: e nélkül a telepítő csak
                         # HWID-prefix alapján tudna szűrni, ami azonos HWID-jű csomagoknál
                         # (pl. Realtek Extension + MEDIA ugyanazon hdaudio ID-n) többet

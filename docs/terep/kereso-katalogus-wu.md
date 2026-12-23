@@ -661,6 +661,22 @@ Generált forgatókönyveken (`tests/catalog_stub.py`, a rászoruló eszközökr
 
 **Azonos című WU-csomagok.** A telepítés könyvelése cím szerint ment, egy lábon viszont több azonos című csomag is jöhet (Intel-komponensek): az egyik sikere a másik bukását is lezárta. Most az UpdateID a kulcs (`WuInstallLog`).
 
+**A terepi naplók eszközei élő katalóguson (317 eszköztörzs, driver nélküli állapotban, csak keresés, 911 keresés, 42 perc, 0 hibás kulcs):** a régi 139, az új 138 eszköznek ad ajánlatot, a többire egyik sem talál. Az új két eszköznek nem ad semmit, ahol a régi igen, és mindkettő rossz csomag volt (HD Audio vezérlő `DEV_A170`; Apple Boot Camp egy ThinkPad USB 3.0 vezérlőjére). Ahol mindkettő ad, de mást: a gépgyártó saját kulcsáról jött régebbi csomag megelőzi a chipgyártó újabbját (I219-LM: 2016-os HP a 2025-ös Intel helyett; ez a Windows saját rangsora is), a „Huawei - Extension” helyett Intel MEDIA jön, a más Windowsra címkézett újabb Realtek helyett az ide szóló. **Nem bizonyított ajánlat kettő volt:** az egyiknél egy részletlap nem jött le (később igen); a másik egy MediaTek Bluetooth kompozit szülő (`USB\VID_0E8D&PID_0616`), amelynek több mint 400 csomagja mind a `&MI_00` gyerekre szól, így a 400-as keret elfogyott. Valódi gépen ez az eszköz a Windows `usb.inf`-jén fut és nem rászoruló; ha mégis ide jut, a letöltés utáni INF-vizsgálat veti el. **A lejátszás korlátja:** a naplókban csak a keresőkulcsok vannak meg, a `&CC_`- és a kompatibilis azonosítók nem.
+
 **Ami NINCS mérve:** az új motor telepítéssel, valódi gépen még nem futott (a lánc, a kötés-ellenőrzés és az INF-vizsgálat kódja nem változott mögötte).
 
 Tesztek: `tests/test_search_guarantee_1223.py`, `tests/test_second_fix_1223.py`, `tests/test_wu_same_title_1223.py`, `tests/test_catalog_decision.py`.
+
+## 2026-12-23: az Extension és az alap-driver összemérése (Lenovo 20Q1, Build 468)
+
+**A hiba.** A `_filter_wu_downgrades` minden WU-ajánlatot az eszközön futó driver dátumához és verziójához mért. Egy kiegészítő (Extension) INF azonban nem cseréli le az alap-drivert: a Windows mellé tölti be. A Lenovón a „Intel Corporation - Extension - 20.110.0.0” (PROSet, 2018) 7 körben, az „Intel - Extension - 2327.80.70.0” is kiesett, mert a Wi-Fi alap-drivere (`netwtw08.inf`) 2025-01-02-i. Ugyanez az 58 régebbi naplóban, egy Dellen: a Realtek és az Intel SST kiegészítői (10.0.212.24, 10.29.0.9872, 1.0.2256.0: 12-12-szer), valamint a 21.1020.0.1 és a 255.91.103.0 (5-5-ször).
+
+**Miért nem elég a szűrőt kivenni.** A WU a kiegészítők teljes történetét ajánlja: az `iigd_ext`-ből körönként 7-14 régi kiadást. Szűrő nélkül minden körben felmenne egy-egy régi. A `_filter_wu_older_duplicates` egy körön belül a legújabbat hagyja meg, a következő körben viszont már nincs mihez mérnie.
+
+**A szabály.** Egy kiegészítő csak akkor marad ki, ha ugyanennek a kiegészítőnek bizonyítottan újabb kiadása fent van. „Ugyanez” = azonos gyártó, a WUA `DriverModel`-je az INF eszköznevei között áll, és az INF azonosítója az eszközre illik. A WUA `DriverClass`-a a naplókban mind a 186 kiegészítőnél `Extension` volt.
+
+**NEM mért feltevés, és a biztosítéka:** hogy a WUA `DriverModel`-je szó szerint az INF eszközneve. A katalógus a kiegészítőket nem listázza (17 naplózott kiegészítőre 0 sor), a fejlesztői gépen egy sincs telepítve, így nem volt min megnézni. Ha nem egyezne, a szűrő nem ismerné fel a régi kiadást; ezért a lánc a saját maga által sikeresen feltett kiegészítőt a WU adataival is megjegyzi (`wu_ok_ext`), és abból ítél. A Lenovo következő naplójában a `[WU-EXT]` sor és az ajánlat neve összevethető.
+
+**Ismert maradék:** ha egy gyártó két KÜLÖNBÖZŐ kiegészítőt ad azonos eszköznévvel ugyanarra az eszközre, a régebbi dátumú kimarad (a WU nem adja meg az `ExtensionId`-t). A naplókban erre nem találtam példát.
+
+Teszt: `tests/test_field_1223_lenovo.py` (`ExtensionIsNotADowngradeTest`, `ExtensionHistoryInChainTest`).

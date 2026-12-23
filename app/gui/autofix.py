@@ -36,6 +36,7 @@ from app.wu_core import query_pnp_devices
 from app.wu_core import WuProcessAborted
 from app.wu_core import _build_wu_install_ps
 from app.wu_core import _filter_wu_downgrades
+from app.wu_core import extension_from_offer, installed_extensions, is_extension_update
 from app.wu_core import _filter_wu_scan_devices
 from app.wu_core import filter_autofix_risky_devices
 from app.wu_core import filter_firmware_updates
@@ -221,6 +222,11 @@ CHAIN_GAP_SHUTDOWN_MAX = 600
 def _clean_dev_name(name):
     name = (name or '').strip()
     return name.split(';', 1)[1].strip() if name.startswith('@') and ';' in name else name
+
+
+def _ext_dev_key(name):
+    """Eszköznév a példány-sorszám nélkül („… 9560 160MHz #3”): újrafelismeréskor a Windows átszámozza."""
+    return re.sub(r'\s*#\d+$', '', _clean_dev_name(name)).lower()
 
 
 def _present_device_ids_by_inf():
@@ -774,7 +780,9 @@ class GuiAutofixMixin:
                 cur_pkgs.append({'original': d.get('original', ''), 'provider': d.get('provider', ''),
                                  'version': d.get('version', ''), 'class': d.get('class', ''),
                                  'devices': usage.get(pub, []), 'device_ids': ids_by_inf.get(pub, []),
-                                 'program': (full_usage.get(pub) or {}).get('program')})
+                                 'program': (full_usage.get(pub) or {}).get('program'),
+                                 'state': (full_usage.get(pub) or {}).get('state'),
+                                 'ext_devices': (full_usage.get(pub) or {}).get('ext_devices') or []})
             cur_names = {(p.get('original') or '').strip().lower() for p in cur_pkgs}
             carried = [c for c in carry if (c.get('original') or '').strip().lower() not in cur_names]
             if carried:
@@ -1289,7 +1297,9 @@ class GuiAutofixMixin:
             for d in fw_skipped:
                 self.emit('task_progress', {'task': task_id, 'log': f'🛡️ [KIHAGYVA] {d["title"]} - {d["reason"]}'})
             installed_info = round_inst = self._get_installed_driver_info()
-            matches, downgrades = _filter_wu_downgrades(matches, wu_by_uid, installed_info)
+            extensions = (installed_extensions() + (self._autofix_stats_get('wu_ok_ext') or [])
+                          if any(is_extension_update(wu_by_uid.get(m.get('uid'))) for m in matches) else [])
+            matches, downgrades = _filter_wu_downgrades(matches, wu_by_uid, installed_info, extensions)
             for d in downgrades:
                 self.emit('task_progress', {'task': task_id, 'log': f'[KIHAGYVA] {d.get("label", "Downgrade-védelem")}: {d["title"]} - {d["reason"]}'})
 
@@ -1364,6 +1374,10 @@ class GuiAutofixMixin:
                 wu_missing.pop(uid, None)
                 if kind == 'ok':
                     self._autofix_remember_wu_ok(uid, wu_ok_uids)
+                    if uid and is_extension_update(wu_by_uid.get(uid)):
+                        dev = next((m.get('device') for m in matches if m.get('uid') == uid), None) or {}
+                        self._autofix_stats_set('wu_ok_ext', (self._autofix_stats_get('wu_ok_ext') or [])
+                                                + [extension_from_offer(wu_by_uid[uid], dev)])
 
             def _abort_check():
                 """Az _iter_process_lines soronként hívja. A (PowerShell-es, ~0,5 mp)
@@ -2185,6 +2199,18 @@ class GuiAutofixMixin:
             logging.warning(f"[DEVCLEAN] A tiszta lap hibára futott: {e}", exc_info=True)
             self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Tiszta lap: nem futott végig ({e}).'})
 
+    def _autofix_remove_leftover_virtual(self, task_id='autofix'):
+        """Driver nélkül maradt virtuális (ROOT) eszközök eltávolítása, ha a teljes keresés sem talált hozzájuk
+        semmit (`devclean_core.remove_driverless_virtual`). Hibája nem állítja meg a láncot."""
+        try:
+            from app import devclean_core
+            from app.win32 import enumerate_device_nodes
+            devclean_core.remove_driverless_virtual(
+                self._run, enumerate_device_nodes(), enumerate_device_nodes,
+                log=lambda m: self.emit('task_progress', {'task': task_id, 'log': m}))
+        except Exception as e:
+            logging.warning(f"[DEVCLEAN] A driver nélküli virtuális eszközök ellenőrzése hibára futott: {e}", exc_info=True)
+
     def _autofix_clean_dead_filters(self, task_id='autofix'):
         """A törölt szűrő-driverek osztály- és eszköz-bejegyzéseinek kivétele (app/filters_core.py;
         2026-12-05, HidHide a HIDClass-on: utána nem volt billentyűzet a bejelentkezésnél, a lánc
@@ -2762,12 +2788,56 @@ class GuiAutofixMixin:
                 replaced = [p for p in replaced if p not in demoted]
                 vendor_other = [p for p in vendor_other if p not in demoted]
                 missing.extend(demoted)
+            # KIEGÉSZÍTŐ (Extension) CSAK UGYANAZON AZ ESZKÖZÖN CSERÉLŐDHET LE (2026-12-23, Lenovo 20Q1): a Wi-Fi
+            # `prosetextension.inf`-je „LECSERÉLŐDÖTT” volt, mert az Intelnek a grafikához is van kiegészítője.
+            ext_lost = []
+            ext_gone = [p for p in replaced + vendor_other if _cls(p) == 'extension' and p.get('ext_devices')]
+            ext_now = self._collect_extension_device_names(current) if ext_gone else None
+            for p in ext_gone if ext_now is not None else []:       # None = nem eldönthető, marad a régi besorolás
+                mine = {_ext_dev_key(n) for n in p['ext_devices']}
+                if not any(_same_vendor(p, c) and mine & {_ext_dev_key(n) for n in ext_now.get(
+                        (c.get('published') or '').strip().lower(), [])} for c in current):
+                    ext_lost.append(p)
+                    logging.info(f"[AUTOFIX] Nem „lecserélődött”: {p.get('original')} - ugyanennek az eszköznek "
+                                 f"({p['ext_devices']}) nincs másik kiegészítője a gyártótól.")
+            if ext_lost:
+                replaced = [p for p in replaced if p not in ext_lost]
+                vendor_other = [p for p in vendor_other if p not in ext_lost]
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'\nℹ️ {len(ext_lost)} kiegészítő (Extension) csomag nem jött vissza. Az eszközt a fő drivere '
+                          f'működteti, a kiegészítő csak mellé töltődik (ha az eszközzel baj van, azt a jelentés külön '
+                          f'kiírja):'})
+                for p in ext_lost:
+                    self.emit('task_progress', {'task': task_id, 'log': f"{_line(p)} → {', '.join(p['ext_devices'][:2])}"})
+            # AMIT A FIX ELŐTT SEM HASZNÁLT SEMMI (se jelenlévő eszköz, se futó szolgáltatás), AZ NEM FIGYELMEZTETÉS
+            # (2026-12-23, Lenovo 20Q1: egy sosem csatlakoztatott kártyaolvasó és egy VPN-program csomagja állt a ⚠️
+            # alatt „dugd be az eszközt” tanáccsal). A kihúzott eszközé ('standby') továbbra is az.
+            from app.driverusage_core import USAGE_IDLE, USAGE_PROGRAM, USAGE_UNUSED
+            idle = [p for p in missing if p.get('state') in (USAGE_UNUSED, USAGE_IDLE, USAGE_PROGRAM)
+                    and not p.get('devices') and not p.get('device_ids')]
+            missing = [p for p in missing if p not in idle]
+
+            def _emit_idle():
+                if not idle:
+                    return
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'\nℹ️ {len(idle)} csomag nem jött vissza, de a fix előtt sem használta semmi (se jelenlévő '
+                          f'eszköz, se futó szolgáltatás):'})
+                for p in idle:
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              _line(p) + (f" → programé: {p['program']}" if p.get('program') else '')})
+                self.emit('task_progress', {'task': task_id, 'log':
+                          '   Nincs vele teendő. Ha egy program (pl. VPN, kártyaolvasó) később hiányolja, azt a '
+                          'programot kell újratelepíteni.'})
             if replaced:
                 _emit_bucket(replaced, f'\nℹ️ {len(replaced)} csomag LECSERÉLŐDÖTT ugyanannak a gyártónak egy másik csomagjára (az eszköz működik):')
             if vendor_other:
                 _emit_bucket(vendor_other, f'\nℹ️ {len(vendor_other)} csomag helyett a gyártó MÁSIK csomagja került fel (jellemzően általánosabb; az eszköz működik, de a gyártói szoftver extra funkciói hiányozhatnak):')
             if not missing:
-                self.emit('task_progress', {'task': task_id, 'log': '✅ Nincs olyan csomag, ami nyom nélkül eltűnt volna.'})
+                self.emit('task_progress', {'task': task_id, 'log':
+                          '✅ A külön felsoroltakon kívül minden csomag visszakerült vagy lecserélődött.'
+                          if idle or ext_lost else '✅ Nincs olyan csomag, ami nyom nélkül eltűnt volna.'})
+                _emit_idle()
                 return
 
             # NEGYEDIK CSOPORT: az eszköz JELEN VAN, csak nincs hozzá csomag sehol.
@@ -2810,6 +2880,7 @@ class GuiAutofixMixin:
                 self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: az eszköz GYÁRTÓJÁNAK letöltőoldaláról pótolható, kézzel (monitornál ezzel a gyári színprofil is visszajön).'})
 
             if not really_gone:
+                _emit_idle()
                 return
             missing = really_gone
             self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(missing)} db csomag NEM került vissza a fix után:'})
@@ -2824,6 +2895,7 @@ class GuiAutofixMixin:
             self.emit('task_progress', {'task': task_id, 'log': '   1) Az eszköz NEM VOLT BEDUGVA a fix alatt - a Windows Update csak a jelenlévő hardverhez ad drivert.'})
             self.emit('task_progress', {'task': task_id, 'log': '   2) Külön telepített program drivere volt (pl. VPN, kontroller-emulátor), amit a WU nem is szállít.'})
             self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: dugd be az eszközt, majd futtass egy szkennelést a "Driver Keresés és Telepítés" menüben - a program megkeresi hozzá a drivert. Programhoz tartozó drivernél telepítsd újra az adott programot.'})
+            _emit_idle()
         except Exception as e:
             logging.warning(f"[AUTOFIX] Eltűnt csomagok összevetése sikertelen (nem kritikus): {e}", exc_info=True)
 
@@ -2844,6 +2916,21 @@ class GuiAutofixMixin:
         except Exception as e:
             logging.warning(f"[AUTOFIX] A jelenlévő eszközök nevei nem kérdezhetők le: {e}")
             return {}
+
+    def _collect_extension_device_names(self, drivers):
+        """{publikált INF: [jelenlévő eszköznevek]} a gépen lévő kiegészítő (Extension) csomagokra; None, ha
+        nem olvasható (akkor nem döntünk róla, 3. elv)."""
+        try:
+            from app.driverusage_core import extension_nodes, read_inf_facts
+            from app.win32 import enumerate_device_nodes
+            pubs = [(d.get('published') or '').strip().lower() for d in drivers or []
+                    if (d.get('class') or '').strip().lower() == 'extension']
+            nodes = [n for n in enumerate_device_nodes() if n.get('present')]
+            return {pub: [n.get('friendly') or n.get('desc') or n.get('id') for n in extension_nodes(f.get('hwids'), nodes)]
+                    for pub, f in read_inf_facts(pubs).items()}
+        except Exception as e:
+            logging.warning(f"[AUTOFIX] A kiegészítő csomagok eszközei nem olvashatók: {e}", exc_info=True)
+            return None
 
     @staticmethod
     def _health_report_worth_listing(dev, inst, pkg_devices=None):
@@ -3373,24 +3460,7 @@ class GuiAutofixMixin:
             # mint a nyomtatóknál), és eltakarítjuk a WLAN-profil mentést, hogy ügyfélgépen
             # ne maradjon hátra hálózati profil-fájl.
             if getattr(self, '_autofix_wifi_mode', False):
-                wifi_outcome = getattr(self, '_autofix_wifi_outcome', None)
-                logging.info(f"[WIFI-SWAP] Záró állapot: {wifi_outcome}, csere={getattr(self, '_autofix_wifi_swapped', False)}")
-                if getattr(self, '_autofix_wifi_swapped', False):
-                    self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: az eszköz ÚJABB Wi-Fi drivert kapott, és a régi csomagot a végén eltávolítottuk - így minden driver kicserélődött.'})
-                elif wifi_outcome == 'none':
-                    self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártyának a lánc elején nem volt third-party drivere, így a törlésből nem kellett semmit kihagyni - a kártya a többi eszközzel együtt került a driver-keresésbe.'})
-                elif wifi_outcome == 'new':
-                    self.emit('task_progress', {'task': task_id, 'log': f'\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya ÚJABB drivert kapott ({getattr(self, "_autofix_wifi_current_inf", "?")}), de a régi csomag a DriverStore-ban maradt (az ok a naplóban: [WIFI-SWAP]).'})
-                elif wifi_outcome == 'kept':
-                    self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya drivere MEGMARADT, hogy a kapcsolat a lánc alatt ne szakadjon meg.'})
-                    self.emit('task_progress', {'task': task_id, 'log': 'A Windows Update és a katalógus sem kínált hozzá újabbat, tehát a jelenlegi a legfrissebb elérhető. Ha mindenképp tiszta újratelepítést akarsz, tedd kábelre a gépet, és futtasd újra a fixet Wi-Fi mód nélkül.'})
-                else:
-                    self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya drivere ki volt hagyva a törlésből; hogy a végén melyik driveren fut, nem olvasható ki.'})
-                if self._autofix_stats_get('wifi_rebuild_pending'):
-                    # A kért teljes újraépítés el sem jutott a pótlásig (a beragadt törlés
-                    # újraindításokkal sem fejeződött be) - ezt ki kell mondani.
-                    logging.warning("[WIFI-REBUILD] A kért teljes újraépítés a lánc végéig sem futott le.")
-                    self.emit('task_progress', {'task': task_id, 'log': '⚠️ A kért teljes Wi-Fi driver-újraépítés ELMARADT: a törlés beragadt, és újraindítás után sem fejeződött be. A Wi-Fi a régi driverén működik.'})
+                self._emit_wifi_closing(task_id)
                 clear_wlan_backup()
             # A WU videokártya-driverei jellemzően hónapokkal a gyári kiadás mögött járnak.
             # 2026-09-02-ig itt az állt, hogy a manuális szken "az NVIDIA/AMD/Intel gyári
@@ -3636,6 +3706,29 @@ class GuiAutofixMixin:
             logging.warning(f"[WIFI-REBUILD] Az újraépítés hibára futott (a lánc megy tovább): {e}")
             self.emit('task_progress', {'task': task_id, 'log': f'   ⚠️ A Wi-Fi driver újraépítése hibára futott ({e}) - a folyamat megy tovább.\n'})
 
+    def _emit_wifi_closing(self, task_id='autofix'):
+        """A záró „📶” sor: melyik Wi-Fi driveren fut a kártya a lánc végén (`_replace_old_wifi_driver` dönti el)."""
+        wifi_outcome = getattr(self, '_autofix_wifi_outcome', None)
+        logging.info(f"[WIFI-SWAP] Záró állapot: {wifi_outcome}, csere={getattr(self, '_autofix_wifi_swapped', False)}")
+        if getattr(self, '_autofix_wifi_swapped', False):
+            self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: az eszköz ÚJABB Wi-Fi drivert kapott, és a régi csomagot a végén eltávolítottuk - így minden driver kicserélődött.'})
+        elif wifi_outcome == 'none':
+            self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártyának a lánc elején nem volt third-party drivere, így a törlésből nem kellett semmit kihagyni - a kártya a többi eszközzel együtt került a driver-keresésbe.'})
+        elif wifi_outcome == 'rebuilt':
+            self.emit('task_progress', {'task': task_id, 'log': f'\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya drivere újraépült - eltávolítva, majd ugyanaz a kiadás tisztán visszatelepítve ({getattr(self, "_autofix_wifi_rebuilt", "?")}). Újabbat a fix nem talált hozzá.'})
+        elif wifi_outcome == 'new':
+            self.emit('task_progress', {'task': task_id, 'log': f'\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya ÚJABB drivert kapott ({getattr(self, "_autofix_wifi_current_inf", "?")}), de a régi csomag a DriverStore-ban maradt (az ok a naplóban: [WIFI-SWAP]).'})
+        elif wifi_outcome == 'kept':
+            self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya drivere MEGMARADT, hogy a kapcsolat a lánc alatt ne szakadjon meg.'})
+            self.emit('task_progress', {'task': task_id, 'log': 'A Windows Update és a katalógus sem kínált hozzá újabbat, tehát a jelenlegi a legfrissebb elérhető. Ha mindenképp tiszta újratelepítést akarsz, tedd kábelre a gépet, és futtasd újra a fixet Wi-Fi mód nélkül.'})
+        else:
+            self.emit('task_progress', {'task': task_id, 'log': '\n📶 Wi-Fi-s telepítés: a Wi-Fi kártya drivere ki volt hagyva a törlésből; hogy a végén melyik driveren fut, nem olvasható ki.'})
+        if self._autofix_stats_get('wifi_rebuild_pending'):
+            # A kért teljes újraépítés el sem jutott a pótlásig (a beragadt törlés
+            # újraindításokkal sem fejeződött be) - ezt ki kell mondani.
+            logging.warning("[WIFI-REBUILD] A kért teljes újraépítés a lánc végéig sem futott le.")
+            self.emit('task_progress', {'task': task_id, 'log': '⚠️ A kért teljes Wi-Fi driver-újraépítés ELMARADT: a törlés beragadt, és újraindítás után sem fejeződött be. A Wi-Fi a régi driverén működik.'})
+
     def _replace_old_wifi_driver(self, task_id='autofix'):
         """ZÁRÓ LÉPÉS Wi-Fi módban: a fölöslegessé vált RÉGI Wi-Fi driver kivezetése.
 
@@ -3684,8 +3777,18 @@ class GuiAutofixMixin:
         present = {(d.get('published') or '').lower(): d for d in self._get_third_party_drivers()}
         candidates = []
         gone_by_cleanup = False
+        cur = present.get(current_inf) or {}
         for p in old_pkgs:
             pub = (p.get('published') or '').lower()
+            if (pub != current_inf and p.get('version') and cur.get('version') == p.get('version')
+                    and (cur.get('original') or '').lower() == (p.get('original') or '').lower()):
+                # UGYANAZ a csomag más oemNN számon: a teljes újraépítés levette és visszatette (2026-12-23,
+                # Lenovo 20Q1: oem44 -> oem0, a záró sor mégis „ÚJABB drivert kapott”-at írt).
+                self._autofix_wifi_outcome = 'rebuilt'
+                self._autofix_wifi_rebuilt = f"{p.get('original')} {p.get('version')}"
+                logging.info(f"[WIFI-SWAP] Az eszköz UGYANAZON a kiadáson fut, új számon ({pub} -> {current_inf}, "
+                             f"{self._autofix_wifi_rebuilt}) - újraépítve, nem cserélve.")
+                continue
             if pub == current_inf:
                 logging.info(f"[WIFI-SWAP] Az eszköz TOVÁBBRA IS a régi Wi-Fi driveren fut ({pub}) - "
                              "nem kapott újabbat, marad.")
@@ -3697,8 +3800,9 @@ class GuiAutofixMixin:
                              "(a duplikátum-takarítás elvitte) - nincs teendő.")
                 continue
             if (present[pub].get('original') or '').lower() != (p.get('original') or '').lower():
-                logging.warning(f"[WIFI-SWAP] {pub} időközben MÁSIK csomagé lett "
-                                f"({present[pub].get('original')} != {p.get('original')}) - nem nyúlunk hozzá.")
+                gone_by_cleanup = True
+                logging.info(f"[WIFI-SWAP] {pub} időközben MÁSIK csomagé lett ({present[pub].get('original')} != "
+                             f"{p.get('original')}): a régi Wi-Fi csomag már nincs a gépen, ehhez nem nyúlunk.")
                 continue
             candidates.append(p)
         if not candidates:
@@ -4352,6 +4456,8 @@ class GuiAutofixMixin:
                     # fejlesztő gépén a lezáró láb 7,5 percig ugyanazt kereste, 0 eredménnyel).
                     # Hiányos kereséskor a következő láb újrapróbál (lent).
                     self._autofix_stats_set('settle_search_complete', not gaps)
+                    if not gaps:
+                        self._autofix_remove_leftover_virtual('autofix')
                     if gaps:
                         self.emit('task_progress', {'task': 'autofix', 'log': f'\n🔄 Ebben a körben nem települt driver, DE a keresés nem volt teljes ({"; ".join(gaps)}). Újraindítás - a következő kör újra megpróbálja.'})
                     else:

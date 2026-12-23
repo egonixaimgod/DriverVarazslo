@@ -853,6 +853,7 @@ def build_usage(raw, inf_facts, published_names=None, originals=None, folders=No
             'state': state,
             'devices': present,
             'absent_devices': absent,
+            'ext_devices': ext_on,      # kiegészítő INF: ezek mellé tölti be a Windows (nem a kötött drivereik)
             'services': [{'name': e['name'], 'state': e['state']} for e in matched],
             'running_services': [e['name'] for e in running],
             'filter_services': filt,

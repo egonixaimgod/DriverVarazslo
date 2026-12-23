@@ -27,6 +27,7 @@ from app.common import spawn_failed
 
 REMOVE_DEVICE_TIMEOUT = 120
 SCAN_DEVICES_TIMEOUT = 300
+CM_PROB_FAILED_INSTALL = 28        # nincs telepítve driver
 # Ezek a tároló-osztályok: ha a rendszerlemez lánca nem azonosítható, ezekhez nem nyúlunk.
 STORAGE_CLASSES = {'SCSIADAPTER', 'HDC', 'DISKDRIVE'}
 
@@ -148,4 +149,45 @@ def remove_devices(run, nodes, deleted_infs, boot_ids, boot_detected, node_fn,
         log(f'   ⚠️ {nm}: {why}')
     if out['aborted']:
         log(f"   ⚠️ Az eltávolítás megállt ({out['aborted']}) - a maradék eszköz a régi beállításaival marad.")
+    return out
+
+
+def remove_driverless_virtual(run, nodes, node_fn, log=None):
+    """A driver nélkül maradt VIRTUÁLIS (`ROOT\\`) eszközök eltávolítása a lánc végén, teljes és eredménytelen
+    keresés után (2026-12-23, Lenovo 20Q1: egy régi gamepad-program busza, kód 28, két fixen át hibakódosként).
+
+    Az ilyen csomópontot egy program hozta létre, hardver nincs mögötte, és driver nélkül nem csinál semmit; egy
+    szűz Windowson nincs ott (ugyanaz a döntés, mint a tiszta lapé). Aminek van drivere, ahhoz nem nyúl, akkor
+    sem, ha hibás. Visszatérés: {'removed': [név], 'failed': [(név, ok)]}; a verdikt a visszaolvasott eszközfa."""
+    log = log or (lambda m: None)
+    out = {'removed': [], 'failed': []}
+    todo = [n for n in nodes or [] if n.get('present') and n.get('problem') == CM_PROB_FAILED_INSTALL
+            and _upper(n.get('id')).startswith('ROOT\\')]
+    if not todo:
+        logging.info("[DEVCLEAN] Nincs driver nélkül maradt virtuális eszköz.")
+        return out
+    codes = {}
+    for n in todo:
+        logging.info(f"[DEVCLEAN] ELTÁVOLÍTÁS (driver nélküli virtuális eszköz): {n.get('desc')} [{n.get('cls')}] "
+                     f"{n.get('id')} {n.get('hwids')}")
+        res = run(['pnputil', '/remove-device', n['id']], timeout=REMOVE_DEVICE_TIMEOUT, ok_codes=(0, 3010))
+        codes[n['id']] = getattr(res, 'returncode', None)
+        if spawn_failed(res):
+            break
+    try:
+        after = {_upper(x.get('id')) for x in node_fn() if x.get('present')}
+    except Exception as e:
+        logging.warning(f"[DEVCLEAN] Az eszközfa nem olvasható vissza: {e}", exc_info=True)
+        after = None
+    for n in todo:
+        nm = n.get('friendly') or n.get('desc') or n['id']
+        if after is not None and _upper(n['id']) not in after:
+            out['removed'].append(nm)
+            log(f'🧹 Driver nélkül maradt virtuális eszköz eltávolítva: {nm} (egy korábbi program hagyta itt; ha a '
+                f'program kell, telepítsd újra).')
+        else:
+            why = 'nem ellenőrizhető' if after is None else f"a Windows nem távolította el (kód={codes.get(n['id'])})"
+            out['failed'].append((nm, why))
+            log(f'⚠️ Driver nélküli virtuális eszköz: {nm} - {why}.')
+            logging.warning(f"[DEVCLEAN] {nm} {n['id']}: {why}")
     return out

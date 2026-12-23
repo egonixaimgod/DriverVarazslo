@@ -1235,6 +1235,9 @@ HEALTH_REPORT_SKIP_INFS = {
     'hidtelephonydriver.inf',
     # Microsoft osztály-driverek, amikhez gyári alternatíva nem létezik
     'usbstor.inf', 'cdrom.inf', 'wpdfs.inf', 'wpdmtp.inf',
+    # Precíziós érintőpárna/érintőképernyő beállító-kollekciója („Microsoft Input Configuration Device”):
+    # a Windows része, gyári driver nincs hozzá (2026-12-23, Lenovo 20Q1: hibátlan gépen egyetlen teendőként).
+    'mtconfig.inf',
     # USB-C UCSI (ACPI\USBC000): a firmware-ben megvalósított UCSI-hoz a Microsoft drivere
     # A driver. Terepen (2026-11-10, HP ProDesk 600 G5): egyetlen sorként állt a "gyári
     # driver jobb lenne" listán, a katalógus az ACPI\USBC000-ra 3 lábon sem adott semmit.
@@ -1453,6 +1456,9 @@ def is_specific_hwid(hwid):
 
 
 _GUID_BUS_RE = re.compile(r'^\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}\\([A-Z][A-Z0-9_]{5,})$', re.IGNORECASE)
+# A Windows saját GUID-buszos típusnevei: a katalógus szövegként keres, így a `ScFilter` minden
+# intelligenskártya-csomagot hoz (2026-12-23, Lenovo 20Q1: 300 idegen sor, ~90 mp, 0 jó csomag).
+_WINDOWS_GUID_IDS = {'SCFILTER', 'VWIFIMP', 'VWIFIMP_WFD'}
 _NAMED_ID_RE = re.compile(r'^(?:SWC\\(?!GENERIC)|USBPRINT\\|WSDPRINT\\)\S{5,}', re.IGNORECASE)
 
 
@@ -1468,7 +1474,7 @@ def catalog_query_key(hwid):
     if is_specific_hwid(h) or _NAMED_ID_RE.match(h):
         return h
     m = _GUID_BUS_RE.match(h)
-    return m.group(1) if m else ''
+    return m.group(1) if m and m.group(1).upper() not in _WINDOWS_GUID_IDS else ''
 
 
 def specific_compat_ids(item):
@@ -1893,9 +1899,94 @@ def mark_generic_replace_candidates(devices, installed_info,
     return out
 
 
-def _wu_skip_reason(title, wu, dev, inst):
+EXTENSION_CLASS_GUID = 'e2f84ce7-8efa-411c-aa69-97454ca4cb57'
+
+
+def is_extension_update(wu, title=''):
+    """Kiegészítő (Extension) INF-e a WU-ajánlat? A WUA `DriverClass`-a terepen mindig 'Extension' (186/186)."""
+    cls = str((wu or {}).get('DriverClass') or '').strip().lower()
+    return cls == 'extension' or (not cls and bool(re.search(r'-\s*Extension\s*-|\bExtension Driver Update\b',
+                                                             title or (wu or {}).get('Title') or '', re.IGNORECASE)))
+
+
+def installed_extensions(inf_dir=None):
+    """A gépen lévő kiegészítő (Extension) csomagok a Windows INF-mappájából:
+    [{'inf','provider','descriptions','hwids','date','version'}]. Tiszta fájlolvasás, DISM nélkül."""
+    from app.driverusage_core import _inf_dir, parse_inf_models
+    folder = inf_dir or _inf_dir()
+    try:
+        names = [n for n in os.listdir(folder) if re.match(r'^oem\d+\.inf$', n, re.IGNORECASE)]
+    except OSError as e:
+        logging.warning(f"[WU-EXT] A(z) {folder} mappa nem listázható, a kiegészítők régebbi kiadásait nem "
+                        f"tudjuk felismerni: {e}")
+        return []
+    out = []
+    for n in names:
+        text = _read_text_best_effort(os.path.join(folder, n))
+        if EXTENSION_CLASS_GUID not in text.lower():
+            continue
+        try:
+            m = parse_inf_models(text)
+        except Exception as e:
+            logging.warning(f"[WU-EXT] {n} nem értelmezhető: {e}")
+            continue
+        d, _sep, ver = (m['version'].get('driverver') or '').partition(',')
+        dm = re.match(r'^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{4})', d)
+        out.append({'inf': n.lower(), 'provider': m['version'].get('provider') or '', 'descriptions': m['descriptions'],
+                    'hwids': m['hwids'], 'version': ver.strip(),
+                    'date': f"{dm.group(3)}-{int(dm.group(1)):02d}-{int(dm.group(2)):02d}" if dm else ''})
+    logging.info(f"[WU-EXT] {len(out)} kiegészítő (Extension) csomag van a gépen ({len(names)} INF-ből): "
+                 f"{[(e['inf'], e['provider'], e['version'], e['date']) for e in out]}")
+    return out
+
+
+def _newer_installed_extension(title, wu, dev, extensions):
+    """Az a gépen lévő kiegészítő, ami UGYANENNEK a kiegészítőnek BIZONYÍTOTTAN ÚJABB kiadása, vagy None.
+    Ugyanaz: azonos gyártó, azonos eszköznév az INF-ben (a WUA `DriverModel`-je onnan jön), és az eszközre illik.
+    Egyforma kiadásnál nem döntünk (egy hangkártyának több, azonos verziójú kiegészítője is van)."""
+    from app.driverusage_core import extension_nodes
+
+    def _n(s):
+        return re.sub(r'[^a-z0-9]+', '', str(s or '').lower())
+    prov, model = _n((wu or {}).get('DriverProvider')), _n((wu or {}).get('DriverModel'))
+    if not (prov and model):
+        return None
+    ids = [h for h in [wu.get('HardwareID'), dev.get('id'), *(dev.get('all_hwids') or [])] if h]
+    rank = release_rank(wu.get('DriverVerDate'), title or wu.get('Title'))
+    for e in extensions or []:
+        if _n(e['provider']) == prov and model in {_n(d) for d in e['descriptions']} \
+                and release_rank(e['date'], e['version']) > rank \
+                and ({str(h).upper() for h in ids} & {str(h).upper() for h in e['hwids']}
+                     or extension_nodes(e['hwids'], [{'hwids': ids}])):
+            return e
+    return None
+
+
+def extension_from_offer(wu, dev, title=''):
+    """Egy SIKERESEN felment WU-kiegészítő az `installed_extensions` alakjában, a WU saját adataiból. A lánc
+    ezzel akkor is felismeri a régebbi kiadásait, ha az INF-ben másképp állna az eszköznév."""
+    ver = _parse_driver_version(title or wu.get('Title')) or ()
+    return {'inf': 'ebben a láncban ment fel', 'provider': wu.get('DriverProvider') or '',
+            'descriptions': [wu.get('DriverModel') or ''], 'date': _iso_date_or_none(wu.get('DriverVerDate')) or '',
+            'version': '.'.join(str(p) for p in ver),
+            'hwids': [h for h in [wu.get('HardwareID'), *(dev.get('all_hwids') or [])] if h]}
+
+
+def wu_is_older_than_installed(title, wu, dev, inst, extensions=None):
+    """A kézi szken „régebbi” jelzése: a felajánlott csomag régebbi-e annál, amit leváltana."""
+    if is_extension_update(wu, title):
+        return _newer_installed_extension(title, wu, dev, extensions) is not None
+    wu_date, inst_date = _iso_date_or_none((wu or {}).get('DriverVerDate')), _iso_date_or_none(inst.get('date'))
+    return bool(wu_date and inst_date and wu_date < inst_date and not dev.get('err_code') and not _is_inbox_driver(inst))
+
+
+def _wu_skip_reason(title, wu, dev, inst, extensions=None):
     """Kihagyható-e a WU-csomag EZEN az eszközön? None = nem (fel kell tenni), különben a kihagyás
     {'title','reason'[,'label']} leírása. A szabályok indoklása: `_filter_wu_downgrades`."""
+    if is_extension_update(wu, title):
+        ext = _newer_installed_extension(title, wu, dev, extensions)
+        return ext and {'title': title or '', 'label': 'Már telepítve',
+                        'reason': f"ennek a kiegészítőnek újabb kiadása van fent ({ext['version']}, {ext['date']}, {ext['inf']})"}
     if dev.get('err_code') or _is_inbox_driver(inst):
         return None
     wu_ver = _parse_driver_version(title or wu.get('Title'))
@@ -1910,7 +2001,7 @@ def _wu_skip_reason(title, wu, dev, inst):
     return None
 
 
-def wu_match_target_device(match, wu, installed_info):
+def wu_match_target_device(match, wu, installed_info, extensions=None):
     """A csomaghoz illő eszközök (`candidates`) közül az, amelyiknek a LEGINKÁBB kell (2026-12-22,
     "minden eszköz kapjon drivert"): hibakódos, aztán amelyiknek nincs gyári drivere (semmi vagy
     Windows-alapdriver), aztán amelyiken a csomag nem felesleges; ha mindegyiken az, az első.
@@ -1923,7 +2014,7 @@ def wu_match_target_device(match, wu, installed_info):
             return 0
         if not inst or _is_inbox_driver(inst):
             return 1
-        return 2 if _wu_skip_reason(match.get('title'), wu or {}, dev, inst) is None else 3
+        return 2 if _wu_skip_reason(match.get('title'), wu or {}, dev, inst, extensions) is None else 3
     best = min(devs, key=_need)
     if len(devs) > 1 and best is not match.get('device'):
         logging.info(f"[WU-MATCH] '{match.get('title')}' {len(devs)} eszközre illik - ennek kell: "
@@ -1931,7 +2022,7 @@ def wu_match_target_device(match, wu, installed_info):
     return best
 
 
-def _filter_wu_downgrades(matches, wu_by_uid, installed_info):
+def _filter_wu_downgrades(matches, wu_by_uid, installed_info, extensions=None):
     """DOWNGRADE-VÉDELEM (AutoFix): kiszűri azokat a párosított WU-találatokat, amelyek
     bizonyíthatóan RÉGEBBIEK az eszköz éppen telepített driverénél. Terepi kockázat:
     gyári (pl. NVIDIA) driver telepítése után a WU IsInstalled=0-val felajánl egy
@@ -1954,7 +2045,12 @@ def _filter_wu_downgrades(matches, wu_by_uid, installed_info):
       "már telepítve" (terep, Dell G15 5530: a katalógus feltette az Intel Display
       31.0.101.5382-t, a WU minden körben ugyanazt ajánlotta, és minden körben "SIKERES"-en
       újra felment);
-    - egyenlő vagy újabb dátum, hiányzó adat -> marad a találat.
+    - egyenlő vagy újabb dátum, hiányzó adat -> marad a találat;
+    - KIEGÉSZÍTŐ (Extension) CSOMAGOT az eszköz ALAP-driveréhez nem mérünk (2026-12-23, Lenovo 20Q1: a 2018-as
+      PROSet-kiegészítő a 2025-ös Wi-Fi-driver mellett minden körben "downgrade" volt; terepi naplókban a Realtek
+      és az Intel SST hangkiegészítői is így estek ki): nem cseréli le, mellé töltődik be. Csak akkor marad ki, ha
+      UGYANENNEK a kiegészítőnek újabb kiadása már fent van (`extensions` = `installed_extensions()`) - a WU
+      ugyanis a csomag teljes történetét ajánlja, és a régiek körönként egyesével felmennének.
 
     matches: a _match_wu_updates_to_devices kimenete; wu_by_uid: UpdateID -> nyers
     WU-találat dict (DriverVerDate mezővel); installed_info: UPPER(pnp instance id) ->
@@ -1964,11 +2060,11 @@ def _filter_wu_downgrades(matches, wu_by_uid, installed_info):
     skipped = []
     for m in matches:
         wu = wu_by_uid.get(m.get('uid')) or {}
-        dev = wu_match_target_device(m, wu, installed_info)
+        dev = wu_match_target_device(m, wu, installed_info, extensions)
         if dev is not m.get('device'):
             m = dict(m, device=dev)
         inst = installed_info.get((dev.get('pnp_id') or '').upper()) or {}
-        why = _wu_skip_reason(m.get('title'), wu, dev, inst)
+        why = _wu_skip_reason(m.get('title'), wu, dev, inst, extensions)
         if why:
             skipped.append(why)
         else:
