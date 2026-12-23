@@ -6,7 +6,7 @@ bluetoothos cuccokat cleareli ki teljesen es tiszta uj lappal tudok indulni"*). 
 felhasználó gépén (ASUS USB-BT500): a Beállítások két "Forcell Master Pro"-t mutatott -
 két KÜLÖN párosítás két MAC-címmel (3B9ED7071C80, D52C42B1345B), mindkettő ~12
 csomóponttal; mind a 40 BT-csomópont NEM jelenlévő volt. A szellemeszköz-törlés ezen nem
-segít, mert (1) a `System`/`Net` osztályt kihagyja, és (2) a Beállítások listája a
+segít, mert (1) a `System`/`Net` osztályt 2026-12-23-ig kihagyta, és (2) a Beállítások listája a
 párosítás-adatbázisból jön (`BTHPORT\\Parameters\\Devices` + `Keys`), amit semmi nem töröl.
 Az eszközönkénti "Eszköz eltávolítása" pedig percekig pörög, mert a verem közben a
 rádión keresztül próbál beszélni az eszközzel.

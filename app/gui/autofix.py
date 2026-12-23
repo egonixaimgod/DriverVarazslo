@@ -28,7 +28,7 @@ from app import overlay_core
 from app import vendorupd_core
 from app import win32
 from app import wusettings_core
-from app.ghost_core import build_ghost_ps
+from app.ghost_core import build_ghost_ps, printer_ghost_ids
 from app.ghost_core import parse_ghost_line
 from app.ghost_core import GHOST_REMOVE_TIMEOUT
 from app.wu_core import AUTOFIX_PRINTER_SKIP_CLASSES
@@ -502,7 +502,19 @@ class GuiAutofixMixin:
         self.emit('task_progress', {'task': task_id, 'log': 'Nem csatlakoztatott (fantom) eszközök azonosítása és törlése...', 'indeterminate': True})
         # A közös scriptet használjuk (app/ghost_core.py) - az AutoFix csendesebb: a
         # per-eszköz rm/ok/fail eseményeket nem írja ki, csak az összegzőket.
-        ps_script = build_ghost_ps(skip_classes)
+        skip_ids = ()
+        if skip_classes:
+            # A „Nyomtató-driverek megtartása” pipa a hálózati nyomtató szoftveres eszközére is szól.
+            try:
+                from app.win32 import enumerate_device_nodes
+                skip_ids = printer_ghost_ids(enumerate_device_nodes(), skip_classes)
+                logging.info(f"[GHOST] Nyomtatóhoz tartozó szoftveres szellemeszköz, megtartva: {skip_ids}")
+            except Exception as e:
+                logging.warning(f"[GHOST] Az eszközfa nem olvasható, a nyomtatók szoftveres eszközei nem "
+                                f"azonosíthatók: {e}", exc_info=True)
+                skip_classes = set(skip_classes) | {'SoftwareDevice'}
+                self.emit('task_progress', {'task': task_id, 'log': '⚠️ A nyomtatók eszközei nem azonosíthatók, ezért a szoftveres szellemeszközök megmaradnak (a nyomtató-megtartás miatt).'})
+        ps_script = build_ghost_ps(skip_classes, skip_ids)
         logging.debug(f"[CMD] Popen futtatása: {ps_script[:300]}...")
         process = subprocess.Popen(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
@@ -936,10 +948,9 @@ class GuiAutofixMixin:
                         # némán elveszne.
                         pending = deferred + in_use + [d for d in drivers[i + 1:] if d.get('published')]
                         self._autofix_stats_set('pending_deletes', pending)
-                        if deleted_names:
-                            # A beragadt PnP-veremnél egy /remove-device is beragadna (~143 mp/eszköz).
-                            logging.warning(f"[DEVCLEAN] Beragadt törlés: a tiszta lap KIMARAD {len(deleted_names)} "
-                                            f"már törölt csomag eszközeire: {deleted_names}")
+                        # A beragadt PnP-veremnél egy /remove-device is beragadna (~143 mp/eszköz): a
+                        # tiszta lap a következő láb elején, friss boot után fut le.
+                        self._defer_clean_slate(pre_nodes, deleted_names, task_id)
                         self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ A Windows eszközkezelője beragadt (újraindítás nélkül ezek nem távolíthatók el).'})
                         self.emit('task_progress', {'task': task_id, 'log': f'⏭️ A maradék {len(pending)} csomagot NEM erőltetjük most (csomagonként percekbe telne) - az újraindítás után, másodpercek alatt törlődnek.\n'})
                         if failed:
@@ -2274,25 +2285,79 @@ class GuiAutofixMixin:
         """TISZTA LAP (2026-12-16, explicit user decision: *„MINDENT amit töröltünk újrakötünk utána!”*):
         a most törölt driverű eszközök eltávolítása, hogy a Windows a következő indításkor régi
         beállítások nélkül derítse fel őket (`devclean_core`). Kivétel csak a rendszerlemez lánca.
-        Hibája nem állítja meg a láncot (a driver már törölve van; a régi beállítás marad)."""
+        Hibája nem állítja meg a láncot (a driver már törölve van; a régi beállítás marad).
+        Visszatérés: hány eszköz lett eltávolítva."""
         if not deleted_names:
-            return
+            return 0
         if pre_nodes is None:
             logging.warning("[DEVCLEAN] A törlés előtti eszközfa nincs meg - a tiszta lap kimarad.")
             self.emit('task_progress', {'task': task_id, 'log':
                       '⚠️ Tiszta lap kimarad: a törlés előtti eszközlista nem olvasható (a régi eszköz-beállítások megmaradnak).'})
-            return
+            return 0
         try:
             from app import devclean_core
             from app.win32 import enumerate_device_nodes
-            devclean_core.remove_devices(
+            out = devclean_core.remove_devices(
                 self._run, pre_nodes, deleted_names,
                 {c.get('Id') for c in boot_chain or []}, boot_detected, enumerate_device_nodes,
                 log=lambda m: self.emit('task_progress', {'task': task_id, 'log': m}),
                 check_cancel=lambda: bool(getattr(self, '_cancel_flag', False)))
+            return len(out['removed'])
         except Exception as e:
             logging.warning(f"[DEVCLEAN] A tiszta lap hibára futott: {e}", exc_info=True)
             self.emit('task_progress', {'task': task_id, 'log': f'⚠️ Tiszta lap: nem futott végig ({e}).'})
+            return 0
+
+    def _defer_clean_slate(self, pre_nodes, deleted_names, task_id='autofix'):
+        """Beragadt törlésnél a már törölt csomagok eszközei a lánc-állapotba kerülnek
+        (`clean_slate_pending`), a következő láb elején `_finish_pending_clean_slate` veszi le őket.
+
+        MIÉRT (2026-12-23, HP EliteBook 830 G8, Build 474): a 71 csomagból a 70. törlése beragadt, és a
+        tiszta lap mind a 68 már törölt csomag eszközeire kimaradt, csak a naplóban kimondva. Az eszközt
+        MOST kell feljegyezni: a törlés után a kötött INF már nem mondja meg, melyik csomagé volt."""
+        if not deleted_names:
+            return
+        if pre_nodes is None:
+            self._autofix_clean_slate(None, deleted_names, [], False, task_id)      # kimondja, hogy kimarad
+            return
+        deleted = {str(n or '').strip().lower() for n in deleted_names}
+        devs = [{'id': n.get('id'), 'inf': n.get('inf'), 'name': n.get('friendly') or n.get('desc') or n.get('id')}
+                for n in pre_nodes if n.get('present') and str(n.get('inf') or '').strip().lower() in deleted]
+        logging.warning(f"[DEVCLEAN] Beragadt törlés: a tiszta lap a következő lábra halasztva - {len(devs)} eszköz "
+                        f"({len(deleted)} már törölt csomag): {[(d['name'], d['inf']) for d in devs]}")
+        if not devs:
+            return
+        self._autofix_stats_set('clean_slate_pending', (self._autofix_stats_get('clean_slate_pending') or []) + devs)
+        self.emit('task_progress', {'task': task_id, 'log': f'⏭️ Tiszta lap: {len(devs)} eszköz eltávolítása az újraindítás utánra halasztva (a törlés beragadt).'})
+
+    def _finish_pending_clean_slate(self, task_id='autofix'):
+        """A beragadt törlés miatt elhalasztott tiszta lap pótlása friss boot után, MÉG a maradék törlések
+        előtt (ha azok újra beragadnának, ez akkor is megvan). Visszatérés: hány eszköz lett eltávolítva -
+        ha nem nulla, a hívónak telepítés előtt újra kell indítania, ahogy a törlési fázis végén.
+
+        A lista a munka ELŐTT törlődik: egy közbeni összeomlás után a lánc továbbmegy, nem kezdi újra."""
+        pending = self._autofix_stats_get('clean_slate_pending') or []
+        if not pending:
+            return 0
+        self._autofix_stats_set('clean_slate_pending', [])
+        inf_of = {str(p.get('id') or '').strip().upper(): p.get('inf') for p in pending}
+        try:
+            from app.win32 import enumerate_device_nodes
+            nodes = enumerate_device_nodes()
+        except Exception as e:
+            logging.warning(f"[DEVCLEAN] Az elhalasztott tiszta laphoz az eszközfa nem olvasható: {e}", exc_info=True)
+            nodes = None
+        # A mostani eszközfa a törlés előtti INF-fel: csak a feljegyzett eszközök kerülhetnek sorra.
+        merged = None if nodes is None else [
+            dict(n, inf=inf_of.get(str(n.get('id') or '').strip().upper(), '')) for n in nodes]
+        here = {str(n.get('id') or '').strip().upper() for n in merged or [] if n.get('present')}
+        logging.info(f"[DEVCLEAN] Az elhalasztott tiszta lap pótlása: {len(pending)} feljegyzett eszköz, ebből már nincs "
+                     f"jelen: {[p.get('name') for p in pending if str(p.get('id') or '').strip().upper() not in here]}")
+        _, chain, detected = _collect_boot_path_protection(self._run)
+        removed = self._autofix_clean_slate(merged, sorted({i for i in inf_of.values() if i}), chain, detected, task_id)
+        if removed:
+            self._wait_pnp_settled()        # a felderítés ne ütközzön a következő csomag-törléssel
+        return removed
 
     def _autofix_remove_leftover_virtual(self, task_id='autofix'):
         """Driver nélkül maradt virtuális (ROOT) eszközök eltávolítása, ha a teljes keresés sem talált hozzájuk
@@ -2486,7 +2551,10 @@ class GuiAutofixMixin:
         def _wedged(i):
             # A "használatban" csomagok is maradnak a listán (2026-12-22): a Spooler-kör rájuk még nem
             # futott le, és eddig némán kiestek; ami pedig bizonyítottan nem törölhető, az névvel látszik.
-            self._autofix_stats_set('pending_deletes', in_use + todo[i:])
+            # A beragadt csomag a sor VÉGÉRE kerül (2026-12-23): eddig mindig ő jött elsőnek, és a mögötte
+            # állókat soha nem próbáltuk meg.
+            self._autofix_stats_set('pending_deletes', in_use + todo[i + 1:] + [todo[i]])
+            self._defer_clean_slate(pre_nodes, deleted_names, task_id)
             for f in left:
                 self.emit('task_progress', {'task': task_id, 'log': f'   • nem törölhető: {f}'})
             return 'wedged', done
@@ -4439,6 +4507,9 @@ class GuiAutofixMixin:
                     # által NÉV SZERINT itt hagyott, beragadt csomagok befejezése. Ezek még a
                     # törlési fázisból maradtak (semmi frisset nem érinthet, mert a telepítés
                     # csak ezután indul), és friss boot után másodpercek alatt lemennek.
+                    # Előtte a beragadás miatt elhalasztott tiszta lap (2026-12-23).
+                    slate_done = self._finish_pending_clean_slate()
+                    if getattr(self, '_cancel_flag', False): raise Exception("Magyar_Megszakit_Flag")
                     del_status, del_done = self._finish_pending_deletes()
                     if getattr(self, '_cancel_flag', False): raise Exception("Magyar_Megszakit_Flag")
 
@@ -4446,31 +4517,38 @@ class GuiAutofixMixin:
                     # de közben HALADT (törölt legalább egy csomagot), megér még egy
                     # reboot-kört - a következő induláskor folytatja ugyanitt.
                     # Leállási feltételek (hogy sose pörögjön a végtelenségig):
-                    #  - egy kör alatt NULLA csomag törlődött -> ezek eltávolíthatatlanok
-                    #    (pl. a használatban lévő nyomtató-INF), újraindítás sem segít;
+                    #  - egy kör alatt semmi nem haladt, és CSAK a beragadt csomag van hátra ->
+                    #    eltávolíthatatlan, újraindítás sem segít;
                     #  - elértük az AUTOFIX_MAX_DELETE_ROUNDS kört.
                     if del_status == 'wedged':
                         rounds = (self._autofix_stats_get('delete_rounds') or 0) + 1
                         self._autofix_stats_set('delete_rounds', rounds)
-                        if del_done > 0 and rounds < AUTOFIX_MAX_DELETE_ROUNDS:
+                        stuck = self._autofix_stats_get('pending_deletes') or []
+                        if (del_done > 0 or slate_done or len(stuck) > 1) and rounds < AUTOFIX_MAX_DELETE_ROUNDS:
                             self.emit('task_progress', {'task': 'autofix', 'log': f'\n🔄 Maradt még törlendő - újraindulás és folytatás ({rounds}. kör)...'})
                             self._schedule_autofix_resume('--resume-autofix')
                             self._reboot_or_cancel('Újraindulás a törlés befejezéséhez...')
                             return
-                        if del_done == 0:
-                            self.emit('task_progress', {'task': 'autofix', 'log': '⚠️ A maradék csomagok újraindítással sem távolíthatók el (használatban vannak) - továbblépünk a telepítésre.\n'})
-                        else:
-                            self.emit('task_progress', {'task': 'autofix', 'log': f'⚠️ {AUTOFIX_MAX_DELETE_ROUNDS} törlési kör után is maradt csomag - továbblépünk a telepítésre.\n'})
+                        names = ', '.join(f"{p.get('published')} ({p.get('original', '')})" for p in stuck)
+                        self.emit('task_progress', {'task': 'autofix', 'log': f'⚠️ {rounds} törlési kör és újraindítás után sem távolítható el: {names} - továbblépünk a telepítésre.\n'})
                         self._autofix_stats_set('pending_deletes', [])
+                        if (slate_done or self._autofix_stats_get('clean_slate_pending')
+                                or self._autofix_stats_get('wifi_rebuild_pending')):
+                            # Eltávolított eszközökre (tiszta lap) csak friss boot után telepítünk, és a kért
+                            # Wi-Fi újraépítés is csak akkor pótolható: ez a munkamenet beragadt.
+                            self._schedule_autofix_resume('--resume-autofix')
+                            self._reboot_or_cancel('Újraindulás a telepítés előtt...')
+                            return
 
-                    elif del_done > 0:
+                    elif del_done > 0 or slate_done or self._autofix_stats_get('wifi_rebuild_pending'):
                         # A TÖRLÉS MOST ÉRT VÉGET (ez a lépés csak akkor fut le, ha a 0. LÉPÉS
                         # hagyott itt maradékot). Mielőtt bármit telepítenénk: ÚJRAINDÍTÁS.
                         # Két okból: (1) a friss boot zárja le a most törölt csomagok
                         # eltávolítását és építi újra az eszközfát, (2) e nélkül a törlés
                         # pending-reboot állapotban hagyná a gépet, és a telepítés első
                         # csomagja azonnal a [kód=4]-es falba futna.
-                        self.emit('task_progress', {'task': 'autofix', 'log': '\n✅ Minden törlendő driver eltávolítva!'})
+                        # (Hogy mi nem volt törölhető, azt a söprés név szerint már kiírta.)
+                        self.emit('task_progress', {'task': 'autofix', 'log': '\n✅ A törlési fázis befejeződött.'})
                         # A beragadás miatt elhalasztott Wi-Fi újraépítés helye ugyanaz, mint a
                         # B lábon: a törlés vége, közvetlenül egy újraindítás ELŐTT.
                         self._finish_pending_wifi_rebuild()

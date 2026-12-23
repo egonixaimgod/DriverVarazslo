@@ -9,7 +9,9 @@ A csoportosítás, a biztonsági szabályok és a törlés EGY példányban itt 
   - ha az aktív-lista lekérdezése hibázik (None), SEMMI nem törölhető (biztonságos irány);
   - csak oemXX.inf publikált nevű (third-party) csomagot törlünk, gyárit soha;
   - először /force nélkül próbálkozunk, és csak sikertelen törlésnél adunk /force-ot;
-  - törlés előtt az aktív-lista ÚJRA lekérdezendő (a felület/menü állapota elavulhatott).
+  - törlés előtt az aktív-lista ÚJRA lekérdezendő (a felület/menü állapota elavulhatott);
+  - ha a régi verziót CSAK szellemeszköz tartja, és az újabb verzió is ismeri az eszközt, a
+    szellemeszköz lemegy, és a törlés újra fut (`_release_ghosts`, 2026-12-23).
 Csak élő rendszeren fut (offline cél-OS-nél a hívók elutasítják)."""
 
 # === AUTO-IMPORTS ===
@@ -23,7 +25,9 @@ from app.drivers_core import delete_blocked_in_use
 from app.drivers_core import delete_failure_text
 from app.drivers_core import delete_succeeded
 from app.drivers_core import DELETE_DRIVER_TIMEOUT
-from app.driverusage_core import stale_binding
+from app.driverusage_core import stale_binding, parse_inf_models, _inf_dir
+from app.ghost_core import GHOST_REMOVE_TIMEOUT
+from app.wu_core import AUTOFIX_PRINTER_SKIP_CLASSES, _read_text_best_effort
 # === /AUTO-IMPORTS ===
 
 
@@ -223,7 +227,8 @@ def _cleanup_duplicate_groups(run, log, get_drivers, check_cancel=None):
                     f"v{g['keep'].get('version') or '?'} [{g['keep'].get('date') or '?'}]")
         log(f'  🧹 {len(names)} elavult driver-verzió törlése a DriverStore-ból...')
         ok, fail, skipped = delete_duplicate_packages(run, log, names, active,
-                                                      check_cancel=check_cancel, details=details)
+                                                      check_cancel=check_cancel, details=details,
+                                                      keeps=duplicate_keeps(groups))
         log(f'  🧹 DriverStore-takarítás kész: {ok} törölve' + (f', {fail} sikertelen' if fail else '') + (f', {skipped} kihagyva' if skipped else '') + '.')
         return ok, fail, skipped
     except Exception as e:
@@ -420,7 +425,68 @@ def duplicate_delete_details(groups):
     return out
 
 
-def delete_duplicate_packages(run, log, names, active_infs, check_cancel=None, details=None):
+def duplicate_keeps(groups):
+    """törlendő published -> a megmaradó újabb verzió published neve."""
+    return {(d.get('published') or '').strip().lower(): (g.get('keep') or {}).get('published') or ''
+            for g in groups or [] for d in g.get('dups') or []}
+
+
+def ghosts_holding(nodes, name, keep_hwids):
+    """A régi csomagot tartó szellemeszközök -> (node-lista, ok). TISZTA függvény.
+
+    Üres lista = nem nyúlunk hozzá, az `ok` mondja meg, miért. A Windows pontos azonosító-
+    egyezésre köt, ezért az újabb verzió csak akkor váltja ki a régit, ha MINDEN ilyen eszközt
+    megnevez - különben az eszköz a visszadugásakor driver nélkül maradna (CLAUDE.md, 2. elv)."""
+    mine = [n for n in nodes or [] if (n.get('inf') or '').strip().lower() == name.lower()]
+    if not mine:
+        return [], ''
+    if any(n.get('present') for n in mine):
+        return [], ''
+    if any((n.get('cls') or '') in AUTOFIX_PRINTER_SKIP_CLASSES for n in mine):
+        return [], 'nyomtatóhoz vagy szkennerhez tartozik'
+    known = {str(h).upper() for h in keep_hwids or ()}
+    for n in mine:
+        if not known & {str(h).upper() for h in list(n.get('hwids') or []) + list(n.get('compat') or [])}:
+            return [], f"az újabb verzió nem ismeri ezt a most nem csatlakoztatott eszközt: {_node_label(n)}"
+    return mine, ''
+
+
+def _node_label(n):
+    return n.get('friendly') or n.get('desc') or n.get('id') or '?'
+
+
+def _release_ghosts(run, log, name, keep):
+    """A régi csomagot tartó szellemeszközök eltávolítása -> (sikerült-e, ok).
+
+    MIÉRT (2026-12-23, explicit user decision; terep: Dell G15, Build 471 és 472): a fix közben az Intel
+    kijelzőhang eszköze szellemmé vált, és a 2018-as intcdaud.inf minden fix után bent maradt
+    (a pnputil `/force`-szal is visszautasította). A szellemeszköz-törlés a fix ELEJÉN fut."""
+    if not keep:
+        return False, ''
+    try:
+        from app import win32
+        text = _read_text_best_effort(os.path.join(_inf_dir(), keep.lower())) or ''
+        ghosts, why = ghosts_holding(win32.enumerate_device_nodes(), name, parse_inf_models(text)['hwids'])
+        if not ghosts:
+            logging.info(f"[DUPDRV] {name}: szellemeszköz-eltávolítás nincs - {why or 'nem (csak) szellemeszköz tartja'}")
+            return False, why
+        for n in ghosts:
+            logging.warning(f"[DUPDRV] Szellemeszköz eltávolítása (ez tartja: {name}): {_node_label(n)} | {n['id']}")
+            run(['pnputil', '/remove-device', n['id']], ok_codes=(0, 1, 3010), timeout=GHOST_REMOVE_TIMEOUT)
+        ids = {n['id'].upper() for n in ghosts}
+        left = [n['id'] for n in win32.enumerate_device_nodes() if (n.get('id') or '').upper() in ids]
+        if left:
+            logging.warning(f"[DUPDRV] A szellemeszköz az eltávolítás után is a fában van: {left}")
+            return False, 'a hozzá tartozó, már nem csatlakoztatott eszköz nem távolítható el'
+        labels = sorted({_node_label(n) for n in ghosts})
+        log(f"  👻 {name}: a régi verziót tartó szellemeszköz eltávolítva: {', '.join(labels)}")
+        return True, ''
+    except Exception as e:
+        logging.warning(f"[DUPDRV] {name}: a szellemeszközök nem ellenőrizhetők: {e}", exc_info=True)
+        return False, ''
+
+
+def delete_duplicate_packages(run, log, names, active_infs, check_cancel=None, details=None, keeps=None):
     """A kijelölt régi duplikátum-verziók törlése (pnputil /delete-driver, sikertelen
     törlésnél második kör /force-szal). A names listát a hívónak már oemXX-re szűrve
     kell átadnia; az active_infs a TÖRLÉS ELŐTT frissen lekérdezett aktív-halmaz.
@@ -428,6 +494,7 @@ def delete_duplicate_packages(run, log, names, active_infs, check_cancel=None, d
     `details`: published -> emberi címke (duplicate_delete_details). Nem kötelező, de
     ADD MEG, ha van: enélkül a napló és a képernyő is csak egy `oemNN.inf` számot mutat,
     amiből utólag senki nem tudja megmondani, melyik driver tűnt el.
+    `keeps`: törlendő -> megmaradó verzió (duplicate_keeps); nélküle szellemeszközhöz nem nyúlunk.
     Visszatérés: (ok, fail, skipped)."""
     ok = fail = skipped = 0
     total = len(names)
@@ -458,6 +525,12 @@ def delete_duplicate_packages(run, log, names, active_infs, check_cancel=None, d
             res = run(['pnputil', '/delete-driver', name, '/force'], ok_codes=(0, 3010),
                       timeout=DELETE_DRIVER_TIMEOUT)
             deleted = bool(res) and delete_succeeded(res)
+        held = ''
+        if not deleted and delete_blocked_in_use(res):
+            freed, held = _release_ghosts(run, log, name, (keeps or {}).get(name.lower()))
+            if freed:
+                res = run(['pnputil', '/delete-driver', name], ok_codes=(0, 3010), timeout=DELETE_DRIVER_TIMEOUT)
+                deleted = bool(res) and delete_succeeded(res)
         if deleted:
             ok += 1
             logging.warning(f"[DUPDRV] Törölve: {_cimke(name)}")
@@ -480,7 +553,7 @@ def delete_duplicate_packages(run, log, names, active_infs, check_cancel=None, d
                 # A régi szöveg "a következő újraindítás után törölhető"-t ígért. Mérve
                 # (2026-11-10, HP ProDesk 600 G5, Build 411): 10 régi iigd_ext.inf az újabb
                 # kiadás telepítése utáni 3 újraindítás után is in-use volt, /force-szal is.
-                log(f'  ⏭ {_cimke(name)} marad: {why} - ez a takarításban normális, '
+                log(f'  ⏭ {_cimke(name)} marad: {held or why} - ez a takarításban normális, '
                     f'a régi verzió ártalmatlan (csak helyet foglal).')
             else:
                 fail += 1

@@ -19,6 +19,8 @@ Sor-protokoll (a script kimenete, parse_ghost_line értelmezi):
 
 # === AUTO-IMPORTS ===
 import re
+
+from app.common import _ps_quote
 # === /AUTO-IMPORTS ===
 
 # EGY beragadt eszköz nem viheti el a teljes törlési fázist.
@@ -37,17 +39,51 @@ import re
 GHOST_REMOVE_TIMEOUT = 60
 
 
-def build_ghost_ps(skip_classes=None):
-    """A szellemeszköz-törlő PowerShell script összeállítása.
+# A hálózati nyomtató eszköze ezekben az osztályokban is megjelenhet a nyomtatósorán kívül.
+_PRINTER_MATE_CLASSES = {'softwaredevice', 'system', 'net'}
+# „Nincs saját készüléke” - a Windows ezt adja minden alaplapi/virtuális eszköznek, ez nem köt össze semmit.
+_NO_CONTAINER = '00000000-0000-0000-ffff-ffffffffffff'
 
-    skip_classes: opcionális PNPClass-halmaz (pl. AUTOFIX_PRINTER_SKIP_CLASSES),
-    amelyek szellemeszközei NEM törlődnek - az AutoFix nyomtató-védelme használja.
+
+def printer_ghost_ids(nodes, skip_classes):
+    """A „Nyomtató-driverek megtartása” pipához: a nem jelenlévő szoftveres eszközök közül melyik tartozik
+    egy nyomtatóhoz/szkennerhez (ugyanaz a készülék = azonos container ID, mint egy `skip_classes`-beli
+    eszközé). Tiszta függvény az eszközfán (`win32.enumerate_device_nodes`)."""
+    skip = {str(c).lower() for c in skip_classes or ()}
+
+    def cls(n):
+        return str(n.get('cls') or '').lower()
+
+    def container(n):
+        return str(n.get('container') or '').strip('{}').lower()
+    printers = {container(n) for n in nodes or [] if cls(n) in skip} - {'', _NO_CONTAINER}
+    return [n['id'] for n in nodes or [] if not n.get('present') and cls(n) in _PRINTER_MATE_CLASSES
+            and container(n) in printers]
+
+
+def build_ghost_ps(skip_classes=None, skip_ids=()):
+    """A szellemeszköz-törlő PowerShell script összeállítása: MINDEN nem jelenlévő eszköz.
+
+    2026-12-23 (explicit user decision: *„igen töröld ezeket is”*): a `SoftwareDevice`, `Net` és
+    `System` osztály 2026-06-23 óta némán ki volt hagyva, indoklás nélkül. A Windows saját, igény
+    szerint induló eszközei is ide esnek (WAN Miniport: amíg a RasMan szolgáltatás áll, „nincs jelen”);
+    a szolgáltatás hozza létre őket, a törlés utáni visszatérésük még nincs mérve. NE tedd vissza a kivételt (CLAUDE.md, 1. elv).
+
+    skip_classes: opcionális PNPClass-halmaz (pl. AUTOFIX_PRINTER_SKIP_CLASSES), amelyek
+    szellemeszközei NEM törlődnek - csak az AutoFix „Nyomtató-driverek megtartása” pipája használja.
+    skip_ids: ugyanahhoz a pipához a nyomtatók szoftveres eszközei (`printer_ghost_ids`).
     A skip_classes mindig hardcodeolt konstansból jön (nem felhasználói inputból),
     ezért biztonságos a scriptbe fűzni."""
     skip_classes = skip_classes or set()
     extra_exclusions = ''.join(f" -and $_.PNPClass -ne '{c}'" for c in sorted(skip_classes))
+    keep_block = ''
+    if skip_ids:
+        keep_block = '$keepIds = @(' + ', '.join(f"'{_ps_quote(i)}'" for i in skip_ids) + ')\n'
+        extra_exclusions += ' -and $keepIds -notcontains $_.InstanceId'
     if skip_classes:
         skip_match = ' -or '.join(f"$_.PNPClass -eq '{c}'" for c in sorted(skip_classes))
+        if skip_ids:
+            skip_match += ' -or $keepIds -contains $_.InstanceId'
         skipped_block = (
             '$skippedGhosts = @(Get-PnpDevice -PresentOnly:$false | Where-Object { '
             '$_.Present -eq $false -and $_.InstanceId -ne $null -and (' + skip_match + ') }).Count\n'
@@ -57,10 +93,9 @@ def build_ghost_ps(skip_classes=None):
         skipped_block = ''
     return (
         '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n'
-        + skipped_block +
+        + keep_block + skipped_block +
         '$ghosts = Get-PnpDevice -PresentOnly:$false | Where-Object { '
-        "$_.Present -eq $false -and $_.InstanceId -ne $null -and $_.PNPClass -ne 'SoftwareDevice' "
-        "-and $_.PNPClass -ne 'Net' -and $_.PNPClass -ne 'System'" + extra_exclusions + ' }\n'
+        '$_.Present -eq $false -and $_.InstanceId -ne $null' + extra_exclusions + ' }\n'
         '$count = 0\n'
         '$total = @($ghosts).Count\n'
         'if ($total -eq 0) {\n'
@@ -107,6 +142,11 @@ def build_ghost_ps(skip_classes=None):
         # A 3010 (újraindítás kell) is SIKER: a magyar szövegben se 'deleted', se 'successfully'
         # nincs, ezért a kód nélkül egy sikeres eltávolítás FAIL-nek látszott.
         '    } elseif ($code -eq 0 -or $code -eq 3010 -or $res -match "deleted" -or $res -match "törölve" -or $res -match "successfully") {\n'
+        '        Write-Output "OK: $name"\n'
+        '        $count++\n'
+        # A verdikt a visszaolvasás (2026-12-23): a szülőjével együtt eltávolított eszközre a pnputil
+        # hibát ad, pedig már nincs meg.
+        '    } elseif (-not (Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue)) {\n'
         '        Write-Output "OK: $name"\n'
         '        $count++\n'
         '    } else {\n'

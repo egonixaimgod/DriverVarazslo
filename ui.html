@@ -839,6 +839,11 @@ tr.drv-row.selected td{background:rgba(180,100,255,0.24)!important}
 #driver-table-wrap tr.drv-group .dg-name{font-weight:600;color:var(--text2)}
 #driver-table-wrap tr.drv-group .dg-count{background:transparent;border-color:rgba(var(--gc),0.38);color:var(--text2);font-weight:600}
 #driver-table-wrap .drv-n{font-size:13px}
+/* KIEGÉSZÍTŐ CSOMAG (2026-12-23, explicit user decision): a fő driverek alatt, behúzva.
+   Közös a fix törlési előnézetével. */
+tr.drv-extra td.c-drv{padding-left:30px!important}
+tr.drv-extra .drv-n{font-weight:500!important;position:relative}
+tr.drv-extra .drv-n::before{content:'↳';position:absolute;left:-17px;color:var(--text3)}
 .drv-s > span + span{margin-left:10px}
 .drv-s .drv-pub{color:var(--text2);background:rgba(255,255,255,0.06);border-radius:4px;padding:0 5px}
 .drv-s .drv-prov{font-family:var(--font)}
@@ -3881,7 +3886,7 @@ window.handlePyEvent = function(payload) {
         document.getElementById('driver-status').innerHTML = '<span class="status-dot" style="background:#e74c3c"></span> ❌ Hiba a driverek betöltésekor: ' + esc(data.error);
         toast('❌ Hiba a driverek betöltésekor: ' + data.error, 'error');
       } else {
-        document.getElementById('driver-status').innerHTML = '<span class="status-dot"></span> ✅ ' + drivers.length + ' driver betöltve'
+        document.getElementById('driver-status').innerHTML = '<span class="status-dot"></span> ✅ ' + drivers.length + ' driver-csomag betöltve'
           + (driversTarget ? ' a(z) ' + esc(driversTarget) + ' meghajtóról (OFFLINE)' : '') + ' (' + data.elapsed + ' mp)';
       }
       updateDeleteBtn();
@@ -5288,6 +5293,9 @@ function getFilteredDriverIndices() {
       const ia = drvMachineInfo(drivers[a]), ib = drvMachineInfo(drivers[b]);
       const oa = ia ? ia.order : 9999, ob = ib ? ib.order : 9999;
       if (oa !== ob) return oa - ob;
+      // A kiegészítők a csoport végén, bármi szerint rendez a technikus.
+      const xa = drvIsExtra(ia), xb = drvIsExtra(ib);
+      if (xa !== xb) return xa ? 1 : -1;
     }
     // A használat szerinti rendezés nem ábécé, hanem fontossági sorrend (aktív felül),
     // és azonos állapoton belül a Class tagol tovább.
@@ -5447,8 +5455,9 @@ function renderDriverTable() {
       const slot = drvSlotOf(d) || '__none';
       if (slot !== lastSlot) {
         lastSlot = slot;
-        const n = indices.filter(j => (drvSlotOf(drivers[j]) || '__none') === slot).length;
-        openGroup(mmGroupMeta(mmSlotByKey[slot], n));
+        const mine = indices.filter(j => (drvSlotOf(drivers[j]) || '__none') === slot);
+        openGroup(mmGroupMeta(mmSlotByKey[slot], mine.length,
+                              mine.filter(j => drvIsExtra(drvMachineInfo(drivers[j]))).length));
       }
     } else if (grouped && st !== lastState) {
       lastState = st;
@@ -5466,7 +5475,8 @@ function renderDriverTable() {
     // A korábbi piros/sárga bal-szél csík (használat szerint) 2026-10-01-én KIKERÜLT
     // (explicit user decision: "fogalmam sincs h minek, azt vedd ki") - a használatot a
     // zöld/sárga chip mondja ki; a bal szélen most a KATEGÓRIA színe fut.
-    tr.className = 'drv-row g-' + tone + ((inGroup++ % 2) ? ' alt' : '');
+    tr.className = 'drv-row g-' + tone + ((inGroup++ % 2) ? ' alt' : '')
+      + (byMachine && drvIsExtra(drvMachineInfo(d)) ? ' drv-extra' : '');
     if (selectedDrivers.has(i)) tr.classList.add('selected');
     tbody.appendChild(tr);
   });
@@ -5499,8 +5509,8 @@ function renderDriverTable() {
       ? drivers.filter(d => printerInfs.has((d.published || '').toLowerCase())).length : 0;
     if (prnHidden) why.push('a nyomtató-szűrő (' + prnHidden + ' db)');
     badge.textContent = (why.length && indices.length !== drivers.length)
-      ? indices.length + ' / ' + drivers.length + ' driver'
-      : drivers.length + ' driver';
+      ? indices.length + ' / ' + drivers.length + ' csomag'
+      : drvCountText(drivers.length, drivers.filter(d => drvIsExtra(drvMachineInfo(d))).length);
     badge.title = why.length ? 'Látható: ' + indices.length + ' / ' + drivers.length + ' — a többit elrejti: ' + why.join(', ') : '';
   }
   renderDriverUsageBar();
@@ -5657,6 +5667,14 @@ function drvMachineInfo(d) {
           && driverMachine.packages[(d.published || '').toLowerCase()]) || null;
 }
 function drvSlotOf(d) { const i = drvMachineInfo(d); return i ? i.slot : null; }
+/* KIEGÉSZÍTŐ CSOMAG (2026-12-23, explicit user decision; terep: Dell G15, „25 hangdriver”, amiből 6
+   volt driver): egy fő driver mellé tartozó Extension / szoftver-komponens. Csak kiírás: a
+   kijelölés, a törlés és a fülek számai nem változnak. `info` = a gép-térkép bejegyzése. */
+function drvIsExtra(info) { return !!(info && info.extra); }
+function drvCountText(n, extra) {
+  if (!extra) return n + ' driver';
+  return (n > extra ? (n - extra) + ' driver + ' : '') + extra + ' kiegészítő';
+}
 // Ha van térkép-adat, MINDIG alkatrész szerint csoportosítunk (a kézi váltó 2026-09-18-án
 // kikerült). Térkép-adat nélkül a hívó a használat szerinti csoportosításra esik vissza.
 function drvMachineGrouped() { return !!driverMachine; }
@@ -5673,7 +5691,7 @@ function drvSortVal(d, key) {
 const WHAT_KIND = {
   'device': '🔗 ezt az eszközt hajtja',
   'absent-device': '🔌 nem csatlakoztatott eszközé',
-  'extension': '🧩 kiegészítő ehhez az eszközhöz',
+  'extension': '🧩 a Windows a fő driver mellé tölti be',
   'inf': '📄 a driver-fájl szerint',
   'service': '⚙️ szoftveres driver'
 };
@@ -5774,8 +5792,8 @@ function syncStickyHead(wrapId) {
 }
 window.addEventListener('resize', () => { syncStickyHead('driver-table-wrap'); syncStickyHead('mc-del-list'); });
 // Egy alkatrész (gép-térkép slot) fejléc-adatai. `s` null = besorolatlan.
-function mmGroupMeta(s, n) {
-  if (!s) return {tone: 'none', icon: '🧩', title: 'Besorolatlan', name: '', hint: 'a gép-térkép nem tudott róla', count: n + ' driver'};
+function mmGroupMeta(s, n, extra) {
+  if (!s) return {tone: 'none', icon: '🧩', title: 'Besorolatlan', name: '', hint: 'a gép-térkép nem tudott róla', count: drvCountText(n, extra)};
   let hint = '';
   if (s.section === 'nodev') hint = 'a gépben nincs hozzá tartozó eszköz — ezek a mazsolázható csomagok';
   else if (s.section === 'absent') hint = 'a gép nyilvántartja, de most nincs benne';
@@ -5785,7 +5803,7 @@ function mmGroupMeta(s, n) {
     : s.section === 'absent' ? 'Már nincs a gépben'
     : s.title;
   const name = (s.section === 'nodev' || s.section === 'absent') ? s.name : (s.name || '');
-  return {tone: s.section || 'none', icon: s.icon, title: title, name: name, hint: hint, count: n + ' driver'};
+  return {tone: s.section || 'none', icon: s.icon, title: title, name: name, hint: hint, count: drvCountText(n, extra)};
 }
 // Térkép nélküli tartalék: csoportosítás használat szerint (ugyanaz a fejléc-forma).
 function usageGroupMeta(st, n) {
@@ -9615,6 +9633,8 @@ function delVisibleIndices(base) {
       const ia = delMachineInfo(A), ib = delMachineInfo(B);
       const oa = ia ? (ia.order ?? 9998) : 9999, ob = ib ? (ib.order ?? 9998) : 9999;
       if (oa !== ob) return oa - ob;
+      const xa = drvIsExtra(ia), xb = drvIsExtra(ib);
+      if (xa !== xb) return xa ? 1 : -1;
     }
     const ua = USAGE_ORDER[A.usage || 'unknown'] ?? 9, ub = USAGE_ORDER[B.usage || 'unknown'] ?? 9;
     if (ua !== ub) return ua - ub;
@@ -9693,7 +9713,8 @@ function renderDeletePreview() {
       // explicit user decision: "amibe látom is, h mi történik").
       const members = idx.filter(j => delGroupKeyOf(delPreview[j]) === gk);
       const delN = members.filter(j => delRowOn(delPreview[j])).length;
-      meta.count = members.length + ' driver · ' + (delN === members.length ? 'mind törlődik'
+      const extraN = members.filter(j => drvIsExtra(delMachineInfo(delPreview[j]))).length;
+      meta.count = drvCountText(members.length, extraN) + ' · ' + (delN === members.length ? 'mind törlődik'
         : delN ? delN + ' törlődik' : 'egyik sem törlődik');
       const free = members.filter(j => !delRowForce(delPreview[j]));
       const onN = free.filter(j => delRowOn(delPreview[j])).length;
@@ -9729,6 +9750,7 @@ function renderDeletePreview() {
     // pipa) halványabb és címkét kap - így a lista egy pillantásra mutatja, mi történik.
     const cls = ['drv-row', 'g-' + tone];
     if (inGroup++ % 2) cls.push('alt');
+    if (drvIsExtra(delMachineInfo(d))) cls.push('drv-extra');
     if (force) cls.push('del-locked');
     if (!on) cls.push('del-keep');
     rows.push('<tr class="' + cls.join(' ') + '"' + (force ? ' title="' + esc(force.why) + '"' : '')

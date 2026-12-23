@@ -70,7 +70,8 @@ class GuiDupDriversMixin:
                 lambda msg: self.emit('task_progress', {'task': 'dupclean', 'log': msg}),
                 names, active_infs, self._check_cancel,
                 details=dupdrivers_core.duplicate_delete_details(
-                    getattr(self, '_dup_last_groups', None)))
+                    getattr(self, '_dup_last_groups', None)),
+                keeps=dupdrivers_core.duplicate_keeps(getattr(self, '_dup_last_groups', None)))
             msg = f'Kész! Törölve: {ok}, Sikertelen: {fail}' + (f', Kihagyva: {skipped}' if skipped else '')
             self.emit('task_complete', {'task': 'dupclean', 'status': msg})
             # Friss listák: a duplikátum-nézet és a fő driver-lista is változott.

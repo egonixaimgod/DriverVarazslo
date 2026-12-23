@@ -319,16 +319,23 @@ def _machine_screen(machine, drivers, usage):
                 lines.append('Windows beépített driverrel működik: ' + ', '.join(
                     f"{dv['name']} ({dv.get('inf') or '?'})" for dv in devs[:3]))
         order = {'active': 0, 'standby': 1, 'idle': 2, 'program': 3, 'unknown': 4, 'unused': 5}
-        items.sort(key=lambda d: (order.get(((usage.get((d.get('published') or '').lower()) or {}).get('state')), 9),
+        def extra(d):
+            return bool((pkgs.get((d.get('published') or '').lower()) or {}).get('extra'))
+        # A kiegészítők a fő driverek ALATT, behúzva, külön számolva (a GUI `drvCountText` párja).
+        items.sort(key=lambda d: (extra(d),
+                                  order.get(((usage.get((d.get('published') or '').lower()) or {}).get('state')), 9),
                                   (d.get('published') or '').lower()))
+        n_extra = sum(1 for d in items if extra(d))
+        count = ' + '.join(([f'{len(items) - n_extra} driver'] if len(items) > n_extra or not n_extra else [])
+                           + ([f'{n_extra} kiegészítő'] if n_extra else []))
         for d in items:
             pub = (d.get('published') or '').lower()
-            lines.append(f"{_usage_cell(usage, d)}  {d.get('published')}  {pkgs.get(pub, {}).get('what') or ''}"
+            lines.append(f"{'   ' if extra(d) else ''}{_usage_cell(usage, d)}  {d.get('published')}  {pkgs.get(pub, {}).get('what') or ''}"
                          f"  ({d.get('provider') or '?'}, {d.get('version') or '?'})")
         if not lines:
             continue
         ui.write('')
-        ui.panel(f"{head}  [{len(items)} driver]", lines,
+        ui.panel(f"{head}  [{count}]", lines,
                  color=ui.DIM if not items else (ui.YELLOW if s.get('section') in ('nodev', 'absent') else ui.CYAN))
 
 

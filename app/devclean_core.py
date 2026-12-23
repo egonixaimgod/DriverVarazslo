@@ -23,10 +23,13 @@ visszaolvasnánk (2026-12-22, Lenovo 20Q1: 6 eszköz, a pnputil szerint mind „
 Az új példány jele az első telepítés ideje (`first_install`): az `Enum`-kulccsal együtt törlődik."""
 import logging
 
-from app.common import spawn_failed
+from app.common import CMD_TIMEOUT_RETURNCODE, spawn_failed
 
 REMOVE_DEVICE_TIMEOUT = 120
 SCAN_DEVICES_TIMEOUT = 300
+# Ennyi EGYMÁS UTÁNI időtúllépés után a Windows eszközkezelője beragadt: a többi eszköz is ugyanígy
+# járna (a törlési fázis ugyanezt a szabályt használja).
+MAX_CONSECUTIVE_TIMEOUTS = 2
 CM_PROB_FAILED_INSTALL = 28        # nincs telepítve driver
 # Ezek a tároló-osztályok: ha a rendszerlemez lánca nem azonosítható, ezekhez nem nyúlunk.
 STORAGE_CLASSES = {'SCSIADAPTER', 'HDC', 'DISKDRIVE'}
@@ -103,7 +106,7 @@ def remove_devices(run, nodes, deleted_infs, boot_ids, boot_detected, node_fn,
         return out
     log(f'\n🧹 Tiszta lap: {len(todo)} eszköz eltávolítása, hogy a Windows régi beállítások nélkül derítse fel őket...')
 
-    tried = []
+    tried, timeouts = [], 0
     for n in todo:
         if check_cancel and check_cancel():
             out['aborted'] = 'megszakítva'
@@ -116,6 +119,12 @@ def remove_devices(run, nodes, deleted_infs, boot_ids, boot_detected, node_fn,
             logging.warning(f"[DEVCLEAN] {out['aborted']} - az eltávolítás itt megáll.")
             break
         tried.append((n, getattr(res, 'returncode', None), (getattr(res, 'stdout', '') or '').strip()[-300:]))
+        timeouts = timeouts + 1 if getattr(res, 'returncode', None) == CMD_TIMEOUT_RETURNCODE else 0
+        if timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
+            out['aborted'] = f'a Windows eszközkezelője nem válaszol ({timeouts} egymás utáni időtúllépés)'
+            logging.warning(f"[DEVCLEAN] {out['aborted']} - az eltávolítás itt megáll; érintetlen: "
+                            f"{[name(x) for x in todo[len(tried):]]}")
+            break
 
     # VISSZAOLVASÁS a felderítés ELŐTT: ami el lett távolítva, az nincs az eszközfában.
     try:

@@ -825,6 +825,20 @@ def machine_title(identity):
     return (board or 'Ismeretlen gép'), board
 
 
+# Ezek a csomag-osztályok egy másik driver mellé települnek (külön eszközt nem hajtanak meg).
+_COMPANION_CLASSES = {'softwarecomponent', 'audioprocessingobject'}
+_VENDOR_NOISE = {'corporation', 'corp', 'inc', 'ltd', 'co', 'llc', 'gmbh', 'company', 'semiconductor', 'development'}
+
+
+def short_vendor(provider):
+    """A gyártó rövid neve: „Realtek Semiconductor Corp.” -> „Realtek”. Üres marad, ha nincs."""
+    words = re.sub(r'\((R|TM)\)|[®™]', '', provider or '', flags=re.I).split(',')[0].split()
+    while len(words) > 1 and words[-1].strip('.').lower() in _VENDOR_NOISE:
+        words.pop()
+    name = ' '.join(words)
+    return 'AMD' if name.lower().startswith('advanced micro devices') else name
+
+
 def build_machine_map(nodes, packages, facts, usage=None, identity=None, role=None,
                       printer_pubs=None):
     """A Driverek nézet gép-térképe. TISZTA függvény.
@@ -835,7 +849,8 @@ def build_machine_map(nodes, packages, facts, usage=None, identity=None, role=No
     közös nyomtató-felismerés halmaza.
 
     Visszatérés: {'form', 'form_source', 'title', 'board', 'cpu', 'slots': [...],
-    'packages': {published: {'slot', 'what', 'what_kind', 'why'}}}"""
+    'packages': {published: {'slot', 'what', 'what_kind', 'why', 'extra'}}} - `extra`: kiegészítő
+    csomag, egy fő driver mellé tartozik (2026-12-23, Dell G15: a 25 „hangdriverből” 6 volt driver)."""
     nodes = nodes or []
     usage = usage or {}
     facts = facts or {}
@@ -899,7 +914,10 @@ def build_machine_map(nodes, packages, facts, usage=None, identity=None, role=No
                    f"{' (+' + str(len(names) - 3) + ')' if len(names) > 3 else ''}. "
                    f"Hely: {node_slots[first['id'].lower()][1]}.")
             kind = 'extension'
-            what = ', '.join(names[:2]) + (f' (+{len(names) - 2})' if len(names) > 2 else '')
+            # A SAJÁT gyártója nevén, nem a fő eszközén: a Dellen 9 kiegészítő „Realtek(R) Audio”
+            # és „Intel® Smart Sound” néven állt, és duplikátumnak látszott (2026-12-23).
+            what = (f"{short_vendor(p.get('provider'))} kiegészítő ehhez: ".lstrip()
+                    + ', '.join(names[:2]) + (f' (+{len(names) - 2})' if len(names) > 2 else ''))
         elif cand:
             counter = collections.Counter(node_slots[n['id'].lower()][0] for n in cand)
             slot = counter.most_common(1)[0][0]
@@ -960,7 +978,10 @@ def build_machine_map(nodes, packages, facts, usage=None, identity=None, role=No
                 kind = 'inf'
                 why = (f"A gépben nincs hozzá tartozó eszköz (sem csatlakoztatva, sem "
                        f"nyilvántartva). Rendeltetés az INF alapján: {fwhy}.")
-        pkg_info[pub] = {'slot': slot, 'what': what, 'what_kind': kind, 'why': why}
+        inf_class = str(pkg_cls.get(pub) or '').strip().strip('"').lower()
+        # A szoftveres driverek közt egy komponens-osztályú csomag maga az alkalmazás drivere.
+        extra = inf_class == 'extension' or (inf_class in _COMPANION_CLASSES and slot != 'software')
+        pkg_info[pub] = {'slot': slot, 'what': what, 'what_kind': kind, 'why': why, 'extra': extra}
         slot_pkgs[slot].append(pub)
 
     # --- slot-kártyák ---
