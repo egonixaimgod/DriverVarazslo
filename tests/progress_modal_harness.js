@@ -29,7 +29,7 @@ function el(id) {
   return els[id];
 }
 const document = { getElementById: el, createElement: () => el('tmp' + Math.random()) };
-const names = ['showProgressModal', 'updateProgressModal', 'mpDedup', 'mpClassify', 'appendLog', 'mpSetHead',
+const names = ['showProgressModal', 'updateProgressModal', 'updateStoreProgress', 'mpDedup', 'mpClassify', 'appendLog', 'mpSetHead',
                'mpEtaSecs', 'mpEtaTick', 'mpFmtSecs', 'onTaskComplete', 'mpShowReport', 'mpInline'];
 const consts = js.match(/const MP_KIND = \[[\s\S]*?\n\];/)[0] + '\n' + js.match(/const MP_TAG = \{[\s\S]*?\};/)[0]
   + '\n' + js.match(/const MP_PLAIN_COUNT = .*;/)[0];
@@ -41,7 +41,7 @@ const src = `let progressStartTime = 0, progressTimer = null, mpProg = {}, curre
   const setInterval = () => 1, clearInterval = () => {}, setTimeout = () => {};
   const loadDrivers = () => {}, loadBackupView = () => {}, checkWuStatus = () => {}, refreshServiceTools = () => {};
   ${consts}\n${names.map(grab).join('\n')}
-  return { showProgressModal, updateProgressModal, onTaskComplete, mpSetHead, mpDedup, mpEtaTick, appendLog,
+  return { showProgressModal, updateProgressModal, updateStoreProgress, onTaskComplete, mpSetHead, mpDedup, mpEtaTick, appendLog,
            getProg: () => mpProg };`;
 const api = new Function('document', 'performance', src)(document, performance);
 
@@ -62,6 +62,29 @@ function check(name, got, want) {
   }
   console.log((bad ? '' : 'ok  ') + name, JSON.stringify(got));
 }
+
+// 0) A driver-alkalmazások (Microsoft Store) kis sávja, 2026-12-23
+const MB = 1048576;
+const store = () => ({ lathato: vis('mp-store'), app: el('mp-store-app').textContent, pct: el('mp-store-pct').textContent,
+  fill: el('mp-store-fill').style.width, state: el('mp-store-state').textContent, speed: el('mp-store-speed').textContent });
+api.showProgressModal('1 Kattintásos Fix', '');
+check('store-rejtve', store(), { lathato: false });
+api.updateStoreProgress({ pct: 0, idx: 0, total: 0 });
+check('store-nincs-app', store(), { lathato: false });
+api.updateStoreProgress({ pct: 1, idx: 0, total: 5, state: 'alkalmazások keresése', speed: null });
+check('store-kereses', store(), { lathato: true, app: '🛍️ 5 driver-alkalmazás kell ehhez a géphez', state: 'alkalmazások keresése', speed: '' });
+api.updateStoreProgress({ pct: 34, idx: 2, total: 5, name: 'Realtek Audio Control', state: 'letöltés',
+  speed: 5.5 * MB, bytes: 12.4 * MB, size: 60 * MB });
+check('store-letoltes', store(), { app: '🛍️ 2 / 5 alkalmazás: Realtek Audio Control', pct: '34%', fill: '34%',
+  state: /^letöltés · 12[.,]4 \/ 60 MB$/, speed: /^⬇ 5[.,]5 MB\/s$/ });
+api.updateStoreProgress({ pct: 40, idx: 3, total: 5, name: 'Dolby', state: 'telepítés', speed: null, bytes: 0, size: 0 });
+check('store-telepites', store(), { state: 'telepítés', speed: '' });
+api.updateStoreProgress({ pct: 100, idx: 5, total: 5, done: true, ok: 5, failed: [], speed: null });
+check('store-kesz', store(), { app: '🛍️ Driver-alkalmazások: 5 / 5 rendben', pct: '100%', state: '✅ Mind fent van' });
+api.updateStoreProgress({ pct: 100, idx: 5, total: 5, done: true, ok: 4, failed: ['Dolby Audio Premium'], speed: null });
+check('store-hiany', store(), { state: '❌ Nem ment fel: Dolby Audio Premium' });
+api.showProgressModal('Másik művelet', '');
+check('store-uj-ablak', store(), { lathato: false });
 
 // 1) Letöltés bájtokban (a bejelentett kép): nem "lépés: 12582912 / 32272456"
 api.showProgressModal('Szervíz Programok Telepítése', '');

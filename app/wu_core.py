@@ -5,6 +5,7 @@ a GUI AutoFix és a CLI AutoFix is EZT hívja. NE másold vissza osztályba (lá
 # === AUTO-IMPORTS ===
 import os
 import re
+from collections import Counter
 import json
 import time
 import queue
@@ -656,7 +657,22 @@ def _supported_id_covers(sup_id, dev_id):
     return a[1] <= b[1]
 
 
-def catalog_supports_device(dev_ids, supported_ids):
+# A CHIP SAJÁT GYÁRTÓJA: a PCI gyártókód és a katalógus-cím eleje (a kiadó neve). Csak az SMBus-szabály nézi.
+_CHIP_MAKERS = {
+    '8086': 'intel', '1022': 'advanced micro devices|amd', '1002': 'advanced micro devices|amd|ati technologies',
+    '10de': 'nvidia', '10ec': 'realtek', '14e4': 'broadcom', '168c': 'qualcomm|atheros', '1969': 'qualcomm|atheros',
+    '17cb': 'qualcomm', '14c3': 'mediatek', '1b21': 'asmedia', '1106': 'via'}
+
+
+def published_by_chip_maker(title, hwid):
+    """A csomagot (katalógus-cím) a `hwid`-ben megnevezett chip saját gyártója adta-e ki? Az azonosítónak
+    a konkrét chipet is meg kell neveznie (`DEV_`). Ismeretlen gyártó vagy cím nélkül: nem."""
+    m = re.match(r'pci\\ven_([0-9a-f]{4})&dev_[0-9a-f]{4}(?:&|$)', (hwid or '').strip().lower())
+    maker = _CHIP_MAKERS.get(m.group(1)) if m else None
+    return bool(maker and re.match(rf'\s*(?:{maker})\b', (title or '').lower()))
+
+
+def catalog_supports_device(dev_ids, supported_ids, title=''):
     """TÁMOGATJA-E a katalógus-csomag (a részletlap azonosító-listája szerint) az ESZKÖZT?
 
     Visszatérés: `(igen, csak_osztalykod_azonosito)` - a második tag akkor nem üres, ha a
@@ -682,8 +698,16 @@ def catalog_supports_device(dev_ids, supported_ids):
     elkap; egy téves KIZÁRÁS egy csendben elveszett driver. A COL-lánc és a 2-tokenes alsó
     korlát a `_hwid_matches`-ben marad érvényben.
 
-    Az osztálykód-szabály változatlan értelmű, csak az illesztés lett azonos: ha az eszközre
-    illeszkedő csomag-azonosítók MIND `&CC_`-sek, a gyártó a FAJTÁRA írta, nem erre a gépre."""
+    AZ SMBUS-SZABÁLY (2026-09-21, kétszer szűkítve 2026-12-23). Az SMBus-vezérlő egy BUSZ: ha egy csomag
+    csak a vezérlő fajtáján (`&CC_0C05`) illik rá, az a buszra szól, nem arra, ami rajta lóg. A tapipad-
+    gyártók ide adják ki az SMBus-os tapipad-csomagjukat (Synaptics, Alps, ELAN), és ebből nem derül ki,
+    kinek a tapipadja van a gépben: terepen egy asztali HP és egy ThinkPad is idegen tapipad-drivert kapott.
+    Ezért itt a csomag kiesik, KIVÉVE ha a chip saját gyártója adta ki (`title`). A tapipadot a saját ACPI-
+    azonosítóján keressük, az SMBus-os driverét a WU a géphez célozva adja.
+    MINDEN MÁS ESZKÖZNÉL A KIADÓ NEVE NEM SZÁMÍT: 404 chipen mérve idegen kiadású, csak osztálykódon illő
+    csomag kizárólag az SMBus-on van. (Kiesik még, ami a chipet meg sem nevezi: `PCI\\VEN_8086&CC_0403`,
+    `DEV_` nélkül - az minden ilyen fajta eszközre illene.) A szabály eredetileg minden osztálykódra vonatkozott, és ezzel az Intel
+    hangbusz-driverét is kidobta (docs/terep/kereso-katalogus-wu.md, grep: `hangbusz`, `két garancia`)."""
     sup = [str(s).strip().lower() for s in (supported_ids or ()) if s]
     devs = [str(d).strip().lower() for d in (dev_ids or ()) if d]
     if not sup or not devs:
@@ -701,7 +725,8 @@ def catalog_supports_device(dev_ids, supported_ids):
     illo = [s for s in sup if any(_supported_id_covers(s, d) for d in devs)]
     if not illo:
         return False, ''
-    if all('&cc_' in s for s in illo):
+    if (all('&cc_0c05' in s or ('&cc_' in s and '&dev_' not in s) for s in illo)
+            and not any(published_by_chip_maker(title, s) for s in illo)):
         return False, sorted(illo)[0]
     return True, ''
 
@@ -1425,6 +1450,33 @@ def is_specific_hwid(hwid):
         if m and m.group(1).upper() not in _HWID_GENERIC_VENDORS:
             return True
     return False
+
+
+_GUID_BUS_RE = re.compile(r'^\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}\\([A-Z][A-Z0-9_]{5,})$', re.IGNORECASE)
+_NAMED_ID_RE = re.compile(r'^(?:SWC\\(?!GENERIC)|USBPRINT\\|WSDPRINT\\)\S{5,}', re.IGNORECASE)
+
+
+def catalog_query_key(hwid):
+    """A katalógus keresőkulcsa egy azonosítóhoz, vagy '' (típuskódra nem kérdezünk).
+
+    A gyártókódos alakokon (`is_specific_hwid`) túl három olyan, amire a katalógus élőben mérve (2026-12-23)
+    sort ad, azonosítónként egyetlen kiadótól: szoftverkomponens (`SWC\\PROVIDER_INTEL_COMPONENT_…`), nyomtató
+    (`USBPRINT\\…`, `WSDPRINT\\…`), és a GUID-buszos eszköz (`{…8436}\\ISH_MINIPORT`, Dell G15 szenzor) - az
+    utóbbit csak a puszta nevén találja meg (kapcsos zárójellel 0 sor, nélküle 50).
+    Külön függvény, mert az `is_specific_hwid` a záró jelentést és az újrakötést is vezérli."""
+    h = str(hwid or '').strip()
+    if is_specific_hwid(h) or _NAMED_ID_RE.match(h):
+        return h
+    m = _GUID_BUS_RE.match(h)
+    return m.group(1) if m else ''
+
+
+def specific_compat_ids(item):
+    """Az eszköz kompatibilis azonosítói közül azok, amik egy konkrét eszközt neveznek meg: gyártó ÉS modell
+    (osztálykód és a puszta `PCI\\VEN_8086` nem). A Windows ezeken is köt, egy csomag ezeken is az eszközé."""
+    return [str(c) for c in item.get('compat_ids') or []
+            if catalog_query_key(c) and '&CC_' not in str(c).upper()
+            and not re.fullmatch(r'[^\\]+\\(?:VEN|VID)_[0-9A-Z]+', str(c), re.IGNORECASE)]
 
 
 _HWID_SUFFIX_RE = re.compile(r'&(SUBSYS|REV|CC)_[0-9A-F]+', re.IGNORECASE)
@@ -2264,7 +2316,7 @@ def _install_abort_reason(consecutive_failures, reboot_pending):
     return None
 
 
-def pending_reboot_victim(round_failed_titles, aborted_reason):
+def pending_reboot_victim(round_failed, aborted_reason):
     """Az a bukott csomag, amelyik NEM a saját hibájából bukott - ezt nem szabad
     véglegesen kizárni a lánc további lábaiból. Nincs ilyen -> None.
 
@@ -2284,9 +2336,9 @@ def pending_reboot_victim(round_failed_titles, aborted_reason):
     gyógyír".) Ez nem tud végtelen kört okozni: egy friss booton, pending-reboot nélkül
     ugyanez a csomag már nem kap 'reboot' megszakítást, tehát ott bukásnál rendesen
     tiltólistára kerül - a láb-plafon (AUTOFIX_MAX_INSTALL_LEGS) pedig a végső korlát."""
-    if aborted_reason != 'reboot' or not round_failed_titles:
+    if aborted_reason != 'reboot' or not round_failed:
         return None
-    return round_failed_titles[-1]
+    return round_failed[-1]
 
 
 def _filter_wu_older_duplicates(matches, wu_by_uid):
@@ -2348,23 +2400,57 @@ def _filter_wu_older_duplicates(matches, wu_by_uid):
     return kept, skipped
 
 
-def unoffered_requested_titles(requested_titles, found_titles):
-    """Azok a KÉRT csomagok, amelyeket a telepítő script már nem talált meg.
+class WuInstallLog:
+    """A telepítő szkript sorai -> melyik KÉRT csomaggal mi lett. A lánc és a kézi telepítés közös
+    könyvelése (2026-12-23).
 
-    MIÉRT KELL: a script a saját WUA-keresésének MINDEN találatán végigmegy, és amelyik
-    nem szerepel a mi szűrőnkben, arra `SKIP:` sort ír - vagyis a SKIP-ek TÖBBSÉGE teljesen
-    normális, számolni értelmetlen. A valódi jel az, ha egy általunk KÉRT címre nem érkezik
-    `FOUND:` sor: az a csomag nem került a telepítési listába, és eddig NÉMÁN eltűnt.
-    Terepen (Build 224, 2. kör): 3 csomagot választottunk ki, a script TOTAL-ja 2 lett, a
-    harmadikról egy szó sem esett - jellemzően azért, mert az előző kör telepítése után a
-    szerver már telepítettként látja (IsInstalled), tehát nem hiba, de meg kell mondani.
+    A cím nem azonosít: a WU ugyanazt a címet több UpdateID-val is adja (terep: iigd_ext
+    26.20.100.7262 kétszer), ezért minden csomagot a kulcsa (UpdateID, annak híján a címe) jelöl.
+    A szkript `UID:` sora mondja meg, kiről szólnak a következő sorok; ha ismeretlen azonosító vagy
+    nincs ilyen sor (HWID-szűrésű tétel), a cím szerinti első, még el nem dőlt csomag számít."""
 
-    Visszatérés: a hiányzó címek rendezett listája."""
-    found = set(found_titles or ())
-    return sorted(t for t in (requested_titles or ()) if t not in found)
+    def __init__(self, requested):
+        self.titles = dict(requested)          # kulcs -> cím, a kérés sorrendjében
+        self.found, self.ok, self.failed, self.dl_failed = [], [], [], []
+        self._uid = None
+
+    def start(self, uid):
+        self._uid = uid
+
+    def _key(self, title, decided):
+        if self._uid in self.titles:
+            return self._uid
+        return next((k for k, t in self.titles.items() if t == title and k not in decided), title)
+
+    def add(self, kind, title):
+        """`kind`: found / ok / failed / dl_failed. Visszaadja a csomag kulcsát."""
+        lista = getattr(self, kind)
+        key = self._key(title, self.found if kind == 'found' else self.ok + self.failed + self.dl_failed)
+        self.titles.setdefault(key, title)
+        lista.append(key)
+        return key
+
+    def unoffered(self):
+        """A KÉRT csomagok közül azok, amelyek a szkript telepítési listájába be sem kerültek.
+
+        A szkript a saját WUA-keresésének MINDEN találatán végigmegy, és amit nem kértünk, arra `SKIP:`
+        sort ír - a SKIP-ek többsége tehát normális. A valódi jel az, ha egy KÉRT csomagra nem jön
+        `FOUND:`: eddig NÉMÁN eltűnt (terep, Build 224: 3 kért csomag, TOTAL 2, a harmadikról egy szó sem).
+        Jellemzően azért, mert az előző kör után a szerver már telepítettként látja."""
+        return [k for k in self.titles if k not in self.found and k not in self.ok + self.failed + self.dl_failed]
+
+    def confirm_failed(self, pkgs_before, pkgs_after):
+        """A "bukott" csomagok közül azok, amelyeket a DriverStore igazol (verify_failed_installs);
+        átkerülnek a sikeresek közé. Visszatérés: a kulcsaik."""
+        t = self.titles
+        jo = verify_failed_installs([t[k] for k in self.failed], pkgs_before, pkgs_after, [t[k] for k in self.ok])
+        keys = [k for k in self.failed if t[k] in jo]
+        self.failed = [k for k in self.failed if k not in keys]
+        self.ok += keys
+        return keys
 
 
-def verify_failed_installs(failed_titles, pkgs_before, pkgs_after):
+def verify_failed_installs(failed_titles, pkgs_before, pkgs_after, ok_titles=()):
     """A "sikertelen" telepítések UTÓELLENŐRZÉSE a DriverStore alapján.
 
     MIÉRT: a WUA orcFailed(4)-et ad vissza olyan csomagokra is, amelyeket a PnP közben
@@ -2377,22 +2463,29 @@ def verify_failed_installs(failed_titles, pkgs_before, pkgs_after):
     Módszer: a kör ELŐTTI és UTÁNI third-party csomaglista különbsége adja az újonnan
     felkerült csomagokat; ha egy bukott cím verziója (a cím tartalmazza, pl.
     "Intel - Net - 12.19.2.57") szerepel az újak verziói közt, a telepítés valójában
-    sikerült. Visszatérés: azon címek halmaza, amelyek igazoltan felkerültek."""
+    sikerült. Visszatérés: azon címek halmaza, amelyek igazoltan felkerültek.
+
+    DARABRA számol (2026-12-23): több csomagnak is lehet ugyanaz a verziója (Intel chipset
+    10.1.x), ezért egy testvér sikere nem igazolja a bukottat. Annyi új csomag kell az adott
+    verzióból, ahány ilyen verziójú cím a körben sikerült (`ok_titles`) ÉS bukott; ha kevesebb
+    van, nem tudjuk, melyik ment fel, és egyiket sem állítjuk."""
     before_pub = {(p.get('published') or '').lower() for p in (pkgs_before or [])}
-    new_versions = set()
+    new_versions = Counter()
     for p in (pkgs_after or []):
         if (p.get('published') or '').lower() in before_pub:
             continue
         ver = _parse_driver_version(p.get('version'))
         if ver:
-            new_versions.add(ver)
+            new_versions[ver] += 1
+    needed = Counter(_parse_driver_version(t) for t in list(failed_titles) + list(ok_titles or ()))
     verified = set()
-    if not new_versions:
-        return verified
     for title in failed_titles:
         ver = _parse_driver_version(title)
-        if ver and ver in new_versions:
+        if ver and new_versions[ver] >= needed[ver]:
             verified.add(title)
+        elif ver and new_versions[ver]:
+            logging.info(f"[WU] Utóellenőrzés: a(z) {title} verziójából {new_versions[ver]} új csomag van, de "
+                         f"{needed[ver]} ilyen telepítés futott - nem igazolható, hogy ez felment.")
     return verified
 
 
@@ -2406,8 +2499,10 @@ def _build_wu_install_ps(target_uids=(), target_hwids=(), match_system_devices=F
     Ha egyik szűrő sincs megadva, SEMMIT nem telepít (EMPTY) - nincs "mindent telepít" mód!
     A letöltés SZINKRON $DL.Download() - SOHA ne cseréld BeginDownload($null,...)-ra, az
     null callbackekkel azonnal NullReferenceException-nel elhal (Build ~192 regresszió).
-    Kimeneti protokoll (a hívók ezt parse-olják): INIT/SEARCH/FOUND/SKIP/TOTAL/DLONE/
-    INSTONE/OK/OKRB/FAIL/EMPTY/DONE/ERROR prefixű sorok. Az OKRB ugyanaz mint az OK,
+    Kimeneti protokoll (a hívók ezt parse-olják): INIT/SEARCH/UID/FOUND/SKIP/TOTAL/DLONE/
+    INSTONE/OK/OKRB/FAIL/EMPTY/DONE/ERROR prefixű sorok. Az `UID:` sor azt a csomagot nevezi
+    meg, amelyikről a KÖVETKEZŐ sorok szólnak: a cím nem azonosít (2026-12-23), a WU ugyanazt
+    a címet több UpdateID-val is adja. Az OKRB ugyanaz mint az OK,
     de a WUA jelezte, hogy a driver csak ÚJRAINDÍTÁS után él ($IR.RebootRequired) -
     a sikeres számlálóba beleszámít, a hívó dönt a reboot-jelzés megjelenítéséről."""
     uid_list_ps = ','.join(f"'{_ps_quote(u)}'" for u in target_uids)
@@ -2512,6 +2607,7 @@ try {
         if (-not $matchFound) { Write-Output "SKIP: $($U.Title)"; continue }
         if (-not $U.EulaAccepted) { $U.AcceptEula() }
         $ToInstall.Add($U) | Out-Null
+        Write-Output "UID: $($U.Identity.UpdateID)"
         Write-Output "FOUND: $($U.Title)"
     }
     if ($ToInstall.Count -eq 0) { Write-Output "EMPTY: Nem található egyező driver. (Lehet, hogy időközben települt vagy lekerült a szerverről - futtass új szkennelést!)"; return }
@@ -2519,6 +2615,7 @@ try {
     $s = 0; $f = 0
     for ($i = 0; $i -lt $total; $i++) {
         $U = $ToInstall.Item($i); $t = $U.Title; $idx = $i + 1
+        Write-Output "UID: $($U.Identity.UpdateID)"
         Write-Output "DLONE: $idx/$total $t"
         $SC = New-Object -ComObject Microsoft.Update.UpdateColl; $SC.Add($U) | Out-Null
         $DL = $Session.CreateUpdateDownloader(); $DL.Updates = $SC

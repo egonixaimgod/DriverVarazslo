@@ -348,6 +348,7 @@ _DEVPKEYS = {
     'parent': ('4340a6c5-93fa-4706-972c-7b648008a5a7', 8),
     'container': ('8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c', 2),
     'inf': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 5),
+    'first_install': ('83da6326-97a6-4088-9453-a1923f573b29', 101),
 }
 
 _CR_SUCCESS = 0
@@ -356,6 +357,7 @@ _DN_HAS_PROBLEM = 0x400
 _DEVPROP_TYPE_STRING = 0x12
 _DEVPROP_TYPE_STRING_LIST = 0x2012
 _DEVPROP_TYPE_GUID = 0x0D
+_DEVPROP_TYPE_FILETIME = 0x10
 
 
 def _devnode_prop(cfg, devinst, key):
@@ -378,6 +380,8 @@ def _devnode_prop(cfg, devinst, key):
         return [s for s in raw.decode('utf-16-le', 'replace').split('\x00') if s]
     if ptype.value == _DEVPROP_TYPE_GUID and len(raw) >= 16:
         return str(uuid.UUID(bytes_le=raw[:16]))
+    if ptype.value == _DEVPROP_TYPE_FILETIME and len(raw) >= 8:
+        return int.from_bytes(raw[:8], 'little')
     return None
 
 
@@ -387,7 +391,8 @@ def enumerate_device_nodes():
     Visszatérés: dict-ek listája - `id`, `present`, `problem` (hibakód vagy 0),
     `parent`, `container`, `cls` (Windows-osztály), `desc`, `friendly`, `busdesc` (a
     hardver saját neve, pl. 'HP USB Optical Mouse'), `inf` (a kötött INF), `hwids`,
-    `compat`, `service`, `mfg`, `location`, `upper_filters`, `lower_filters`.
+    `compat`, `service`, `mfg`, `location`, `upper_filters`, `lower_filters`,
+    `first_install` (a példány első telepítése, nyers FILETIME; újrafelismeréskor új lesz).
 
     Hiba esetén KIVÉTELT dob (nem üres listát): egy üres fa azt állítaná, hogy a gépben
     nincs eszköz, és a hívó erre törlési döntést alapozhatna. A hívó dönti el, hogy

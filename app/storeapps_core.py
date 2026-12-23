@@ -31,13 +31,26 @@ A LÁNC:
   4. A VERDIKT A VISSZAOLVASÁS: Get-AppxPackage szerint fent van-e, a kért verzióval.
      A winget/Store visszatérési kódja csak tájékoztató.
 
+A FOLYAMATSÁV (2026-12-23, explicit user decision: „real time latom h mennyi a letoltesi
+sebesseg hanyadik appnal tart es hol tart overall … es csak utana lenne kész a fix"): a winget
+csendes módban semmit nem ír ki menet közben, a Windows Store telepítési sora viszont
+(AppInstallManager.AppInstallItems) megmondja a letöltött bájtot, a méretet és a százalékot,
+bárki indította is a telepítést. A `StoreQueueMonitor` egy külön, CSAK OLVASÓ PowerShellben
+másodpercenként lekérdezi, a `StoreProgress` ebből számol sebességet és teljes százalékot. A
+telepítés útja ettől nem változott: ha a figyelő nem indul, a sáv alkalmazásonként lép.
+
 A modul semmit nem töröl és semmit nem kapcsol ki - csak telepít."""
 import json
 import logging
 import os
 import re
+import subprocess
+import threading
+import time
+from collections import deque
 
 from app import wu_core
+from app.common import ps_force_utf8
 
 STORE_CATALOG_LOOKUP_URL = ('https://displaycatalog.mp.microsoft.com/v7.0/products/lookup'
                             '?alternateId=PackageFamilyName&Value={pfn}&market=US'
@@ -45,6 +58,8 @@ STORE_CATALOG_LOOKUP_URL = ('https://displaycatalog.mp.microsoft.com/v7.0/produc
 WINGET_TIMEOUT = 600          # egy alkalmazás telepítése legfeljebb ennyi mp
 APPINSTALL_TIMEOUT = 600      # a WinRT-tartalék ugyanennyit kap
 STORE_UPDATE_SCAN_TIMEOUT = 600
+STORE_WAIT_STALL = 300        # mp változás nélkül: a háttérben futó letöltést nem várjuk tovább
+STORE_WAIT_MAX = 1800         # mp: egy alkalmazás háttér-letöltésére legfeljebb ennyit várunk
 
 # A DRIVER-ALKALMAZÁS ASZTALI (KLASSZIKUS) VÁLTOZATA (2026-11-29, a fejlesztő gépe, ASRock
 # B550 + RX 6600, Build 442): a WU-s AMD-driver INF-je a Store-os "AMD Radeon Software"-t
@@ -342,11 +357,18 @@ def installed_store_apps(run):
 
 
 def lookup_store_product(pfn, fetch):
-    """PFN -> (termékazonosító, cím) a Store katalógusából. Hiba/nincs találat: (None, None).
+    """PFN -> (termékazonosító, cím) a Store katalógusából. Nincs ilyen termék: (None, '').
+    A lekérdezés két próbára is elhasalt: (None, None) - ez nem "nincs ilyen alkalmazás".
     `fetch(url) -> str` (a hívó a közös, régi-Windows-barát letöltőt adja)."""
-    try:
-        txt = fetch(STORE_CATALOG_LOOKUP_URL.format(pfn=pfn))
-        data = json.loads(txt or '{}')
+    for proba in range(2):
+        try:
+            txt = fetch(STORE_CATALOG_LOOKUP_URL.format(pfn=pfn))
+            data = json.loads(txt or '')
+        except Exception as e:
+            logging.warning(f"[STOREAPP] A Store-katalógus lekérdezése elhasalt ({pfn}, {proba + 1}/2): {e}")
+            if proba == 0:
+                time.sleep(3)
+            continue
         for p in data.get('Products') or []:
             pid = p.get('ProductId')
             if pid:
@@ -356,9 +378,203 @@ def lookup_store_product(pfn, fetch):
                     title = lp[0].get('ProductTitle') or ''
                 return pid, title
         logging.warning(f"[STOREAPP] A Store katalógusában nincs termék ehhez: {pfn}")
-    except Exception as e:
-        logging.warning(f"[STOREAPP] A Store-katalógus lekérdezése elhasalt ({pfn}): {e}")
+        return None, ''
     return None, None
+
+
+# ---------------------------------------------------------------- a Store telepítési sora
+
+STORE_STATE_TEXT = {
+    'Pending': 'várakozik', 'Starting': 'indul', 'AcquiringLicense': 'licenc lekérése',
+    'Downloading': 'letöltés', 'ReadyToDownload': 'letöltésre vár', 'RestoringData': 'adatok visszaállítása',
+    'Installing': 'telepítés', 'Completed': 'kész', 'Canceled': 'megszakítva', 'Error': 'hiba',
+    'Paused': 'szünetel', 'PausedLowBattery': 'szünetel: alacsony az akku',
+    'PausedWiFiRecommended': 'szünetel: Wi-Fi-re vár', 'PausedWiFiRequired': 'szünetel: Wi-Fi-re vár',
+}
+STORE_FINAL_STATES = ('Completed', 'Canceled', 'Error')
+
+
+def build_store_queue_ps(parent_pid):
+    """A Store telepítési sorának CSAK OLVASÓ figyelője. Sor-protokoll, másodpercenként:
+    tételenként `Q|<PFN>|<termék>|<állapot>|<százalék>|<letöltött bájt>|<méret>`, a kör végén
+    `T|<eltelt ms>`; hibánál `QERR|<szöveg>`. A program kilépése után magától leáll."""
+    return (
+        "$ErrorActionPreference='Stop'\n"
+        "try {\n"
+        "$null=[Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager,"
+        "Windows.ApplicationModel.Store.Preview,ContentType=WindowsRuntime]\n"
+        "$m = New-Object Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager\n"
+        "$sw = [Diagnostics.Stopwatch]::StartNew()\n"
+        "while ($sw.Elapsed.TotalHours -lt 3) {\n"
+        f"  if (-not (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue)) {{ break }}\n"
+        "  foreach ($i in $m.AppInstallItems) {\n"
+        "    try { $s = $i.GetCurrentStatus()\n"
+        "      'Q|{0}|{1}|{2}|{3}|{4}|{5}' -f $i.PackageFamilyName, $i.ProductId, $s.InstallState, "
+        "[int]$s.PercentComplete, [uint64]$s.BytesDownloaded, [uint64]$s.DownloadSizeInBytes } catch {}\n"
+        "  }\n"
+        "  'T|' + $sw.ElapsedMilliseconds\n"
+        "  Start-Sleep -Milliseconds 1000\n"
+        "}\n"
+        "} catch { 'QERR|' + $_.Exception.Message }\n")
+
+
+def parse_queue_line(line):
+    """Egy `Q|…` sor -> {'pfn','pid','state','pct','bytes','size'}, bármi másra None."""
+    parts = (line or '').strip().split('|')
+    if len(parts) != 7 or parts[0] != 'Q':
+        return None
+    try:
+        return {'pfn': parts[1].lower(), 'pid': parts[2].upper(), 'state': parts[3],
+                'pct': int(parts[4]), 'bytes': int(parts[5]), 'size': int(parts[6])}
+    except ValueError:
+        return None
+
+
+def _same_app(rec, pfn, pid):
+    return bool((pfn and rec['pfn'] == pfn.lower()) or (pid and rec['pid'] == pid.upper()))
+
+
+class StoreQueueMonitor:
+    """A Store telepítési sorának figyelője külön folyamatban. `on_tick(ms, tételek)`-et hív
+    körönként, az `item()` a legutóbbi kör szerinti állapotot adja (None = nincs a sorban)."""
+
+    def __init__(self, on_tick):
+        self._on_tick, self._proc, self._items, self._ticks = on_tick, None, [], 0
+
+    def start(self):
+        cmd, _utf8 = ps_force_utf8(['powershell', '-NoProfile', '-Command', build_store_queue_ps(os.getpid())])
+        logging.info("[STOREAPP] A Store telepítési sorának figyelése indul (csak olvas).")
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        threading.Thread(target=self._read, daemon=True, name='store-queue').start()
+
+    def _read(self):
+        try:
+            kor = []
+            for line in self._proc.stdout:
+                rec = parse_queue_line(line)
+                if rec:
+                    kor.append(rec)
+                elif line.startswith('T|'):
+                    self._items, kor = kor, []
+                    self._ticks += 1
+                    self._on_tick(int(line[2:].strip() or 0), self._items)
+                elif line.strip():
+                    logging.warning(f"[STOREAPP] A Store-sor figyelője ezt írta: {line.strip()[:300]}")
+        except Exception as e:
+            logging.warning(f"[STOREAPP] A Store-sor figyelése megszakadt: {e}", exc_info=True)
+        finally:
+            self._items = []
+
+    def item(self, pfn, pid):
+        return next((r for r in self._items if _same_app(r, pfn, pid)), None)
+
+    def stop(self):
+        if not self._proc:
+            return
+        try:
+            self._proc.kill()
+            self._proc.wait(timeout=10)
+        except Exception as e:
+            logging.warning(f"[STOREAPP] A Store-sor figyelője nem állítható le (PID={self._proc.pid}): {e}")
+        logging.info(f"[STOREAPP] A Store-sor figyelése véget ért ({self._ticks} lekérdezés).")
+
+
+class StoreProgress:
+    """A folyamatsáv számolása: hányadik alkalmazás, teljes százalék, letöltési sebesség.
+    `emit(dict)` csak változáskor kap új állapotot. Két szál hívja (telepítő + figyelő)."""
+
+    SPEED_WINDOW_MS = 4000
+
+    def __init__(self, emit):
+        self._emit, self._lock = emit, threading.Lock()
+        self._total = self._idx = 0
+        self._name = self._pfn = self._pid = ''
+        self._app_pct = self._pct = 0
+        self._samples = deque()
+        self._last, self._seen_state = None, None
+
+    def _send(self, **extra):
+        if self._total:
+            nyers = (max(self._idx - 1, 0) + self._app_pct / 100.0) / self._total * 100
+            self._pct = max(self._pct, 1, min(int(nyers), 99))
+        d = {'pct': self._pct, 'idx': self._idx, 'total': self._total, 'name': self._name,
+             'state': '', 'speed': None, 'bytes': 0, 'size': 0, 'done': False, 'ok': 0, 'failed': []}
+        d.update(extra)
+        if d != self._last:
+            self._last = d
+            self._emit(dict(d))
+
+    def begin(self, total):
+        with self._lock:
+            self._total = total
+            self._send(state='alkalmazások keresése')
+
+    def app(self, idx, name, pfn, pid):
+        with self._lock:
+            self._idx, self._name, self._pfn, self._pid = idx, name, pfn, pid
+            self._app_pct, self._seen_state = 0, None
+            self._samples.clear()
+            self._send(state='ellenőrzés')
+
+    def app_done(self):
+        with self._lock:
+            self._app_pct = 100
+
+    def tick(self, ms, items):
+        with self._lock:
+            rec = next((r for r in items if self._idx and _same_app(r, self._pfn, self._pid)), None)
+            if not rec:
+                return
+            if rec['state'] != self._seen_state:
+                self._seen_state = rec['state']
+                logging.info(f"[STOREAPP] Store-sor: {self._name} - {rec['state']} {rec['pct']}% "
+                             f"({rec['bytes']}/{rec['size']} bájt)")
+            pct = rec['pct'] or (rec['bytes'] * 100 // rec['size'] if rec['size'] else 0)
+            self._app_pct = max(self._app_pct, min(pct, 100))
+            speed = None
+            if rec['state'] == 'Downloading':
+                if self._samples and rec['bytes'] < self._samples[-1][1]:
+                    self._samples.clear()       # új letöltés (függőség) kezdődött
+                self._samples.append((ms, rec['bytes']))
+                while len(self._samples) > 2 and ms - self._samples[0][0] > self.SPEED_WINDOW_MS:
+                    self._samples.popleft()
+                t0, b0 = self._samples[0]
+                speed = int((rec['bytes'] - b0) * 1000 / (ms - t0)) if ms > t0 else None
+            self._send(state=STORE_STATE_TEXT.get(rec['state'], rec['state']), speed=speed,
+                       bytes=rec['bytes'], size=rec['size'])
+
+    def finish(self, ok, failed):
+        with self._lock:
+            self._pct, self._last = 100, None
+            self._emit({'pct': 100, 'idx': self._total, 'total': self._total, 'name': '', 'state': 'kész',
+                        'speed': None, 'bytes': 0, 'size': 0, 'done': True, 'ok': ok, 'failed': failed})
+
+
+def _wait_store_queue(monitor, pfn, pid, name, log, check_cancel=None):
+    """A Store háttérben futó letöltésének kivárása, miután a telepítő (winget) már feladta.
+    Visszatérés: True, ha az alkalmazás a sorban volt és onnan lekerült (a verdikt a
+    visszaolvasás); False, ha nem volt ott, hibára futott, vagy nem haladt."""
+    rec = monitor.item(pfn, pid) if monitor else None
+    if not rec or rec['state'] in STORE_FINAL_STATES:
+        return False
+    log(f"   ⏳ {name}: a Store a háttérben tovább tölti - megvárjuk...")
+    logging.info(f"[STOREAPP] {name}: a telepítő feladta, de a Store-sorban él ({rec}) - várakozás.")
+    t0 = valtozott = time.monotonic()
+    elozo = rec
+    while True:
+        time.sleep(1)
+        most = time.monotonic()
+        rec = monitor.item(pfn, pid)
+        if not rec or rec['state'] in STORE_FINAL_STATES:
+            logging.info(f"[STOREAPP] {name}: a Store-sor lezárta ({rec['state'] if rec else 'lekerült a sorról'}).")
+            return not rec or rec['state'] == 'Completed'
+        if rec != elozo:
+            elozo, valtozott = rec, most
+        if (check_cancel and check_cancel()) or most - valtozott > STORE_WAIT_STALL or most - t0 > STORE_WAIT_MAX:
+            logging.warning(f"[STOREAPP] {name}: nem várunk tovább ({most - t0:.0f} mp, utolsó állapot: {rec}).")
+            return False
 
 
 def install_via_winget(run, product_id):
@@ -476,8 +692,11 @@ def missing_store_apps(run, published_infs, inf_dir=None, present_hwid_sets=None
 
 
 def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
-                           inf_dir=None, present_hwid_sets=None):
-    """A driverekhez tartozó Store-alkalmazások telepítése/frissítése.
+                           inf_dir=None, present_hwid_sets=None, on_progress=None, monitor_factory=None):
+    """A driverekhez tartozó Store-alkalmazások telepítése/frissítése, és kivárása.
+
+    `on_progress(dict)`: a folyamatsáv állapota (`StoreProgress`); `monitor_factory`: a Store-sor
+    figyelője (`StoreQueueMonitor`), enélkül a sáv alkalmazásonként lép.
 
     Visszatérés: {'required': [...], 'ok': [...], 'installed': [...], 'failed': [...],
     'unverified': bool} - minden lista elem {'pfn','title','min_version',...}.
@@ -494,27 +713,66 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
     if before is None:
         report['unverified'] = True
         before = {}
+    prog = StoreProgress(on_progress or (lambda _d: None))
+    prog.begin(len(req))
+    monitor = None
+    if monitor_factory:
+        try:
+            monitor = monitor_factory(prog.tick)
+            monitor.start()
+        except Exception as e:
+            monitor = None
+            logging.warning(f"[STOREAPP] A Store-sor figyelője nem indult ({e}) - a sáv alkalmazásonként lép.")
+    try:
+        _install_required(run, log, req, before, report, fetch, check_cancel, prog, monitor)
+    finally:
+        if monitor:
+            monitor.stop()
+    _verify_required(run, log, report)
+    prog.finish(len(report['ok']) + len(report['installed']), [e['title'] for e in report['failed']])
+    return report
+
+
+def report_gap(report):
+    """Mi hiányzik a driver-alkalmazásokból, egy mondatrészben ('' = semmi). A fix, a kézi
+    telepítés és a gomb záró sora is ezt írja ki, így egyik sem mondhat hibátlant fölötte."""
+    if not report:
+        return ''
+    names = [e['title'] for e in report.get('failed') or []]
+    if names:
+        return f"{len(names)} driver-alkalmazás nem ment fel: {', '.join(names)}"
+    if report.get('unverified'):
+        return 'a driver-alkalmazások megléte nem ellenőrizhető'
+    return ''
+
+
+def _install_required(run, log, req, before, report, fetch, check_cancel, prog, monitor):
+    """A kért alkalmazások telepítése sorban; a verdiktet a `_verify_required` mondja ki."""
     winget_missing = False
-    for key, info in req.items():
+    for idx, (key, info) in enumerate(req.items(), 1):
         if check_cancel and check_cancel():
             break
         pfn, need = info['pfn'], info['min_version']
+        prog.app(idx, pfn.split('_', 1)[0], pfn, '')
         pid, title = lookup_store_product(pfn, fetch)
         name = title or pfn.split('_', 1)[0]
         entry = {'pfn': pfn, 'title': name, 'min_version': need,
                  'product_id': pid, 'before': before.get(key)}
         report['required'].append(entry)
+        prog.app(idx, name, pfn, pid)
         if not pid:
+            valasz = title is not None      # None = a katalógus nem válaszolt, '' = nincs benne
             if version_ok(before.get(key), need):
                 entry['result'] = 'mar_fent'
                 report['ok'].append(entry)
                 log(f"   ✅ {name}: fent van ({before.get(key)}) - frissítést nem tudtunk "
                     f"keresni (a Store katalógusa nem adott termékazonosítót).")
             else:
-                entry['result'] = 'nincs_termek'
+                entry['result'] = 'nincs_termek' if valasz else 'nem_valaszolt'
                 report['failed'].append(entry)
-                log(f"   ❌ {name}: a driver kéri, de a Store katalógusában nem található "
-                    f"({pfn}).")
+                log(f"   ❌ {name}: a driver kéri, de a Store katalógusában nem található ({pfn})." if valasz
+                    else f"   ❌ {name}: a driver kéri, de a Store katalógusa nem válaszolt, ezért nem tudtuk "
+                         f"feltenni ({pfn}). Netkapcsolat után újra: Driver Keresés → Driver-alkalmazások.")
             continue
         was = before.get(key)
         asztali = None if was else desktop_equivalent(pfn)
@@ -529,6 +787,8 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
         log(f"   ⬇️ {name} ({pid}) - " + (f"fent: {was}, frissítés keresése..." if was
                                           else "HIÁNYZIK, telepítés..."))
         how, detail = ('missing', '') if winget_missing else install_via_winget(run, pid)
+        if how == 'fail' and _wait_store_queue(monitor, pfn, pid, name, log, check_cancel):
+            how, detail = 'ok', f'a Store a háttérben fejezte be ({detail})'
         if how == 'missing':
             winget_missing = True
             logging.info(f"[STOREAPP] winget nem érhető el ({detail}) - a Windows Store-API-ja jön.")
@@ -549,9 +809,15 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
             else:
                 logging.warning(f"[STOREAPP] winget sikertelen ({pid}): {detail} - a Windows Store-API-ja jön.")
                 how, detail = install_via_appinstaller(run, pid)
+        if how == 'fail' and _wait_store_queue(monitor, pfn, pid, name, log, check_cancel):
+            how, detail = 'ok', f'a Store a háttérben fejezte be ({detail})'
         entry['method_result'] = f"{how}: {detail}"[:300]
         logging.info(f"[STOREAPP] {name} ({pfn}): {how} - {detail[:300]}")
-    # VISSZAOLVASÁS: ez a verdikt, nem a telepítők kódja.
+        prog.app_done()
+
+
+def _verify_required(run, log, report):
+    """VISSZAOLVASÁS: ez a verdikt, nem a telepítők kódja."""
     after = installed_store_apps(run)
     if after is None:
         report['unverified'] = True
@@ -587,7 +853,6 @@ def sync_driver_store_apps(run, log, published_infs, fetch, check_cancel=None,
     logging.info(f"[STOREAPP] Mérleg: {len(report['required'])} kért, {len(report['ok'])} rendben, "
                  f"{len(report['installed'])} telepítve/frissítve, {len(report['failed'])} hiba"
                  + (" (a visszaolvasás nem sikerült)" if report['unverified'] else ''))
-    return report
 
 
 UPDATE_SCAN_PS = (

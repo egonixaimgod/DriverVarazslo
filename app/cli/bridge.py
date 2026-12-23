@@ -28,6 +28,15 @@ from app.cli import console as ui
 
 # Az eseményekhez tartozó megjelenítés. Amit nem ismerünk, az a naplóba megy - a CLI
 # sosem nyel el némán egy eseményt.
+def store_progress_text(d):
+    """A driver-alkalmazások sávjának felirata: hányadik, melyik, mi történik, sebesség."""
+    if d.get('done'):
+        return f"Driver-alkalmazások: {d.get('ok') or 0} / {d.get('total') or 0} rendben"
+    fej = f"{d['idx']}/{d['total']} {d.get('name') or ''}: " if d.get('idx') else ''
+    seb = f", {d['speed'] / 1048576:.1f} MB/s" if d.get('speed') is not None else ''
+    return f"{fej}{d.get('state') or 'folyamatban'}{seb}"
+
+
 _QUIET_EVENTS = {
     # Olyan események, amiknek a CLI-ben nincs értelmes megjelenítése (a felület
     # állapotát frissítenék), viszont a naplóban ott a helyük.
@@ -48,7 +57,8 @@ class CliBridgeMixin:
         olvasható legyen, mint egy GUI-futásé."""
         data = data if data is not None else {}
         try:
-            logging.debug(f"[EMIT:{event}] {str(data)[:300]}")
+            if event != 'store_progress':       # másodpercenként jön, lásd app/gui/base.py: emit
+                logging.debug(f"[EMIT:{event}] {str(data)[:300]}")
         except Exception:
             pass
         try:
@@ -82,12 +92,18 @@ class CliBridgeMixin:
                 ui.busy(data['status'])
             return
 
+        if event == 'store_progress':
+            ui.progress(data.get('pct') or 0, 100, store_progress_text(data))
+            return
+
         if event == 'task_complete':
             ui.progress_done()
             status = str(data.get('status') or 'Kész')
             ui.write('')
             if status.startswith('❌') or 'hiba' in status.lower() or 'sikertelen' in status.lower():
                 ui.err(status)
+            elif status.startswith('⚠'):
+                ui.warn(status.lstrip('⚠️ ').strip())
             else:
                 ui.ok(status)
             if data.get('chain_time'):

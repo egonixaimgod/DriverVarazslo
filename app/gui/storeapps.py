@@ -54,13 +54,17 @@ class GuiStoreAppsMixin:
             logging.info("[STOREAPP] Offline cél-OS: a Store-alkalmazások a futó gépre mennének - kihagyva.")
             return None
         report = None
+
+        def savra(d):
+            self.emit('store_progress', dict(d, task=task_id))
         try:
             log('\n🛍️ A driverekhez tartozó Microsoft Store-alkalmazások (vezérlőpultok) ellenőrzése...')
             infs = self._driver_infs_for_store_apps()
             report = storeapps_core.sync_driver_store_apps(
                 self._run, log, infs, self._store_fetch,
                 check_cancel=getattr(self, '_check_cancel', None),
-                present_hwid_sets=self._store_present_hwids(fresh=True))
+                present_hwid_sets=self._store_present_hwids(fresh=True),
+                on_progress=savra, monitor_factory=storeapps_core.StoreQueueMonitor)
             if not report['required']:
                 log('   ✅ A telepített driverek egyike sem kér Store-alkalmazást.')
             elif report['failed']:
@@ -74,6 +78,7 @@ class GuiStoreAppsMixin:
         except Exception as e:
             logging.warning(f"[STOREAPP] A driver-alkalmazások szinkronja elhasalt: {e}", exc_info=True)
             log(f'   ⚠️ A driver-alkalmazások ellenőrzése nem sikerült ({e}) - a driverek fent vannak.')
+            report = {'required': [], 'ok': [], 'installed': [], 'failed': [], 'unverified': True}
         if update_all:
             log('⏳ Az összes Store-alkalmazás frissítés-keresése (legfeljebb 10 perc)...')
             how, detail = storeapps_core.run_store_update_scan(self._run)
@@ -124,7 +129,8 @@ class GuiStoreAppsMixin:
             rep = self._sync_driver_store_apps('storeapps') or {}
             fail = len(rep.get('failed') or [])
             ok = len(rep.get('installed') or []) + len(rep.get('ok') or [])
-            status = (f'Kész! {ok} rendben' + (f', {fail} nem sikerült' if fail else ''))
+            gap = storeapps_core.report_gap(rep)
+            status = f'⚠️ {ok} rendben, de {gap}' if gap else f'Kész! {ok} rendben'
             self.emit('task_complete', {'task': 'storeapps', 'success': ok, 'fail': fail,
                                         'status': status})
             self.emit('store_apps_state', {'missing': self.check_driver_store_apps() or []})

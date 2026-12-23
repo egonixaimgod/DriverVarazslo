@@ -18,7 +18,9 @@ leszármazottja, kimarad. A virtuális (ROOT/SWD) eszközök nem jönnek vissza 
 driverüket a fix törölte, egy szűz Windowson nincsenek (explicit user decision, ugyanaz).
 
 A verdikt a visszaolvasás: az eszköz az eltávolítás után nincs az eszközfában (a `/scan-devices`
-ELŐTT nézzük, utána a hardveres eszköz újra megjelenik)."""
+ELŐTT nézzük), VAGY új példányként van benne. A Windows ugyanis magától is újra felismerheti, mielőtt
+visszaolvasnánk (2026-12-22, Lenovo 20Q1: 6 eszköz, a pnputil szerint mind „removed successfully”).
+Az új példány jele az első telepítés ideje (`first_install`): az `Enum`-kulccsal együtt törlődik."""
 import logging
 
 from app.common import spawn_failed
@@ -116,7 +118,7 @@ def remove_devices(run, nodes, deleted_infs, boot_ids, boot_detected, node_fn,
 
     # VISSZAOLVASÁS a felderítés ELŐTT: ami el lett távolítva, az nincs az eszközfában.
     try:
-        after = {_upper(x.get('id')) for x in node_fn()}
+        after = {_upper(x.get('id')): x.get('first_install') for x in node_fn()}
     except Exception as e:
         logging.warning(f"[DEVCLEAN] Az eszközfa nem olvasható vissza: {e}", exc_info=True)
         after = None
@@ -125,6 +127,10 @@ def remove_devices(run, nodes, deleted_infs, boot_ids, boot_detected, node_fn,
             out['failed'].append((name(n), 'nem ellenőrizhető (az eszközfa nem olvasható)'))
         elif _upper(n.get('id')) not in after:
             out['removed'].append(name(n))
+        elif n.get('first_install') and after[_upper(n.get('id'))] != n['first_install']:
+            out['removed'].append(name(n))
+            logging.info(f"[DEVCLEAN] Eltávolítva, a Windows már új példányként fel is ismerte: {name(n)} {n.get('id')} "
+                         f"(első telepítés: {n['first_install']} -> {after[_upper(n.get('id'))]})")
         else:
             out['failed'].append((name(n), f'a Windows nem távolította el (kód={rc}): {txt[-160:]}'))
             logging.warning(f"[DEVCLEAN] NEM távolította el: {name(n)} {n.get('id')} kód={rc}: {txt}")

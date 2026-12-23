@@ -120,7 +120,7 @@ def gen_scenario(seed):
     no_bind = {}
     if allg and r.random() < 0.3:
         no_bind = {_device_stem(item['pnp_id']):
-                   [{'guid': g} for g in r.sample(allg, min(len(allg), r.randint(1, 4)))]}
+                   [{'guid': g, 'reason': 'nem alkalmazható (más gépre szabott INF)'} for g in r.sample(allg, min(len(allg), r.randint(1, 4)))]}
     no_url = set(r.sample(allg, min(len(allg), r.randint(0, 2)))) if allg else set()
     return item, installed, CatalogStub(rows, sup, models, no_url), no_bind, sup
 

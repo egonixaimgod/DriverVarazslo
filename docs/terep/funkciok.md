@@ -802,3 +802,15 @@ Mérve a fejlesztői gépen (scratchpad, 618 karakteres útvonal, 200 fájl): `o
 **Mérve a fejlesztői gépen (Office LTSC 2024 újratelepítve 20:25-kor):** a `C:\ProgramData\Microsoft\Windows\Start Menu\Programs` alatt `Access.lnk, Excel.lnk, OneNote.lnk, Outlook (classic).lnk, PowerPoint.lnk, Project.lnk, Visio.lnk, Word.lnk` (a `Word.lnk` célja `C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE`, ikonja `…\wordicon.exe,0`), mellette a nem Office `WordCraft.lnk` és a `Microsoft Office-eszközök` mappa. Közös asztal: `C:\Users\Public\Desktop`.
 
 **Saját hiba, élő próbán (eldobható célmappába) megfogva:** az első változat csak a CÉL alapján választott, és a `Microsoft Office-eszközök\Project Server Accounts.lnk` (szintén `WINPROJ.EXE`) került ki a `Project.lnk` helyett (ábécében előbb jött). Javítás: a gyári programnév (`officeclean_core._OFFICE_LNK`) is feltétel. Utána: pontosan a 8 gyári program, változatlan névvel; másodszorra „Már az asztalon volt”. **A valódi közös asztalra a fejlesztés közben nem írtunk.**
+
+## 2026-12-23: Store-folyamatsáv és a driver-alkalmazások kivárása
+
+**Kérés (explicit user decision):** *„olyat nem lehetne, hogy megnézi h mik vannak a gépen driverek, és mindenhez amihez tartozik ms store-os app azokat felforceolja és felrakja és végigvárjuk a fix végén … és lenne az ablakon belül egy kis progress bar … ott real time latom h mennyi a letoltesi sebesseg hanyadik appnal tart es hol tart overall … es csak utana lenne kész a fix?”*
+
+**Ami már megvolt:** a fix 2026-09-27 óta telepíti a driverek által kért Store-alkalmazásokat, és visszaolvassa őket (Lenovo 20X4, 2026-12-22: 5 kért alkalmazás, mind fent). Hiányzott: a haladás a képernyőn, és hogy egy hiányzó alkalmazás a záró verdiktben is ott legyen (a Store-lépés az összegzés UTÁN futott).
+
+**Mérve:** a `winget` csendes módban menet közben semmit nem ír ki. Az `AppInstallManager.AppInstallItems` viszont állapotot, százalékot, letöltött bájtot és méretet ad, bárki indította is a telepítést; a csak olvasó figyelő élőben, admin jog nélkül is lefut és üres sort ad, ha nincs telepítés.
+
+**Ami NINCS mérve:** valódi letöltés közbeni sebesség és százalék. A fejlesztői gép driverei egyetlen Store-alkalmazást sem kérnek; a sávot rögzített sorozattal és képernyőképpel ellenőriztük. Az első valódi futás naplójában a `[STOREAPP] Store-sor: <név> - Downloading …` sorokat kell megnézni.
+
+Teszt: `tests/test_store_progress_1223.py` (22) + `tests/progress_modal_harness.js`.

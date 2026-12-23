@@ -188,6 +188,8 @@ Mindhárom ág most ugyanazt a `_hwid_elloszures` függvényt hívja, **közös 
 
 **Harness-tanulság:** a `test_spec.py`-szerű teszt, ami közvetlenül a `_catalog_supported_hwids`-t hívja GUID-onként, **nem a szűrő logikáját méri** — nálam „1 gyanús eszközt" jelzett olyan csomagra, amit a szűrő valójában helyesen megtartott. A döntési ágakat a `_catalog_find_driver`-en keresztül kell meghajtani.
 
+> **SZŰKÍTVE 2026-12-23:** a csak osztálykódos egyezés nem kizárás, ha a csomagot a chip saját gyártója adta ki (a fájl végén, grep: `hangbusz`). Az Alps-esetre az alábbi változatlanul igaz.
+
 ### A `class_code_only` VAK VOLT ARRA A CSOMAGRA, AMIÉRT ÍRÓDOTT — és a COL-szabály hiányzott a rebindből (2026-09-21, Build 322, HP EliteDesk 800 G2)
 
 > **A 2026-09-04-i AlpsAlpine-eset MEGISMÉTLŐDÖTT, UGYANAZON A GÉPEN, UGYANAZZAL A CSOMAGGAL.** A védelem ott volt a kódban, lefutott, és **nem szólalt meg** — mert a jelet rossz helyről vette. Ha egy már dokumentált hiba visszatér, ne a tünetet nézd újra: nézd meg, hogy a védelem BEMENETE változott-e.
@@ -586,3 +588,79 @@ Tesztek: `tests/test_speedup_1215.py` (a javítás nélküli kódon az új függ
 **Élő lánc, a fejlesztő ASRock B450M Pro4-ja, Build 462, `AUTOFIX_DEEP_CATALOG = False`:** a lánc 16 perc 1 mp (munka 825 mp + 4 újraindulás 136 mp). Katalógus-körök: 18 / 165 / 150 keresés, 0 / 10 / 12 korlátozott, ~0,5 / 3,2 / 2,9 perc; a lánc-emlékből körönként 0 / 2 / 1 kulcs jött (a sorokat adó kulcsok kevesek, a többi 0 sort ad). Zárókör: 90 / 86 eszköz (hibás=0, generikus=90/86, mély=0). WU: 3 online keresés (70 / 32 / 21 mp), helyi gyorsítótáras kör nem volt (a 2. kör előtt új eszközök jelentek meg). Összevetés ugyanezen a gépen, Build 450 (2026-12-05): kb. 28 perc (munka 1572 mp), 4 katalógus-kör, 33 / 233 / 233 / 236 keresés, 0 / 12 / 12 / 20 korlátozott, mély=17–20.
 
 **Következtetés a mérésből:** a 2–3. kör keresései nagyrészt 0 sort adó kulcsok (Windows-alapdriveres eszközök, pl. PCI-hidak), amelyeket a 2026-12-15-i szabály szándékosan újrakérdezett. **Explicit user decision 2026-12-16:** *„amire 0 talalatot adott azt nem keresi ujra es igy kozben a dora pc-s hibaba se esunk bele … mehet”*. A lánc-emlék `empty` listája CSAK azt a kulcsot kapja, amelynek lapján `ctl00_catalogBody_noResultText` van, `CATALOG_THROTTLE_MARK` nincs, a válasz rendezett, minden lapja lejött, és a `_catalog_empty_suspicious` nem dobott. A korlátozott lap (`tests/test_field_1129.py: THROTTLED_HTML`, élő lapból) `searchString`-et és `searchThrottled`-et tartalmaz, `noResultText`-et nem - ezért a Dóra-féle hamis nulla nem kerülhet be. Az új fix A lába és a lánc vége törli az emléket; a kézi szken nem használja. Tesztek: `tests/test_speedup_1215.py` (`test_kifejezett_nincs_talalat_a_lancon_belul_megmarad`, `test_bizonytalan_nulla_nem_kerul_az_emlekbe`, `test_a_korlatozott_lapon_nincs_nincs_talalat_jelolo`). **NEM mérve élőben:** a megtakarítás (becslés: a 2–3. kör keresésének nagy része, ~4–5 perc/lánc).
+
+### 2026-12-22: Lenovo 20Q1 - van a géphez való Realtek SST-csomag a katalógusban, de az Intel hangbusz-driver (`IntcAudioBus`) nélkül nem jutunk el hozzá
+
+Élő lekérdezés a fejlesztői gépről, a laptop azonosítóival (`_catalog_search_collect`, csak keresés):
+- `HDAUDIO\FUNC_01&VEN_10EC&DEV_0257&SUBSYS_17AA2288` (így látszik a hangkártya a törlés után): 1 tényleges csomag a géptípushoz, a részletlapja nem sorolja az eszközt, kizárva. Mély keresésben sincs más.
+- `INTELAUDIO\FUNC_01&VEN_10EC&DEV_0257&SUBSYS_17AA2288` (így látszana az Intel SST-driver után): 26 sor pontosan ehhez a géphez, nyertes `Realtek - MEDIA - 6.0.9430.1` (2022-10-24). **Ugyanez a verzió az, amit a Lenovo Vantage feltett** (`Codec_9430.1\HDXLVSST.inf`).
+- A kettő közti láncszem a hangvezérlő, `PCI\VEN_8086&DEV_9DC8&SUBSYS_228617AA` (`IntcAudioBus.inf`): 19 csomag, 393 sor, mind kizárva; a legtöbb azért, mert az eszközre csak az osztálykódján illik (`pci\ven_8086&dev_9dc8&cc_040380`), a gép SUBSYS-e nincs a listában. Ez a 2026-09-21-i döntés (*„ne legyen felajánlva, ha nem ehhez a géphez való”*, Alps tapipad).
+
+**ELDÖNTVE (2026-12-23-án MEGÍRVA, lásd a következő szakaszt; explicit user decision, 2026-12-22 este: *„én azt akarom hogy mindig felmenjen minden driver, az hogy nem tud felmenni a hangdriver az nem elfogadható számomra”*).**
+
+- **A hiba:** a `catalog_supports_device` a csupasz `PCI\VEN&DEV` listát elfogadja, a nála SZŰKEBB `PCI\VEN&DEV&CC` listát viszont kizárja. A 2026-09-21-i szabály oka (Alps tapipad-csomag az Intel SMBus-vezérlőjén) jogos volt, de ott egy IDEGEN gyártó csomagja ült az Intel chipjén; a szabály az Intel saját csomagját is kizárja az Intel saját chipjéről.
+- **Mért bizonyíték, hogy az Intel így publikál:** ugyanebben a naplóban a WU is adott ilyen ajánlatot (`Intel(R) Corporation - System - 10.23.0.4880`, azonosítója `pci\ven_8086&dev_02c8&cc_040380`, másik gép hangvezérlője). Élőben a `…9DC8&SUBSYS_228617AA` kulcs 0 sort ad, a `…9DC8&CC_040380` és a `…9DC8` 25-25-öt, mind „Intel(R) Corporation - System”.
+- **Nem mért:** a laptop hangvezérlőjének `DEV_9DC8` azonosítója a naplóban NEM szerepel, a processzor-generációból (i5-8365U) következtettem; a csomagok INF-jét nem töltöttük le; hogy a szabály hány más eszközt érint, nem tudjuk (a 30 napos naplók már nincsenek a gépen).
+- **Terv:** (1) a csak osztálykódos egyezés maradjon kizárás, KIVÉVE, ha a csomag kiadója a chip gyártója (a `VEN_` és a csomag címe összetartozik); az Alps-teszt (`test_alps_csak_osztalykodon_illeszkedo_csomag_kizarva`) maradjon zöld. (2) Az Intel hangbusz-driver csak akkor menjen fel, ha a katalógusban van a gép saját SUBSYS-ére szóló `INTELAUDIO\…` kodek-driver, különben a hangkártya driver nélkül maradna (a Windows beépített hangdriverének INTELAUDIO-támogatását ellenőrizni kell). (3) Előbb mérni: a csomagok azonosító-listája, egy INF tartalma, és élő gépen, mit enged be még a lazítás.
+
+### 2026-12-23: az Intel hangbusz drivere bekerült a keresőbe - a saját osztálykód-szabályunk dobta ki
+
+**A mérés (élő katalógus, csak keresés).** A hangvezérlő-csomagok kiadója mindig „Intel(R) Corporation”, az azonosítói mindig `…&cc_0401` és `…&cc_040380` alakúak, csupasz `VEN&DEV` egyikben sincs:
+
+| hangvezérlő | generáció | csomag | ebből a régi szabály kizárta |
+|---|---|---|---|
+| `9D71` | 7–8. U | 2 | 2 |
+| `9DC8` | 8. U (Whiskey Lake) | 7 | 6 (a 7. csak más gépre) |
+| `02C8` | 10. U | 5 | 5 |
+| `A0C8` | 11. | 6 | 6 |
+| `51C8`, `51CA`, `7E28` | 12., 13., 14. | mind | mind |
+
+Vagyis a program 2026-09-21 óta egyetlen Intel laptopra sem ajánlhatta fel a katalógusból a hangbusz driverét.
+
+**Mit enged be a lazítás:** 36 gyakori chipen (xHCI, MEI, LPC, SMBus, ISH, DPTF, I2C, GPU, Wi-Fi, LAN, AMD, NVIDIA, ASMedia) csak az Intel hangbuszt és a Realtek saját kártyaolvasó-driverét (`PCI\VEN_10EC&DEV_522A&cc_ff00`; a Lenovo 20Q1-ben is ilyen van). A Synaptics, az AlpsAlpine és az ELAN csomagja az Intel SMBus-on (`A123`, `9D23`, `9C22`, `9DA3`) kizárva marad.
+
+**Egy valódi csomag kibontva** (10.23.0.4880, 308 677 575 bájt, 6 INF): `IntcAudioBus` (`PCI\VEN_8086&DEV_9DC8&CC_0401|CC_040380`, dekoráció `NTAMD64.10.0...16299`), `IntcOED` (`INTELAUDIO\DSP_CTLR_DEV_9DC8&VEN_8086&DEV_0222`), `IntcDMic` (a beépített mikrofon), `IntcSDW`, `IntcSST`, `DetectionVerificationDrv` (azonosító nélkül). A saját INF-vizsgálatunk: `CC_040380`-as vezérlőre jó, `CC_040300`-asra (asztali gép, DSP nélkül) nem. **A csomagban NINCS hangkártya-driver** - a szűkítés pedig csak 2 INF-et tett volna fel, a mikrofon kimaradt volna.
+
+**Miért kell a kapu:** a Windows 10 (19045) beépített `hdaudio.inf`-je csak `HDAUDIO\FUNC_01`-et ismer, INTELAUDIO-t egyetlen beépített INF sem. A busz cseréje után a kodek driver nélkül maradna, ha nincs a gépen `INTELAUDIO\`-ra szóló csomag.
+
+**Élő végpróba a kész kóddal** (valódi kereső + kapu, a Lenovo azonosítóival, szimulált eszközfával, telepítés nélkül): 38 mp, 10 keresés, 0 korlátozott; hangbusz `10.23.0.4880` [2020-12-03], Realtek `6.0.9430.1` [2022-10-24] (ugyanaz a verzió, amit a Vantage feltett), kijelzőhang `10.26.0.4` [2018-11-20].
+
+**Miért nem elég egymás után felrakni:** a kijelzőhang `IntcDAud.inf`-je a régi (HDAUDIO, 10.27.0.9) és az új buszon (INTELAUDIO, 10.26.0.4) valószínűleg ugyanazt az INF-nevet viseli (a régi csomagot nem bontottuk ki). Ha a busz újraindításra vár, a duplikátum-takarítás a még nem használt, régebbi újat törölné; ezért ilyenkor kimarad.
+
+**NEM mérve:** valódi laptopon a telepítés, a busz átkötése és a hang; a laptop vezérlőjének `DEV_9DC8` azonosítója (a processzorból következtetve); hogy az `INTELAUDIO\` kodeknek van-e `HDAUDIO\` kompatibilis azonosítója. A következő Lenovo-naplóban az `[AUDIOBUS]` sorokat kell nézni.
+
+Teszt: `tests/test_sst_1223.py` (34; a javítás nélküli kódon a 31 akkori tesztből 26 bukott).
+
+## 2026-12-23: a katalógus-döntés újraírása - a két garancia
+
+**Kiváltó ok (explicit user decision):** a Lenovo 20X4 hangdriverét a kereső nem találta volna meg (a saját osztálykód-szabálya dobta ki, lásd az előző szakaszt). A felhasználó: *„mindig minden esetben minden kapjon drivert ami csak tud … Nem feltétlenül az a célom, hogy mindig a legfrisebb drivereket kapja meg … ez elfogadhatatlan, ugyanúgy ahogy az is elfogadhatatlan, hogy … vagy nem talál hozzá drivert, vagy rossz drivert rak fel hozzá”*, és szabad kezet adott az újraíráshoz. Ebből a **két garancia**: (1) rászoruló eszköz mindig kap ajánlatot, ha van letölthető, hozzá való és meg nem bukott csomag; (2) bizonyítottan nem hozzá való csomag soha nem jelölt.
+
+**A régi döntés hibái** (a kód átolvasásából, mindegyikre teszt készült):
+
+- a szűkítő lépések egymás után futottak, és ha a legszűkebb kör minden sora kiesett, több ág `None`-nal tért vissza, a tágabb kör megnézése nélkül;
+- ha a nyertes letöltési linkje nem jött le, az eszköz némán kiesett;
+- a más Windowsra címkézett sorok végleg kiestek, pedig a címke mérten téved;
+- a részletlap-keret (24 + 40) után vizsgálatlan sor is nyerhetett;
+- ha a legfrissebb sorok mind Windows 11-re szóltak, nem mélyítettünk;
+- a telepítő cím-alapú vétója egy bizonyítottan ide való testvért is visszatartott;
+- egy `.exe` nyertes a tartalékokat is elvitte.
+
+Generált forgatókönyveken (`tests/catalog_stub.py`, a rászoruló eszközökre, ahol volt jó csomag) a régi kód 2149-ből 224-szer tért vissza üres kézzel, az új egyszer sem. **Ez szintetikus arány, nem terepi:** a generátor szándékosan sok rossz sort kever.
+
+**Miért született a „kiadó” szabály, és mi maradt belőle.** 2026-09-04 és 09-21, HP EliteDesk 800 G2: az AlpsAlpine ThinkPad-tapipad csomagja a gép Intel SMBus-vezérlőjére illett (`PCI\VEN_8086&DEV_A123&CC_0C05`), felment, „ThinkPad UltraNav driver” lett belőle, minden indításkor hibaablakkal és szellem HID-eszközökkel. A felhasználó akkor: *„ne legyen felajánlva ha nem ehhez a géphez való”*. A szabály minden osztálykódos egyezést kizárt, nem csak az SMBus-ét. 404 chip élő mérése: a csak osztálykódon illeszkedő, idegen kiadójú csomag kivétel nélkül SMBus-tapipad (Synaptics 6+1, ELAN 6, AlpsAlpine 3), a többi a chip saját gyártójáé. Ezért a tiltás csak az SMBus-ra (`&CC_0C05`) és a `DEV_` nélküli osztálykódra maradt, és ott sem érvényes, ha a chip gyártója adta ki.
+
+**Terepi bizonyíték rossz driverre a régi naplókban:** 2026-08-05/06 és 08-25 ThinkPad (`9DA3`, `9D23` SMBus: Synaptics 19.5.45.30, AlpsAlpine), 2026-08-13 HP EliteDesk 800 G2 (AlpsAlpine), 2026-08-31 ThinkPad „Huawei - Extension - 27.0.2.18”. Az Apple Boot Camp-csomagja négy augusztusi ThinkPad-láncban minden körben nyert az Intel USB 3.0 vezérlőn, és egyszer sem kötött rá. A 1451 naplózott döntésből 90-ben kiegészítő csomag nyert, ezek nagyrészt helyesek voltak; ezért a kiegészítő hátrébb kerül, nem esik ki.
+
+**Élő összevetés (a fejlesztői gép, HP EliteDesk 800 G2, 99 eszköz, mostani és „letörölt” állapotban, ugyanazokon a katalógus-sorokon):** 9 eltérés. Hétszer a régi semmit nem talált, az új igen (Intel iCLS Client, ME WMI Provider, DAL Host Interface: mind `SWC\` komponens; HP WSD-nyomtató). Kétszer a régi olyat adott, ami nem ide való: a HD Audio vezérlő (`PCI\VEN_8086&DEV_A170…CC_040300`) mind a 256 katalógus-sora `CC_0401`/`CC_040380` vezérlőé, a helyes drivere a Windows `hdaudbus.inf`-je. A régi motor kerete elfogyott, és vizsgálatlan sort ajánlott; az új első változata (120 lapos keret) ugyanezt tette volna 6 fölösleges letöltéssel, ezért nézi végig rászorulónál a teljes listát.
+
+**A részletlapok sebessége (élőben):** 4 szál 40 lap 9,9 mp; 8 szál 48 lap 6,5 mp; 16 szál 48 lap 3,8 mp; 0 üres, 0 korlátozott. A katalógus csak a KERESÉST korlátozza. **Hibaoldal:** egy részletlap-kérés néha 302-vel a `Thanks.aspx?id=190`-re fut, ami 200-as kóddal jön vissza; nincs rajta `id="scopedViewInline"`. Eddig „nincs azonosító-lista”-ként eltettük, most hibának számít és újrapróbáljuk.
+
+**A no-bind tár állapotból jött bejegyzései.** A `catalog_no_bind.json` a „felment, de az eszköz nem vette át” csomagot is végleg kizárta, és a következő fix ezt örökölte. Ez egybevág a felhasználó Dóra_PC-beszámolójával (*„csinaltam megegy 1 katt fixet … a masodik 1 katt fixnel nem talalta meg ujra a hang drivert”*); **hogy ott pontosan ez okozta-e, nem bizonyított** (a hamis „0 sor”-os gyorsítótár is ott volt, azt 2026-11-29-én vettük ki). A terepi tárakban ilyen bejegyzés: Realtek PCIe GbE #2, QCA9377, HD Audio eszköz.
+
+**A hibával leállt telepítés.** A lánc a tételt a telepítés ELŐTT „már próbáltuk”-nak jelöli, és csak a letöltésen bukottat engedte vissza; egy pnputil-hiba után az eszköz a lánc végéig kiesett, a zárás pedig ettől még hibátlant mondhatott. A meglévő naplókban ilyen pnputil-hiba nincs, a javítás megelőző.
+
+**Azonos című WU-csomagok.** A telepítés könyvelése cím szerint ment, egy lábon viszont több azonos című csomag is jöhet (Intel-komponensek): az egyik sikere a másik bukását is lezárta. Most az UpdateID a kulcs (`WuInstallLog`).
+
+**Ami NINCS mérve:** az új motor telepítéssel, valódi gépen még nem futott (a lánc, a kötés-ellenőrzés és az INF-vizsgálat kódja nem változott mögötte).
+
+Tesztek: `tests/test_search_guarantee_1223.py`, `tests/test_second_fix_1223.py`, `tests/test_wu_same_title_1223.py`, `tests/test_catalog_decision.py`.

@@ -188,12 +188,14 @@ class CatalogFuzzInvariants(unittest.TestCase):
                 continue
             dev_ids = {h.lower() for h in item['all_hwids']}
             bad = {r['guid'] for r in no_bind.get(_device_stem(item['pnp_id']), [])}
-            for g in [hit['cat_guid']] + [a[0] for a in hit['alt_candidates']]:
+            # A csomag címe is számít (2026-12-23): az osztálykódos egyezés csak a chip saját gyártójától jó.
+            for g, t in ([(hit['cat_guid'], hit['wu_title'].replace('MS Katalógus: ', ''))]
+                         + [(a[0], a[1]) for a in hit['alt_candidates']]):
                 s = sup.get(g)
                 # 2) MEGVIZSGÁLT és bizonyítottan nem ide való csomag sosem nyer és sosem
                 #    tartalék (a meg nem vizsgált testvér jelölt maradhat - nemtudás)
                 if g in queried and s is not None:
-                    self.assertTrue(catalog_supports_device(dev_ids, s)[0], (seed, g, s))
+                    self.assertTrue(catalog_supports_device(dev_ids, s, t)[0], (seed, g, s))
             # 3) ismerten rossz csomag sosem nyer
             self.assertNotIn(hit['cat_guid'], bad, seed)
             # 4) gyári driveren futó, hibátlan eszköznél sosem visszalépés

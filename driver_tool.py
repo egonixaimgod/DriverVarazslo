@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 467
+BUILD_NUMBER = 468
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -50,6 +50,7 @@ from app.common import (
 # amit ez a réteg megszüntetni hivatott).
 from app.prereq import log_environment, gui_blocker, install_dotnet_framework
 from app import overlay_core
+from app import vendorupd_core
 
 # MessageBox konstansok (a WinAPI MessageBoxW paraméterei) - a GUI-előfeltételek
 # ellenőrzése és a WebView2-telepítés is használja őket, ezért modul-szinten állnak.
@@ -223,6 +224,7 @@ if __name__ == "__main__":
             sys.exit(1)
         from app.cli.menu import run_cli_mode
         _overlay_cli = overlay_core.startup_notice_text(overlay_core.run_at_startup())
+        vendorupd_core.restore_unfinished(default_run)
         if _overlay_cli:
             print(_overlay_cli)
         run_cli_mode()
@@ -248,6 +250,8 @@ if __name__ == "__main__":
     # döntés ELŐTT (lásd app/overlay_core.py): 2026-12-05 óta csak a fix lábain és GPU-driver
     # nélkül állítja le a futó példányt; működő driverrel az Afterburner futhat mellette.
     overlay_core.run_at_startup()
+    # Félbemaradt fix után letiltva maradt Lenovo Vantage / Afterburner visszakapcsolása.
+    vendorupd_core.restore_unfinished(default_run)
 
     def global_exception_handler(exc_type, exc_value, exc_traceback):
         err_str = str(exc_value)

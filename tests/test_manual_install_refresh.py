@@ -55,17 +55,17 @@ class WuInstallItemsTest(unittest.TestCase):
             f'DLONE: 1/1 {t}\n', f'INSTONE: 1/1 {t}\n', f'OK: {t}\n', 'DONE: Sikeres=1, Sikertelen=0\n'])
         self.assertEqual((ok, fail), (1, 0))
         self.assertNotIn('már telepítettként látja', s.logs())
-        self.assertEqual(s._wu_ok_titles, {t})
+        self.assertEqual(s._wu_ok_keys, {GPU['update_id']})
 
     def test_unoffered_title_is_already(self):
         s, _ = _install([dict(GPU)], ['SKIP: Más csomag\n', 'EMPTY: Nem található egyező driver.\n'])
         self.assertIn('már telepítettként látja', s.logs())
-        self.assertEqual(s._wu_already_titles, {GPU['wu_title']})
+        self.assertEqual(s._wu_already_keys, {GPU['update_id']})
 
     def test_broken_script_claims_nothing(self):
         s, _ = _install([dict(GPU)], ['INIT: x\n'])
         self.assertNotIn('már telepítettként látja', s.logs())
-        self.assertEqual(s._wu_already_titles, set())
+        self.assertEqual(s._wu_already_keys, set())
 
     def test_report_marks_pool_and_emits_indices(self):
         quiet()
@@ -73,7 +73,7 @@ class WuInstallItemsTest(unittest.TestCase):
                                              {'name': 'Hang', 'url': 'u'}, {'name': 'NIC', 'url': 'v'})
         s = _S(lambda *a, **k: _res())
         s.hw_updates_pool = [wu_fail, wu_ok, cat_ok, cat_stuck]
-        s._wu_ok_titles, s._wu_already_titles = {GPU['wu_title']}, set()
+        s._wu_ok_keys, s._wu_already_keys = {GPU['update_id']}, set()
         s._catalog_item_states = {id(cat_ok): 'already'}
         s._report_hw_install_items([0, 1, 2, 3], [wu_fail, wu_ok])
         ev = [p for e, p in s.events if e == 'hw_install_result']

@@ -557,3 +557,15 @@ A `claude -c` újraindítás után a `ui-ux-pro-max` skill keresőjével (`--dom
 **Mérve:** a Segoe UI-nál 2,8%-kal szélesebb, ezért nincs `size-adjust` és nincs `word-spacing`. A számjegyei eltérő szélességűek (az `1` 398, a `4` 615 egység), a Segoe UI-é egyformák: a futó számlálók (`.mp-stat`, `.modal-time`, `#mp-pct`) ezért `tabular-nums`-ot kaptak. A Driver Keresés órája JetBrains Mono, ott nem kell.
 
 **Ellenőrizve:** ugyanaz a 14 képernyő 1186×773-on és 1920×1040-en, a Segoe UI-hoz mérve: 1186-on új levágás nincs, a már eddig is vágódó szövegek 4–25 px-szel rövidebbek. Az oldalsáv tartalma 819 → 809 px. A valódi pywebview-ablakban mindkét betű betöltődött. **NEM mérve:** a kész exe.
+
+## 2026-12-22: Beragadt sorok a közös kérdés-ablakban
+
+**Bejelentés (Lenovo, Build 467):** a „Napló törlése” kérdésben megjelent a fix Wi-Fi-s sora (*„bebugol vmi wifis checkbox”*). A napló nem volt meg, a hibát a kódból és teszttel állítottam elő.
+
+**Ok:** minden kérdés ugyanazt az ablakot használja. A fix-dialógus megnyitáskor három háttér-kérést indít (törlési előnézet, hálózat, bejelentkezés). A Mégse elrejtette a sorokat, de a kérések „érvényes-e még ez a megnyitás” száma (`delPreviewSeq`) csak új megnyitáskor nőtt. Ha a Mégse az elemzés vége előtt jött, a később befutó válasz `syncRebuildWifi()`-t hívott, ami újra kiírta a Wi-Fi-újraépítés sorát (Wi-Fin a jelölőnégyzetet, kábelen a magyarázó dobozt), és a következő kérdés azt örökölte. A sor ott csak látszott, a naplótörlésre nem hatott.
+
+**Ugyanez a hiba még két helyen:** (1) az aznap bekötött jelszó-figyelmeztetés (`mc-logon-warn`) Igen után is megjelenhetett; (2) visszafelé: a RAM TEST „Éjszakás” gombja (`mc-alt`) a bezárás után látható maradt, és a fix-dialógus nyitáskor nem rejtette el. Ott rányomva `ok='alt'` ment volna vissza, ami elindítja a fixet.
+
+**Javítás:** az `mcResetLayout` rejt el mindent (`MC_OPTIONAL_ROWS`), emeli a `delPreviewSeq`-et, és minden kérdés ezzel nyílik (a két szövegbekérő és a fix eddig nem hívta), a fix bezárása is ezt hívja a saját 18 soros másolata helyett.
+
+**Ellenőrizve:** `tests/confirm_leak_harness.js` a valódi függvényeken, késleltetett válaszokkal: a javítás nélküli kódon 12 hiba, a javítotton 0. Headless Chrome-ban a valódi oldalon: Mégse az elemzés alatt, válaszok, majd „Napló törlése”: csak a cím, a szöveg és a két gomb látszik; a fix újranyitva teljes. `node --check`, undefined-name scan (930 név, 0 találat). **NEM próbálva:** a kész exében, a Lenovón.

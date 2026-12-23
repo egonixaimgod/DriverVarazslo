@@ -14,13 +14,16 @@ import json
 import glob
 import traceback
 import queue
+from collections import Counter
 from app.common import _ps_quote, _app_data_dir
 from app import dupdrivers_core
+from app import storeapps_core
 from app import wusettings_core
+from app import audiobus_core
+from app import win32
 from app.wu_core import query_pnp_devices
-from app.wu_core import verify_failed_installs
+from app.wu_core import WuInstallLog
 from app.wu_core import WuProcessAborted
-from app.wu_core import catalog_supports_device
 from app.wu_core import wu_search_error_text
 from app.wu_core import _build_wu_install_ps
 from app.wu_core import _filter_wu_scan_devices
@@ -29,19 +32,16 @@ from app.wu_core import _iso_date_or_none
 from app.wu_core import _iter_process_lines
 from app.wu_core import _match_wu_updates_to_devices
 from app.wu_core import wu_match_target_device
-from app.wu_core import _parse_driver_version
-from app.wu_core import is_newer_release
 from app.wu_core import release_rank
 from app.wu_core import base_vendor_hwid
+from app.wu_core import catalog_query_key
+from app.wu_core import specific_compat_ids
 from app.wu_core import mark_generic_replace_candidates
 from app.wu_core import deep_catalog_candidates as wu_core_deep_candidates
 from app.wu_core import inf_package_applies
 from app.wu_core import inf_os_applicable
 from app.wu_core import host_os_signature
 from app.wu_core import select_applicable_infs
-from app.wu_core import unoffered_requested_titles
-from app.wu_core import is_specific_hwid
-from app.wu_core import driver_model_rank
 from app.wu_core import catalog_title_family
 from app.wu_core import package_family
 from app.wu_core import package_bound_to_device_family
@@ -54,6 +54,8 @@ from app.wu_core import FIRMWARE_CLASS_LABEL
 from app.wu_core import FIRMWARE_CLASS_WARNING
 from app.wu_core import no_source_is_actionable
 from app.wu_core import firmware_declared_port
+from app.catalogpick_core import (OS_MAS_PROCESSZOR, OS_MAS_WINDOWS, Picker,
+                                  is_addon, needs_driver, rank_tiers)
 from app.drivers_core import DELETE_DRIVER_TIMEOUT
 from app.drivers_core import INSTALL_DRIVER_TIMEOUT
 from app.common import CMD_TIMEOUT_RETURNCODE
@@ -71,6 +73,17 @@ _HOST_OS = host_os_signature()
 # egy régebbi kiadása (AMD GPIO 3.0.3.0) Win10-en is jó, csak az újabb (3.0.5.0) Win11-only.
 # A bejegyzés a Windows buildjét is hordozza: egy Win11-re frissített gépen elavul.
 NO_BIND_REASON_OS = 'más Windows-verzióra készült (INF TargetOSVersion)'
+
+
+
+def no_bind_is_fact(rec):
+    """TÉNY-e egy no-bind bejegyzés (az INF nem ismeri az eszközt / nem erre a Windowsra szól), vagy
+    csak az AKKORI állapotból jött („felment, de az eszköz nem vette át": épp jobb rangú driver volt
+    rajta)? Az utóbbi egy új fix tiszta lapján már nem áll: ott az eszköznek nincs drivere, és ez lehet
+    az egyetlen csomagja (2026-12-23). Csak a tény zár ki végleg."""
+    ok = rec.get('reason') or ''
+    return 'nem alkalmazható' in ok or ok == NO_BIND_REASON_OS
+
 
 # Eszközkezelő-hibakódok emberi olvasatban (a "Problémás eszközök" szekcióhoz).
 # Csak a gyakoriak - ismeretlen kódra általános szöveg megy.
@@ -143,12 +156,6 @@ PNP_ERROR_CODE_REMEDIES = {
 }
 
 
-# Azok a hibakódok, amiket egy driver (újra)telepítése helyrehozhat - a katalógus-kereső
-# ezeknél a kiadás-kaput "van-e bármi, ami megjavítja" értelemben alkalmazza (lásd
-# `_catalog_find_driver`, `err_now`). A 24/22/14/21/12 szándékosan nincs benne: ott a
-# teendő nem egy driver (kihúzott eszköz, letiltott eszköz, újraindítás, erőforrás).
-DRIVER_FIXABLE_ERROR_CODES = {1, 3, 10, 18, 19, 28, 31, 32, 37, 39, 43, 52}
-
 # A WUA-keresés (`_search_wu_api`) időkorlátja másodpercben.
 #
 # 300 -> 180 (2026-09-01, explicit user decision). MÉRVE ugyanabban a láncban (Dell
@@ -197,29 +204,7 @@ CATALOG_MAX_PAGES = 3
 # Size oszlopából jön, tehát a döntés LETÖLTÉS NÉLKÜL meghozható.
 CATALOG_FOREIGN_TRY_MAX_MB = 100
 
-# Hány jelölt részletlapját kérdezzük le az ALKALMAZHATÓSÁG letöltés előtti eldöntéséhez.
-# Egy lap 44-86 KB / ~2 mp (mérve), tehát néhány jelöltnél ez nagyságrendekkel olcsóbb egy
-# fölösleges letöltésnél (11 MB - 1,2 GB) - egy 25 soros holtversenynél viszont már 25
-# kérés lenne, ezért van felső korlát. A holtverseny amúgy is dátum szerint rendezett,
-# tehát az első néhány a releváns.
-#
-# 6 -> 12 (2026-09-03, terepen mérve): a HID billentyűzetre **12** azonos című, azonos
-# dátumú AlpsAlpine-jelölt jött, tehát a 6-os korláttal a szűrő KIMARADT, és a program
-# újra felajánlotta a bizonyítottan nem ide való csomagot. 12 lap ~24 mp - egy olyan
-# eszköznél, ahol enélkül minden szken újra felajánlana valamit, ez megéri.
-# 2026-09-20: 12 -> 24. A keret azóta az EGÉSZ eszközé (a szűrő három ágon fut, nem
-# egyen), és a kizárt csoportok testvér-mintavétele is ebből gazdálkodik. Mérve: a régi
-# 12 a fő ág + az általános kulcs ágának vizsgálatára is kevés volt, ezért a terepi
-# esetben a felajánlott csomag ellenőrizetlenül maradt.
-CATALOG_HWID_PROBE_MAX = 24
 CATALOG_SORT_QS = '&scol=DateComputed&sdir=desc'
-# Ennyi holtverseny-jelöltnél kérjük le a részletlapot a "Driver Model" mezőért
-# (letöltés előtti, pár KB-os alkalmasság-jelzés - lásd _catalog_driver_models). PONTOS
-# névegyezésnél azonnal megállunk, tehát a jó esetben ennél jóval kevesebb kérés fut. A
-# felső korlát azért kell, mert a holtverseny nagy is lehet (mérve: 45 sor a Realtek
-# NIC-re) - viszont bőven megéri: pár KB-os kérésekkel kerülünk el egy rossz, akár
-# 1,2 GB-os letöltést, és csak azoknál az eszközöknél fut, ahol tényleg telepítenénk.
-CATALOG_MODEL_PROBE_MAX = 10
 # ---------------------------------------------------------------------------
 # A KATALÓGUS-SOROK GYORSÍTÓTÁRA (2026-08-31, terepi mérésre)
 # ---------------------------------------------------------------------------
@@ -263,20 +248,6 @@ _CATALOG_ROWS_LOCK = threading.Lock()
 # rajta ilyen szekció) nem kerül a tárba: egy hálózati hiba különben tartósan "nem
 # eldönthető"-vé betonozná a csomagot - ugyanaz a szabály, mint a sor-gyorsítótárnál
 # ("hibás lekérdezést sosem teszünk el").
-# Hány TESTVÉR-GUID-ot ellenőrzünk egy kizárt (cím, dátum) csoportból (2026-09-20).
-#
-# A katalógus AZONOS cím + dátum + méret + OS-ág alatt is publikálhat eltérő
-# HWID-listájú változatot - élőben mérve a gép Realtek NIC-jén: 4 testvér-GUID, ebből
-# 2 tartalmazza a gép azonosítóját, 2 nem, és SEMMILYEN ingyenes jel (cím, dátum,
-# méret, sorszöveg) nem választja el őket. A teljes, GUID-szintű bizonyítás ára viszont
-# mérve 193 lekérdezés (~6,5 perc) EGYETLEN szkenre ezen a gépen, ami nem fér bele a
-# szken keretébe. A minta ezt a kockázatot csökkenti, a maradékot pedig az a szabály
-# fogja el, hogy a "nincs való csomag" állításhoz mintavétel NEM elég bizonyíték.
-CATALOG_HWID_SIBLING_PROBE = 3
-# A MINTÁN TÚLI testvér-bejegyzések bővített kerete ESZKÖZÖNKÉNT (2026-09-27). A mért
-# legnagyobb csoport 35 GUID volt (AMD PCI), tehát 40-be a gyakorlatban minden belefér;
-# a lekérdezés 4 szálon fut, és a lista 7 napig gyorsítótárazott (CATALOG_HWIDS_TTL).
-CATALOG_HWID_PROOF_EXTRA = 40
 # A mélyített második menet lapkorlátja (lásd `_catalog_find_driver`): 12 lap = 300 sor.
 # Mérve (2026-09-02): az általános kulcs 12 lapja 20,6 mp - de ez CSAK akkor fut, ha az
 # alapkörben minden jelölt kiesett, és csak Windows-alapdriveres/hibás eszközön.
@@ -608,8 +579,8 @@ def _nb_title(title):
     t = (title or '').strip()
     return t[len(_NB_TITLE_PREFIX):].strip() if t.lower().startswith(_NB_TITLE_PREFIX) else t
 # Ha az INF-vizsgálat elveti a nyertes csomagot, ennyi TARTALÉK jelöltet próbálunk még
-# (a nyertessel együtt ennyi letöltés lehet összesen). Csak azonos dátumú jelöltek
-# jönnek szóba, tehát a tartalék sosem lehet régebbi kiadás - lásd _catalog_find_driver.
+# (a nyertessel együtt ennyi letöltés lehet összesen). Hibátlan gyári driveren futó eszközé:
+# ott a tartalék is csak a telepítettnél újabb kiadás lehet (`catalogpick_core.rank_tiers`).
 CATALOG_MAX_CANDIDATES = 3
 # WINDOWS-ALAPDRIVEREN ülő eszköznél ennél többet is megpróbálunk, és ott RÉGEBBI kiadás
 # is szóba jön (explicit user decision, 2026-08-26: "az inbox drivernél jobb a régi driver
@@ -637,178 +608,6 @@ CATALOG_INBOX_FALLBACK_CANDIDATES = 6
 # egy 1,2 GB-osnál viszont a második után megállunk. Nem néma: a technikus látja, hogy
 # a program azért hagyta abba, mert elérte a letöltési korlátot.
 CATALOG_FALLBACK_MAX_BYTES = 2 * 1024 * 1024 * 1024
-
-
-class _CatalogProbe:
-    """4. LÉPÉS: LETÖLTÉS ELŐTTI ALKALMAZHATÓSÁG-ELLENŐRZÉS egy eszközre.
-
-    A katalógus-részletlap (`driverhwIDs` blokk) névszerint felsorolja, mely hardver-
-    azonosítókat támogat egy csomag - így a "más gépgyártó változata" eset LETÖLTÉS
-    NÉLKÜL eldönthető (2026-09-03, mérve: HP 6.0.1.8335 16 azonosító, a gépé benne;
-    GEN 6.0.9980.1 149 azonosító, a gépé nincs). Szabályok (CLAUDE.md, "A letöltés előtti
-    szűrő három vak ága"):
-      1. csak NEM ÜRES lista alapján zárunk ki (`None` = nem eldönthető -> marad);
-      2. ha a szűrés mindent kivágna, és volt nem eldönthető jelölt, nem szűrünk;
-      3. a kérés-keret az ESZKÖZÉ (`keret`), a már vizsgált csomag nem fogyaszt keretet;
-      4. dedup (cím, dátum) szerint, de a KIZÁRÁS csak a lekérdezett GUID-ra biztos -
-         a testvérekből mintát veszünk (2026-09-20: azonos cím alatt eltérő listák);
-      5. a "csak az osztálykódon illeszkedik" = kizárás (`catalog_supports_device`).
-
-    Az állapot (kizárt / kész GUID-ok, keret) a három hívási ág (fő lista, általános
-    kulcs, tartalékok) között KÖZÖS - ezért osztály, nem függvény."""
-
-    def __init__(self, owner, item, spec_by_guid, ssl_ctx):
-        self.owner = owner
-        self.item = item
-        self.spec_by_guid = spec_by_guid
-        self.ssl_ctx = ssl_ctx
-        self.dev_ids = {str(h).lower() for h in (item.get('all_hwids') or []) if h}
-        self.kizart = set()      # bizonyítottan kizárt GUID-ok
-        self.kesz = set()        # minden GUID, amire már van verdikt
-        self.csak_cc = {}        # {guid: az osztálykódos azonosító, ami a döntést hozta}
-        self.keret = CATALOG_HWID_PROBE_MAX
-        self.bizonyitas_keret = CATALOG_HWID_PROOF_EXTRA   # a mintán túli testvérekre
-
-    def _teljes_bizonyitas(self, testverek):
-        """A mintán túli testvérek részletlapja, PÁRHUZAMOSAN, a bővített keretből.
-        Visszatérés: [(sor, azonosító-lista|None, (támogatja, cc_id))] a megvizsgáltakra.
-        A lista a 7 napos `catalog_hwids.json`-ba kerül, tehát csak az első futás fizet."""
-        vizsgal = testverek[:max(0, self.bizonyitas_keret)]
-        if not vizsgal:
-            return []
-        self.bizonyitas_keret -= len(vizsgal)
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(4, len(vizsgal))) as ex:
-            listak = list(ex.map(lambda t: self.owner._catalog_supported_hwids(t[1], self.ssl_ctx), vizsgal))
-        out = [(t, ids, catalog_supports_device(self.dev_ids, ids)) for t, ids in zip(vizsgal, listak)]
-        illo = sum(1 for _t, ids, (jo, _c) in out if ids is not None and jo)
-        logging.info(f"[CATALOG] {self.item['name']}: a mintán túli {len(vizsgal)} testvér-bejegyzés is "
-                     f"megvizsgálva ({illo} illik)"
-                     + (f"; {len(testverek) - len(vizsgal)} a keret miatt kimaradt" if len(vizsgal) < len(testverek) else '')
-                     + ".")
-        return out
-
-    def filter(self, jeloltek, jelentsunk=False):
-        """Visszatérés: `(megtartott, mind_kizarva)`. A `mind_kizarva` csak akkor igaz, ha
-        MINDEN jelöltet megvizsgáltunk ÉS mindegyik listája kizárja az eszközt."""
-        item = self.item
-        if not self.dev_ids or not jeloltek:
-            return list(jeloltek), False
-        mintavetel = False
-        sorrend = sorted(jeloltek, key=lambda c: ((c[3] or ''), _parse_driver_version(c[2]) or ()),
-                         reverse=True)
-        sorrend.sort(key=lambda c: self.spec_by_guid.get(c[1], 99))
-        csoport = {}
-        for c in sorrend:
-            csoport.setdefault(((c[2] or '').strip().lower(), c[3] or ''), []).append(c)
-        mar_kizart = [c for c in sorrend if c[1] in self.kizart]
-        kepviselok = [tagok[0] for tagok in csoport.values()
-                      if tagok[0][1] not in self.kesz][:self.keret]
-        self.keret -= len(kepviselok)
-        if len(csoport) != len(sorrend):
-            logging.info(f"[CATALOG] {item['name']}: {len(sorrend)} katalógus-bejegyzés "
-                         f"{len(csoport)} tényleges csomagot takar (a katalógus egy csomagot "
-                         f"több GUID alatt publikál) - {len(kepviselok)} részletlapot kérdezünk le.")
-        illik, eldonthetetlen, kizart = [], [], []
-        for c in kepviselok:
-            tagok = csoport[((c[2] or '').strip().lower(), c[3] or '')]
-            tamogatott = self.owner._catalog_supported_hwids(c[1], self.ssl_ctx)
-            jo, cc_id = catalog_supports_device(self.dev_ids, tamogatott)
-            if tamogatott is None:
-                self.kesz.update(t[1] for t in tagok)
-                eldonthetetlen.extend(tagok)
-            elif jo:
-                self.kesz.update(t[1] for t in tagok)
-                illik.extend(tagok)
-            else:
-                self.kesz.add(c[1])
-                self.kizart.add(c[1])
-                if cc_id:
-                    self.csak_cc[c[1]] = cc_id
-                kizart_db, tal_illo = 1, False
-                testverek = [x for x in tagok if x[1] != c[1]]
-                minta = testverek[:CATALOG_HWID_SIBLING_PROBE]
-                for t in minta:
-                    if self.keret <= 0:
-                        break          # keret nélkül nem zárunk ki: jelölt marad
-                    self.keret -= 1
-                    t_ids = self.owner._catalog_supported_hwids(t[1], self.ssl_ctx)
-                    self.kesz.add(t[1])
-                    t_jo, t_cc = catalog_supports_device(self.dev_ids, t_ids)
-                    if t_ids is None:
-                        eldonthetetlen.append(t)
-                        tal_illo = True
-                    elif t_jo:
-                        illik.append(t)
-                        tal_illo = True
-                    else:
-                        self.kizart.add(t[1])
-                        if t_cc:
-                            self.csak_cc[t[1]] = t_cc
-                        kizart_db += 1
-                if tal_illo:
-                    logging.info(f"[CATALOG] {item['name']}: '{c[2][:50]}' KEVERT csoport - a "
-                                 f"katalógus azonos cím+dátum alatt eltérő változatokat publikál, "
-                                 f"ezért a testvéreit NEM zárjuk ki.")
-                else:
-                    # A MINTÁN TÚLI TESTVÉREK IS MEGVIZSGÁLVA (2026-09-27, explicit user
-                    # decision: "profi legyen"). Eddig a minta (3 testvér) egységes kizárása
-                    # átszállt a meg nem nézett testvérekre is - egy kevert csoportban így egy
-                    # IDE VALÓ változat csendben kieshetett (2026-09-20: azonos cím+dátum
-                    # alatt 4-ből 2 illett). Most a maradékot a bővített keretből
-                    # (`CATALOG_HWID_PROOF_EXTRA`) párhuzamosan megnézzük; csak ami arra
-                    # sem jut, arra marad a mintavételes verdikt (és azt a napló kimondja).
-                    # (a mintából a keret miatt kimaradt tagok is ide tartoznak)
-                    tobbi = [t for t in testverek if t[1] not in self.kesz]
-                    ellenorzott = self._teljes_bizonyitas(tobbi)
-                    for t, t_ids, (t_jo, t_cc) in ellenorzott:
-                        self.kesz.add(t[1])
-                        if t_ids is None:
-                            eldonthetetlen.append(t)
-                        elif t_jo:
-                            illik.append(t)
-                        else:
-                            self.kizart.add(t[1])
-                            if t_cc:
-                                self.csak_cc[t[1]] = t_cc
-                    meg_nem_nezett = [t for t in tobbi if t[1] not in self.kesz]
-                    self.kizart.update(t[1] for t in meg_nem_nezett)
-                    self.kesz.update(t[1] for t in meg_nem_nezett)
-                    kizart_db = 1 + sum(1 for t in testverek if t[1] in self.kizart)
-                    if meg_nem_nezett:
-                        mintavetel = True
-                kizart.append((c, len(tamogatott), kizart_db))
-        if kizart:
-            for (c, n, db) in kizart:
-                cc_id = self.csak_cc.get(c[1], '')
-                logging.info(f"[CATALOG] {item['name']}: '{c[2][:60]}' KIZÁRVA letöltés előtt - "
-                             + (f"a részletlap {n} támogatott azonosítója közül az eszközre CSAK "
-                                f"az OSZTÁLYKÓDJÁN illeszkedik ({cc_id}): a gyártó 'bármely ilyen "
-                                f"fajta eszközhöz' szánta, a gép SUBSYS-e nincs a listában"
-                                if cc_id else
-                                f"a részletlap {n} támogatott azonosítója közt nincs ott az eszközé")
-                             + (f" (a katalógusban {db} bejegyzés alatt)." if db > 1 else "."))
-            if jelentsunk:
-                # Csak a naplóba (2026-09-27): "nincs teendő" diagnosztika, lábanként
-                # ismétlődött a képernyőn.
-                n_bejegyzes = sum(db for _c, _n, db in kizart)
-                logging.info(f"[CATALOG] {item['name']}: {len(kizart)} katalógus-csomag kizárva "
-                             f"letöltés nélkül ({n_bejegyzes} katalógus-bejegyzés).")
-        # A `maradek` GUID-alapú: egy keret nélkül maradt testvérről semmit nem tudunk,
-        # tehát jelölt marad (a nemtudás sosem elvetés ok).
-        maradek = [c for c in sorrend if c[1] not in self.kesz]
-        szurt = illik + eldonthetetlen + maradek
-        if szurt:
-            return szurt, False
-        if eldonthetetlen or not (kizart or mar_kizart):
-            logging.info(f"[CATALOG] {item['name']}: a részletlapokból nem derült ki semmi - "
-                         f"a szűrést nem alkalmazzuk.")
-            return list(jeloltek), False
-        if mintavetel:
-            logging.info(f"[CATALOG] {item['name']}: a 'nincs való csomag' verdikt egy része "
-                         f"MINTAVÉTELEN alapul (csoportonként {CATALOG_HWID_SIBLING_PROBE} "
-                         f"testvér) - ha egy eszköz mégis kimaradna, itt kell keresni.")
-        return [], True
 
 
 class GuiHwScanMixin:
@@ -2099,6 +1898,10 @@ try {
                     'https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + guid,
                     headers={'User-Agent': 'Mozilla/5.0'})
                 html = urllib.request.urlopen(req, context=ssl_ctx, timeout=30).read().decode('utf-8', 'replace')
+                # A katalógus a hibaoldalát is 200-as válaszként adja (átirányítás a `Thanks.aspx`-re,
+                # mérve 2026-12-23): az nem adat, és eltéve a csomag az egész körre „nem tudjuk" lenne.
+                if 'id="scopedViewInline"' not in html:
+                    raise ValueError(f'hibaoldal jött a részletlap helyett ({len(html)} bájt)')
                 break
             except Exception as e:
                 logging.debug(f"[CATALOG] Részletlap nem jött le ({guid}, {probe + 1}/2): {e}")
@@ -2242,67 +2045,49 @@ try {
 
     def _catalog_download_url(self, guid, ssl_ctx, name=''):
         """A letöltési link feloldása egy katalógus-tétel GUID-jából (DownloadDialog).
-        Külön függvény, mert a holtverseny-tartalék (lásd _install_catalog_sync) is ezen
-        keresztül kéri le a KÖVETKEZŐ jelölt URL-jét, amikor az elsőt az INF-vizsgálat
-        elvetette. None, ha nem sikerült."""
+        A telepítő is ezen kéri a következő jelölt linkjét. `None` = a lap három próbára sem jött le
+        (hálózat), `''` = lejött, de nincs rajta link. A kettő nem ugyanaz (3. elv): az első után az
+        eszköz „nem ellenőrizhető", a második után a csomag nem tölthető le."""
         import urllib.request
         dl_body = f'updateIDs=[{{"size":0,"languages":"","uidInfo":"{guid}","updateID":"{guid}"}}]'
-        dl_req = urllib.request.Request(
-            'https://www.catalog.update.microsoft.com/DownloadDialog.aspx',
-            data=dl_body.encode('utf-8'),
-            headers={'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/x-www-form-urlencoded'})
-        try:
-            dl_html = urllib.request.urlopen(dl_req, context=ssl_ctx, timeout=30).read().decode('utf-8')
-        except Exception as e:
-            logging.debug(f"[CATALOG] DownloadDialog hiba ({name or guid}): {e}")
-            return None
-        cab_link = re.search(r'downloadInformation\[0\]\.files\[0\]\.url\s*=\s*[\"\']([^\"\']+)[\"\']', dl_html)
-        return cab_link.group(1) if cab_link else None
+        for proba in range(3):
+            if proba:
+                time.sleep(2 * proba)
+            dl_req = urllib.request.Request(
+                'https://www.catalog.update.microsoft.com/DownloadDialog.aspx',
+                data=dl_body.encode('utf-8'),
+                headers={'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/x-www-form-urlencoded'})
+            try:
+                dl_html = urllib.request.urlopen(dl_req, context=ssl_ctx, timeout=30).read().decode('utf-8')
+            except Exception as e:
+                logging.debug(f"[CATALOG] DownloadDialog hiba ({name or guid}, {proba + 1}/3): {e}")
+                continue
+            cab_link = re.search(r'downloadInformation\[0\]\.files\[0\]\.url\s*=\s*[\"\']([^\"\']+)[\"\']', dl_html)
+            return cab_link.group(1) if cab_link else ''
+        logging.warning(f"[CATALOG] {name or guid}: a letöltési link három próbára sem jött le.")
+        return None
 
-    @staticmethod
-    def _catalog_row_is_microsoft(title):
-        """Microsoft saját csomagja-e a katalógus-sor? A katalógusban a cím a
-        szolgáltató nevével kezdődik ("Realtek Semiconductor Corp. - MEDIA - ..."),
-        külön provider-oszlop nincs. Inbox driver cseréjénél egy Microsoft-csomag
-        nem hoz semmit (az van fent), ezért az ilyen sorokat kihagyjuk."""
-        return (title or '').strip().lower().startswith('microsoft')
+    # KATALÓGUS-DÖNTÉS: kulcsok -> sorok -> melyik csomag. A döntés maga az `app/catalogpick_core.py`-ban
+    # él (2026-12-23), itt csak a hálózat, a mélyítés és a link van.
 
-    # ==================================================================
-    # KATALÓGUS-DÖNTÉS - LÉPÉSEKRE BONTVA (2026-09-27)
-    # ==================================================================
-    #
-    # A `_catalog_find_driver` 2026-09-27-ig egyetlen ~1000 soros függvény volt, amiben a
-    # CLAUDE.md szerint is több generációnyi megoldás rétegződött egymásra - és az utóbbi
-    # hetek hibáinak nagy része pont abból jött, hogy egy szabály az egyik ágba bekerült, a
-    # másikba nem (az előszűrő a tartalék-ágakra, az OS-pontszám a nyertes-választásra, a
-    # törzs-kulcs a no-bind tárra). Most a döntés hét, egymás után futó, külön
-    # tesztelhető lépés:
-    #
-    #   1. `_catalog_query_keys`      mely hardver-azonosítókra kérdezünk
-    #   2. `_catalog_collect_rows`    a sorok összegyűjtése + melyik kulcs hozta
-    #   3. `_catalog_score_rows`      OS/architektúra-pontozás, gyári-csere szűkítés
-    #   4. `_CatalogProbe.filter`     letöltés előtti alkalmazhatóság (részletlap)
-    #   5. `_catalog_skip_known_bad`  a tartós no-bind tárban lévő csomagok
-    #   6. `_catalog_release_gate`    újabb-e, mint a telepített (a kivételekkel)
-    #   7. `_catalog_break_tie` + `_catalog_fallbacks`   holtverseny és tartalékok
-    #
-    # A szétbontás VISELKEDÉS-MEGŐRZŐ, és ezt nem kézzel ellenőriztük: egy
-    # differenciál-teszt 3000 generált forgatókönyvön (hibás kulcsok, OEM-változatok,
-    # osztálykódos listák, no-bind tár, holtversenyek) a régi és az új kódot
-    # összevetette, és 0 eltérést adott. A tesztkészlet a repóban: tests/.
-    # A mérési adatok és a "miért" a CLAUDE.md megfelelő szekcióiban élnek; itt a
-    # szabályok rövid indoklása áll, hivatkozással.
+    def _catalog_machine_maker(self):
+        """A gép gyártója (SMBIOS, a registryből), egyszer olvasva."""
+        nev = getattr(self, '_cat_machine_maker', None)
+        if nev is None:
+            nev = self._cat_machine_maker = win32.read_hardware_identity().get('SystemManufacturer') or ''
+        return nev
 
     @staticmethod
     def _catalog_query_keys(item):
         """1. LÉPÉS: a lekérdezendő hardver-azonosítók, SPECIFIKUS -> ÁLTALÁNOS sorrendben.
 
-        - Típuskóddal NEM kérdezünk (`is_specific_hwid`): egy `ACPI\\PNP0501` vagy
+        - Típuskóddal NEM kérdezünk (`catalog_query_key`): egy `ACPI\\PNP0501` vagy
           `USB\\ROOT_HUB30` kulcsra a katalógus bármely gyártó csomagját visszaadja
           (terepen: AMD-csomag egy Intel USB-hubra, LG-s egy COM-portra).
         - Legfeljebb 4 kulcs; a gyártó+eszköz TÖRZS (`base_vendor_hwid`) mindig köztük
           van, mert az eszköz saját listája sokszor csak SUBSYS-kötött azonosítókat ad,
           a gyártó friss csomagja viszont a törzsön van indexelve (mérve: ALC892).
+        - Ha a hardver-azonosítói között egy konkrét sincs, a kompatibilis azonosítóival kérdezünk.
         Visszatérés: (kulcsok, kihagyott_típuskódok)."""
         hwids, seen_hwid, generic_skipped = [], set(), []
         for h in ([item['id']] if item.get('id') else []) + list(item.get('all_hwids') or []):
@@ -2310,17 +2095,20 @@ try {
             if not h or hl in seen_hwid:
                 continue
             seen_hwid.add(hl)
-            if not is_specific_hwid(h):
+            kulcs = catalog_query_key(h)
+            if not kulcs:
                 generic_skipped.append(h)
-                continue
-            hwids.append(h)
+            elif kulcs.lower() not in {k.lower() for k in hwids}:
+                hwids.append(kulcs)
+        if not hwids:
+            hwids = [catalog_query_key(c) for c in specific_compat_ids(item)]
         if not hwids:
             return [], generic_skipped
         hwids = hwids[:4]
         # A törzs is átmegy a típuskód-vizsgálaton: egy típuskódos törzzsel ugyanúgy más
         # gyártó csomagját hoznánk be.
-        base = base_vendor_hwid(hwids[0] if hwids else '')
-        if base and is_specific_hwid(base) and base.lower() not in {h.lower() for h in hwids}:
+        base = base_vendor_hwid(hwids[0])
+        if base and catalog_query_key(base) and base.lower() not in {h.lower() for h in hwids}:
             hwids = hwids[:3] + [base]
         return hwids, generic_skipped
 
@@ -2367,390 +2155,132 @@ try {
                              f"soraiból születik, lehet hiányos.")
         return rows_by_guid, spec_by_guid, failed_keys, truncated
 
-    def _catalog_score_rows(self, item, rows_by_guid, replace_inbox):
-        """3. LÉPÉS: OS/architektúra-pontozás. `None` a valóban KIZÁRT sor (arm64 x64-en,
-        Win11-only Win10-en); ha MINDEN sor kizárt, a teljes lista marad (egy "rossz OS-ű"
-        driver is jobb lehet a semminél). Gyári-csere jelöltnél a Microsoft saját sorai
-        kiesnek (azok vannak fent). Visszatérés: [(pont, guid, cím, dátum)], vagy None,
-        ha gyári cserére nincs gyári sor."""
-        all_rows = [(g, t, row_l, d) for g, (t, row_l, d) in rows_by_guid.items()]
-        scored = [(sc, g, t, d) for (g, t, row_l, d) in all_rows
-                  if (sc := self._catalog_row_score(row_l)) is not None]
-        if not scored:
-            scored = [(0, g, t, d) for (g, t, _row_l, d) in all_rows]
-        if replace_inbox:
-            vendor_rows = [c for c in scored if not self._catalog_row_is_microsoft(c[2])]
-            if not vendor_rows:
-                logging.debug(f"[CATALOG] {item['name']}: csak Microsoft-csomag van a katalógusban, "
-                              f"a generikus csere értelmetlen - kihagyva.")
-                return None
-            scored = vendor_rows
-        return scored
-
-    @staticmethod
-    def _catalog_own_rows(item, hwids, scored, spec_by_guid):
-        """A GÉP SAJÁT `SUBSYS_`-KULCSÁRÓL VALÓ SOROK ELSŐBBSÉGE (2026-09-03, HP EliteDesk +
-        ALC221): ha a gyártó ehhez a konkrét géphez publikál csomagot, a nyertest azok közül
-        választjuk - egy általános kulcsról jött "frissebb" sor definíció szerint egy MÁSIK
-        gép változata. Hibakódos eszköznél nem szűkítünk (ott bármi jobb a semminél).
-        Visszatérés: (own_rows, pool)."""
-        own_specs = {i for i, h in enumerate(hwids[:4]) if 'SUBSYS_' in (h or '').upper()}
-        own_rows = ([c for c in scored if spec_by_guid.get(c[1], 99) in own_specs]
-                    if own_specs and not item.get('err_code') else [])
-        if own_rows and len(own_rows) != len(scored):
-            logging.info(f"[CATALOG] {item['name']}: a gyártó ehhez a géptípushoz "
-                         f"({[h for h in hwids[:4] if 'SUBSYS_' in (h or '').upper()][:1]}) "
-                         f"{len(own_rows)} csomagot publikál - a nyertest ezek közül "
-                         f"választjuk, a további {len(scored) - len(own_rows)} általános "
-                         f"sor más gépgyártók változata (tartaléknak megmaradnak).")
-        return own_rows, (own_rows or scored)
-
-    @staticmethod
-    def _catalog_skip_known_bad(item, cands, scored, spec_by_guid, bad_guids, probe=None):
-        """5. LÉPÉS: a tartós no-bind tárban lévő (korábban letöltött és az INF-vizsgálat
-        által elvetett) csomagok kihagyása - GUID szerint, és CSAK ha marad más jelölt.
-
-        Ha a legjobb jelöltek MIND ismerten rosszak, NEM adjuk fel, hanem lejjebb lépünk a
-        teljes `scored` halmazban (explicit user decision, 2026-09-03: "az a cél hogy
-        minden kaphon drivert"): legspecifikusabb kulcs -> jobb OS-pont -> frissebb dátum.
-        Visszatérés: az új jelölt-lista, vagy None, ha tényleg minden sor megbukott."""
-        if not bad_guids:
-            return cands
-        usable = [c for c in cands if c[1] not in bad_guids]
-        if usable and len(usable) != len(cands):
-            logging.debug(f"[CATALOG] {item['name']}: {len(cands) - len(usable)} jelölt kihagyva "
-                          f"(korábban letöltöttük, és nem erre az eszközre való volt).")
-            return usable
-        if usable:
-            return cands
-        fallback = [c for c in scored if c[1] not in bad_guids]
-        # AZ ELŐSZŰRŐ ERRE AZ ÁGRA IS FUT (2026-09-27, a repó fuzz-tesztje fogta meg): a
-        # lejjebb lépés a TELJES `scored`-ból épül, tehát a letöltés előtt bizonyítottan
-        # kizárt (más gépre szabott) csomagok is visszajöttek jelöltnek - ugyanaz a
-        # hibaosztály, mint a 2026-09-20-i "három vak ág".
-        if probe is not None and fallback:
-            fallback = [c for c in fallback if c[1] not in probe.kizart]
-            fallback, _ = probe.filter(fallback)
-        if not fallback:
-            logging.info(f"[CATALOG] {item['name']}: MINDEN katalógus-sor korábban "
-                         f"megbukott ezen az eszközön - nincs mit felajánlani.")
-            return None
-        fallback.sort(key=lambda c: (c[3] or ''), reverse=True)
-        fallback.sort(key=lambda c: c[0], reverse=True)
-        fallback.sort(key=lambda c: spec_by_guid.get(c[1], 99))
-        logging.info(f"[CATALOG] {item['name']}: a legjobb pontszámú jelöltek MIND "
-                     f"korábban megbukottak - lejjebb lépünk a pontszámban, hogy az "
-                     f"eszköz mégis kapjon esélyt. Új jelöltek: {len(fallback)} db, "
-                     f"első: '{fallback[0][2][:60]}' [{fallback[0][3] or '?'}]")
-        return fallback
-
-    @staticmethod
-    def _catalog_order(cands):
-        """A jelöltek sorrendje: DÁTUM -> OS-illeszkedés -> verzió (a projekt egységes
-        "melyik az újabb" szabálya: a verzió-sémák összehasonlíthatatlanok - mérve a
-        Realtek NIC-en 1168.19.704.2024 [2024] vs 10.79.50.1003 [2025])."""
-        return sorted(cands, key=lambda c: ((c[3] or ''), c[0], _parse_driver_version(c[2]) or ()),
-                      reverse=True)
-
-    def _catalog_release_gate(self, item, inst, cands, ordered, own_rows, scored, rows_by_guid,
-                              bad_guids, probe, replace_inbox, err_now):
-        """6. LÉPÉS: KIADÁS-KAPU - érdemes-e felajánlani a nyertest a telepítetthez képest.
-
-        Visszatérés: (cands, ordered, best) - a kapu az általános kulcs sorai közül is
-        választhat új nyertest -, vagy None, ha nincs ajánlat. Az ágak:
-          - gyári-csere jelölt: verzió-összevetés NÉLKÜL (az inbox verzió a Windows buildje);
-          - hibakódos eszköz inbox driveren: verzió-összevetés nélkül (bármi jobb a semminél);
-          - egyéb inbox-eszköz: a régi VERZIÓ-kapu (az inbox dátuma a Windowsé, a dátum-
-            szabály itt csendben generikus->gyári cserét csinálna HID/egér eszközökön);
-          - gyári driveren: `is_newer_release` (DÁTUM dönt), és ha a gép saját kulcsán
-            nincs újabb, az általános kulcs kipróbálatlan sorait is megnézzük (explicit
-            user decision, 2026-09-03: "nem akarom h feladja a program"), méret-korláttal;
-            hibakódos eszköznél a vele AZONOS kiadás is javítás (újratelepítés)."""
-        best = ordered[0]
-        _bs, best_id, best_title, best_date = best
-        best_ver = _parse_driver_version(best_title)
-        inst_ver_str = inst.get('version', '')
-        inst_ver = _parse_driver_version(inst_ver_str)
-        if replace_inbox:
-            logging.info(f"[CATALOG] Generikus -> gyári csere jelölt: {item['name']} "
-                         f"(most: {inst.get('provider') or '?'} {inst_ver_str} / {inst.get('inf') or '?'}) -> '{best_title}'")
-            return cands, ordered, best
-        if err_now and _is_inbox_driver(inst):
-            logging.info(f"[CATALOG] Hibakódos ({item.get('err_code')}) eszköz a Windows "
-                         f"alapdriverén - a gyári csomagot verzió-összevetés nélkül felajánljuk: "
-                         f"{item['name']} (most: {inst.get('inf') or '?'} {inst_ver_str}) -> '{best_title}'")
-            return cands, ordered, best
-        if _is_inbox_driver(inst):
-            if best_ver is not None and inst_ver is not None and best_ver <= inst_ver:
-                logging.debug(f"[CATALOG] Kihagyva (Windows-alapdriveren fut, nem gyári-csere jelölt; "
-                              f"telepített {inst_ver_str} >= katalógus '{best_title}'): {item['name']}")
-                return None
-            return cands, ordered, best
-        newer = is_newer_release(best_date, best_title, inst.get('date'), inst_ver_str)
-        if newer is False and own_rows and len(own_rows) != len(scored):
-            alt_pool = [c for c in scored if c[1] not in bad_guids]
-            nagyok = [c for c in alt_pool
-                      if (self._catalog_row_size_mb(rows_by_guid.get(c[1], ('', '', ''))[1])
-                          or 0) > CATALOG_FOREIGN_TRY_MAX_MB]
-            if nagyok:
-                logging.info(f"[CATALOG] {item['name']}: {len(nagyok)} idegen-gyártós jelölt "
-                             f"kihagyva méret miatt (> {CATALOG_FOREIGN_TRY_MAX_MB} MB) - a gép "
-                             f"saját kulcsán már a legfrissebb csomag van, egy ekkora letöltés "
-                             f"nem éri meg a próbát.")
-                alt_pool = [c for c in alt_pool if c not in nagyok]
-            # AZ ELŐSZŰRŐ ERRE AZ ÁGRA IS FUT (2026-09-20): ide érkeznek az általános kulcs
-            # idegen gyártós sorai, AMIKÉRT AZ ELŐSZŰRŐ ÍRÓDOTT.
-            alt_pool, _ = probe.filter(alt_pool)
-            if alt_pool:
-                alt_cands = [c for c in alt_pool if c[0] >= 1] or list(alt_pool)
-                alt_cands.sort(key=lambda c: ((c[3] or ''), c[0], _parse_driver_version(c[2]) or ()),
-                               reverse=True)
-                a_bs, a_id, a_title, a_date = alt_cands[0]
-                if is_newer_release(a_date, a_title, inst.get('date'), inst_ver_str) is not False:
-                    logging.info(
-                        f"[CATALOG] {item['name']}: a gép saját kulcsán nincs újabb "
-                        f"('{best_title}' [{best_date or '?'}] <= telepített {inst_ver_str}), "
-                        f"de az általános kulcson MÉG VAN kipróbálatlan sor - nem adjuk fel, "
-                        f"azt ajánljuk: '{a_title}' [{a_date or '?'}]. Ha az INF-vizsgálat "
-                        f"elveti, a no-bind tár megjegyzi, és a kör magától fogy el.")
-                    # Az `ordered` IS az új jelöltekből (2026-09-27, a szétbontás közben
-                    # derült ki): a régi kód itt csak a `cands`-ot cserélte, a holtverseny-
-                    # döntő viszont a RÉGI, saját-kulcsos sorrendből dolgozott tovább -
-                    # vagyis az új nyertes "holtverseny-társai" a régi listából jöttek, és
-                    # egy Driver Model-egyezés akár egy ott maradt, NEM ÚJABB régi sort is
-                    # visszatehetett nyertesnek (amit a kiadás-kapu épp elutasított).
-                    return alt_cands, alt_cands, alt_cands[0]
-        if newer is False and err_now:
-            logging.info(f"[CATALOG] Hibakódos ({item.get('err_code')}) eszköz - a csomag nem "
-                         f"újabb a telepítettnél, de a driver ÚJRAtelepítése a javítás, ezért "
-                         f"felajánljuk: {item['name']} - telepített {inst_ver_str} "
-                         f"[{inst.get('date') or '?'}] -> '{best_title}' [{best_date or '?'}]")
-        elif newer is False:
-            logging.debug(f"[CATALOG] Kihagyva (nem újabb kiadás - telepített {inst_ver_str} "
-                          f"[{inst.get('date') or '?'}] vs katalógus '{best_title}' [{best_date or '?'}]): {item['name']}")
-            return None
-        if newer is None:
-            logging.info(f"[CATALOG] Nem eldönthető, melyik újabb (telepített {inst_ver_str} "
-                         f"[{inst.get('date') or '?'}] vs '{best_title}' [{best_date or '?'}]) - felajánljuk: {item['name']}")
-        elif best_ver is not None and inst_ver is not None and best_ver <= inst_ver:
-            logging.info(f"[CATALOG] Dátum szerint ÚJABB, verzió szerint nem - a dátum dönt: "
-                         f"{item['name']} - telepített {inst_ver_str} [{inst.get('date') or '?'}] "
-                         f"-> '{best_title}' [{best_date or '?'}]")
-        return cands, ordered, best
-
-    def _catalog_break_tie(self, item, ordered, best, ssl_ctx):
-        """7/a. LÉPÉS: az AZONOS DÁTUMÚ jelöltek közül a részletlap `Driver Model` mezője
-        dönt (az egyetlen letöltés előtti jel, hogy melyik holtverseny-sor szól ehhez a
-        géphez - 2026-08-05, NVIDIA 10-es holtverseny). Csomagonként EGY lekérdezés (a
-        katalógus egy csomagot több tucat GUID alatt publikál), pontos egyezésnél megáll.
-        Visszatérés: (best, azonos dátumú tartalékok [(guid, cím, dátum)])."""
-        _bs, best_id, best_title, best_date = best
-        tie = [c for c in ordered if (c[3] or '') == (best_date or '')]
-        if len(tie) <= 1:
-            return best, []
-        cim_szerint = {}
-        for c in tie:
-            cim_szerint.setdefault((c[2] or '').strip().lower(), []).append(c)
-        if len(cim_szerint) != len(tie):
-            logging.debug(f"[CATALOG] {item['name']}: {len(tie)} holtverseny-sor "
-                          f"{len(cim_szerint)} tényleges csomag - csomagonként egy "
-                          f"'Driver Model' lekérdezés.")
-        ranked = []
-        for tagok in list(cim_szerint.values())[:CATALOG_MODEL_PROBE_MAX]:
-            cand = tagok[0]
-            rank = driver_model_rank(item['name'], self._catalog_driver_models(cand[1], ssl_ctx))
-            ranked.extend((rank, t) for t in tagok)
-            if rank >= 2:
-                break
-        probed = {c[1] for _r, c in ranked}
-        ranked += [(0, c) for c in tie if c[1] not in probed]
-        ranked.sort(key=lambda r: (r[0], _parse_driver_version(r[1][2]) or ()), reverse=True)
-        if ranked[0][0] > 0 and ranked[0][1][1] != best_id:
-            logging.info(f"[CATALOG] Holtverseny eldöntve a részletlap alapján: {item['name']} - "
-                         f"'{ranked[0][1][2]}' (a támogatott eszközök közt szerepel), "
-                         f"a korábbi vak választás helyett '{best_title}'.")
-            best = ranked[0][1]
-            _bs, best_id, best_title, best_date = best
-        elif ranked[0][0] == 0:
-            logging.debug(f"[CATALOG] {item['name']}: {len(tie)} holtverseny-jelölt, de a "
-                          f"részletlapok 'Driver Model' mezője egyiknél sem mond semmit - "
-                          f"marad a dátum/verzió szerinti sorrend.")
-        # Csomagonként EGY tartalék (a testvér-GUID-ok ne vegyék el a helyet).
-        alts, alt_cimek = [], set()
-        for _r, c in ranked:
-            cim = (c[2] or '').strip().lower()
-            if c[1] == best_id or cim in alt_cimek or cim == (best_title or '').strip().lower():
-                continue
-            alt_cimek.add(cim)
-            alts.append((c[1], c[2], c[3]))
-            if len(alts) >= CATALOG_MAX_CANDIDATES - 1:
-                break
-        return best, alts
-
-    @staticmethod
-    def _catalog_add_fallbacks(item, inst, best, alts, scored, spec_by_guid, probe):
-        """7/b. LÉPÉS: tartalék-jelöltek a legSPECIFIKUSABB kulcs felől, csomagonként egy.
-
-        - Windows-alapdriveres eszköznél RÉGEBBI kiadás is jelölt (explicit user decision,
-          2026-08-26: "a semminél, az inbox drivernél jobb a régi driver milliószor"),
-          legfeljebb `CATALOG_INBOX_FALLBACK_CANDIDATES` csomag - a tartalék-készlet a
-          TELJES `scored` (a 0-3 OS-pont csak preferencia, 2026-09-01).
-        - Gyári driveren futó eszköznél csak a kiadás-kapun átmenő (nem régebbi) sorok
-          (2026-09-03: "felrakom, működik, mégis újra felajánlja").
-        Mindkét ágon lefut az előszűrő (2026-09-20). Visszatérés: a bővített tartalék-lista."""
-        best_id, best_title = best[1], best[2]
-        have = {best_id} | {a[0] for a in alts}
-        # DRIVER NÉLKÜLI eszköz (2026-09-28, terepen, Build 344): eddig "gyári driveren fut"
-        # bánásmódot kapott (`_is_inbox_driver({})` hamis), vagyis csak 1 tartalékot és csak
-        # "újabb" kiadást - egy drivertelen eszköznél viszont BÁRMELY ide való gyári csomag
-        # nyereség, pont mint a Windows-alapdrivernél (mérve: az AMD GPIO-nál a Win11-only
-        # 3.0.5.0 után a 3.0.3.0 Win10-en is jó lett volna).
-        no_driver = not (inst.get('inf') or inst.get('version'))
-        inbox = _is_inbox_driver(inst) or no_driver
-        extra = [c for c in scored if c[1] not in have and c[1] not in probe.kizart
-                 and (inbox or is_newer_release(c[3], c[2], inst.get('date'),
-                                                inst.get('version')) is not False)]
-        extra, _ = probe.filter(extra)
-        extra.sort(key=lambda c: (c[3] or ''), reverse=True)
-        extra.sort(key=lambda c: c[0], reverse=True)
-        extra.sort(key=lambda c: spec_by_guid.get(c[1], 99))
-        room = max(0, (CATALOG_INBOX_FALLBACK_CANDIDATES if inbox else CATALOG_MAX_CANDIDATES)
-                   - 1 - len(alts))
-        if not room:
-            return alts
-        hasznalt = {(t or '').strip().lower() for _g, t, _d in alts}
-        hasznalt.add((best_title or '').strip().lower())
-        uj = []
-        for c in extra:
-            cim = (c[2] or '').strip().lower()
-            if cim in hasznalt:
-                continue
-            hasznalt.add(cim)
-            uj.append((c[1], c[2], c[3]))
-            if len(uj) >= room:
-                break
-        if uj:
-            if no_driver:
-                logging.info(f"[CATALOG] {item['name']}: az eszköznek NINCS drivere, ezért RÉGEBBI kiadások "
-                             f"is tartalékba kerülnek ({len(uj)} db, a legspecifikusabb kulcs "
-                             f"felől) - bármely ide való gyári csomag jobb a semminél. Első "
-                             f"tartalék: '{uj[0][1][:60]}' [{uj[0][2] or '?'}]")
-            elif inbox:
-                logging.info(f"[CATALOG] {item['name']}: Windows-alapdriveren fut, ezért RÉGEBBI kiadások "
-                             f"is tartalékba kerülnek ({len(uj)} db, a legspecifikusabb kulcs "
-                             f"felől) - egy régi gyári driver jobb a generikusnál. Első tartalék: "
-                             f"'{uj[0][1][:60]}' [{uj[0][2] or '?'}]")
-            else:
-                logging.info(f"[CATALOG] {item['name']}: gyári driveren fut, tartalékok a "
-                             f"LEGSPECIFIKUSABB kulcs felől ({len(uj)} db, csak "
-                             f"újabb kiadások) - e nélkül egy már felrakott gyári driver "
-                             f"mellett örökre a rossz gyártójú csomagot ajánlanánk. "
-                             f"Első tartalék: '{uj[0][1][:60]}' [{uj[0][2] or '?'}]")
-        return alts + uj
-
     def _catalog_find_driver(self, item, installed_info, ssl_ctx, known_no_bind=None, _melyites=False):
-        """Egy eszköz legjobb katalógus-találatának felkutatása - a hét lépés sorban
-        (lásd a fenti blokk-kommentet). Visszatérés: pool-elem dict vagy None.
+        """Egy eszköz katalógus-találata. Visszatérés: pool-elem dict vagy None.
 
         known_no_bind: {eszköz-törzs: [korábban megbukott csomagok rekordjai]} - a tartós
         no-bind tárból, EGYSZER beolvasva a hívóban (nem szálanként/eszközönként).
 
-        MÉLYÍTETT MÁSODIK MENET (2026-09-27, explicit user decision: "profi legyen"): ha
-        egy Windows-alapdriveres / driver nélküli / hibakódos eszköznél MINDEN megvizsgált
-        jelölt kiesik (a gyártó listája szerint nem ide való, vagy korábban megbukott), és
-        valamelyik kulcson a katalógusban TÖBB sor van, mint amennyit lehoztunk, egyszer
-        újra döntünk `CATALOG_DEEPEN_PAGES` lapig. Csak itt van értelme: ezeknél egy
-        RÉGEBBI gyári kiadás is jó (explicit user decision, 2026-08-26), gyári driveren
-        futó eszköznél viszont a régebbi sort a kiadás-kapu úgyis elutasítaná."""
+        A menet: `rank_tiers` sorrendbe teszi a sorokat, a `Picker` ebben a sorrendben megnézi, melyik
+        csomag nevezi meg az eszközt, és az első letölthető a nyertes, a többi a tartalék. RÁSZORULÓ
+        eszköznél (`needs_driver`) MÉLYÍTÜNK, mielőtt üres kézzel vagy bizonytalan csomaggal térnénk
+        vissza: ha a katalógusban több sor van, mint amennyit lehoztunk, egyszer újra döntünk
+        `CATALOG_DEEPEN_PAGES` lapig (a lapok a legfrissebbel kezdődnek; ha azok mind más gépre vagy
+        újabb Windowsra szólnak, a jó csomag a régebbiek között van)."""
         hwids, generic_skipped = self._catalog_query_keys(item)
         if not hwids:
             logging.debug(f"[CATALOG] Kihagyva (csak típuskódos azonosítói vannak, "
                           f"azokra bármely gyártó csomagja illeszkedne): {item['name']} {generic_skipped}")
             return None
         inst = (installed_info or {}).get((item.get('pnp_id') or '').upper()) or {}
-        replace_inbox = bool(item.get('generic_ok')) and _is_inbox_driver(inst)
-        # Hibakódos-e most az eszköz - CSAK a driverrel javítható kódok (a 24/22/14/21/12
-        # nem driver-hiba, azokra egy csomag nem köthet rá).
-        err_now = int(item.get('err_code') or 0) in DRIVER_FIXABLE_ERROR_CODES
+        inbox, raszorulo = _is_inbox_driver(inst), needs_driver(item, inst)
 
         rows_by_guid, spec_by_guid, _failed, truncated = self._catalog_collect_rows(
-            item, hwids, _is_inbox_driver(inst), ssl_ctx, melyites=_melyites)
-        if not rows_by_guid:
-            return None
+            item, hwids, inbox, ssl_ctx, melyites=_melyites)
 
         def _melyebben(ok):
             """A mélyített második menet, ha van értelme (lásd a docstringet)."""
-            if _melyites or not truncated:
-                return None
-            if inst.get('inf') and not _is_inbox_driver(inst) and not err_now:
+            if _melyites or not truncated or not raszorulo:
                 return None
             logging.info(f"[CATALOG] {item['name']}: {ok} - a katalógusban több sor van, mint "
                          f"amennyit lehoztunk ({truncated}), ezért mélyebben ({CATALOG_DEEPEN_PAGES} "
-                         f"lapig) újra keresünk, mielőtt kimondanánk, hogy nincs hozzá csomag.")
+                         f"lapig) újra keresünk.")
             return self._catalog_find_driver(item, installed_info, ssl_ctx, known_no_bind, _melyites=True)
-        scored = self._catalog_score_rows(item, rows_by_guid, replace_inbox)
-        if scored is None:
+
+        if rows_by_guid and item.get('only_class'):
+            # A hangkártya kodekjéhez (audiobus_core.twin_item) csak valódi hangdriver jó: egy
+            # Extension/SoftwareComponent csomag önmagában nem ad hangot.
+            minta = re.compile(rf"\b{re.escape(item['only_class'])}\b", re.IGNORECASE)
+            szukitett = {g: v for g, v in rows_by_guid.items() if minta.search(v[0] or '')}
+            logging.info(f"[CATALOG] {item['name']}: {len(szukitett)}/{len(rows_by_guid)} sor "
+                         f"{item['only_class']}-osztályú, csak azok jöhetnek szóba.")
+            rows_by_guid = szukitett
+            if not rows_by_guid:
+                return _melyebben(f"nincs {item['only_class']}-osztályú csomag a lehozott sorok között")
+        if not rows_by_guid:
             return None
-        own_rows, pool = self._catalog_own_rows(item, hwids, scored, spec_by_guid)
-        best_score = max(s for s, _g, _t, _d in pool)
-        # A KLIENS-sorok (pont >= 1) mind jelöltek - a pontszám SORREND, nem kapu
-        # (2026-09-26: egy régi "windows 11" sor kizárta a frissebb "win10 and later"-t).
-        cands = [c for c in pool if c[0] >= 1] or list(pool)
 
-        probe = _CatalogProbe(self, item, spec_by_guid, ssl_ctx)
-        cands, mind_kizarva = probe.filter(cands, jelentsunk=True)
-        if mind_kizarva:
-            # Csak a naplóba (2026-09-21): ez "nincs teendő" diagnosztika, nem teendő.
-            logging.info(f"[CATALOG] {item['name']}: MINDEN megvizsgált jelölt kizárja ezt az "
-                         f"eszközt a saját támogatott-azonosító listájával - nincs való csomag, "
-                         f"nem ajánljuk fel.")
-            return _melyebben('minden megvizsgált jelölt más gépre szabott')
+        def _pont(szoveg):
+            p = self._catalog_row_score(szoveg)
+            return p if p is not None else (OS_MAS_PROCESSZOR if 'arm64' in szoveg else OS_MAS_WINDOWS)
+        sorok = [(_pont(szoveg), g, t, d) for g, (t, szoveg, d) in rows_by_guid.items()]
+        sajat_kulcs = {i for i, h in enumerate(hwids) if 'SUBSYS_' in h.upper()}
+        # Ugyanabban a láncban a „nem vette át" is kizár (különben minden lábon újra letöltenénk);
+        # máskor csak a bizonyítottan nem ide való, a többi a sor végére kerül (`no_bind_is_fact`).
+        lancban, bad_guids, kesobb = self._catalog_chain_mode(), set(), set()
+        for rec in (known_no_bind or {}).get(_device_stem(item.get('pnp_id'))) or []:
+            if rec.get('guid'):
+                (bad_guids if lancban or no_bind_is_fact(rec) else kesobb).add(rec['guid'])
+        szintek = rank_tiers(
+            item, inst, sorok, {g for g in rows_by_guid if spec_by_guid.get(g, 99) in sajat_kulcs},
+            self._catalog_machine_maker(), bad_guids,
+            lambda g: (self._catalog_row_size_mb(rows_by_guid[g][1]) or 0) <= CATALOG_FOREIGN_TRY_MAX_MB,
+            kesobb)
+        if not szintek:
+            return _melyebben('egy lehozott sor sem jelölt')
 
-        bad_guids = {rec.get('guid') for rec in
-                     ((known_no_bind or {}).get(_device_stem(item.get('pnp_id'))) or [])
-                     if rec.get('guid')}
-        cands = self._catalog_skip_known_bad(item, cands, scored, spec_by_guid, bad_guids, probe)
-        if cands is None:
-            return _melyebben('minden jelölt korábban megbukott')
-
-        ordered = self._catalog_order(cands)
-        best = ordered[0]
-        rivals = ', '.join(f"{t[:40]}|{d or '?'}" for _s, _g, t, d in
-                           sorted(cands, key=lambda c: (c[3] or ''), reverse=True)[1:4])
-        logging.info(f"[CATALOG] Döntés: {item['name']} - {len(rows_by_guid)} sor / {len(hwids[:4])} HWID, "
-                     f"legjobb pont={best_score}, {len(cands)} holtverseny -> NYERTES: '{best[2]}' "
-                     f"[{best[3] or '?'}] v={_parse_driver_version(best[2])}"
-                     + (f" | közeli: {rivals}" if rivals else ""))
-
-        gate = self._catalog_release_gate(item, inst, cands, ordered, own_rows, scored,
-                                          rows_by_guid, bad_guids, probe, replace_inbox, err_now)
-        if gate is None:
-            return None
-        cands, ordered, best = gate
-        best, alts = self._catalog_break_tie(item, ordered, best, ssl_ctx)
-        alts = self._catalog_add_fallbacks(item, inst, best, alts, scored, spec_by_guid, probe)
-
-        # A "NEM EHHEZ A GÉPHEZ VALÓ" csomag (csak osztálykódon illeszkedik) már nem idáig
-        # jut el: a 4. lépés kizárja (explicit user decision, 2026-09-21 - lásd CLAUDE.md).
-        _bs, best_id, best_title, best_date = best
-        cab_url = self._catalog_download_url(best_id, ssl_ctx, item['name'])
-        if not cab_url:
-            return None
-        logging.debug(f"[CATALOG] Találat: {item['name']} ('{best_title}') - {cab_url[:50]}...")
+        picker = Picker(item, lambda g: self._catalog_supported_hwids(g, ssl_ctx),
+                        lambda g: self._catalog_driver_models(g, ssl_ctx),
+                        raszorulo)
+        need = CATALOG_INBOX_FALLBACK_CANDIDATES if raszorulo or inbox else CATALOG_MAX_CANDIDATES
+        best = cab_url = None
+        exe, link_hiba = None, False
+        while not best:
+            lanc = picker.walk(szintek, need)
+            if not lanc:
+                break
+            for r in lanc:
+                url = self._catalog_download_url(r[1], ssl_ctx, item['name'])
+                if url and not url.split('?')[0].lower().endswith('.exe'):
+                    best, cab_url = r, url
+                    break
+                # LINK NÉLKÜL A KÖVETKEZŐ JELÖLT JÖN (2026-12-23): eddig itt az eszköz némán kiesett.
+                if url:
+                    exe = exe or (r, url)      # telepítőt nem futtatunk, de ha csak ilyen van, megnevezzük
+                link_hiba = link_hiba or url is None
+                picker.kizart[r[1]] = ('.exe telepítő' if url else 'a letöltési linkje nem jött le' if url is None
+                                       else 'nincs hozzá letöltési link')
+        for ok, db in Counter(picker.kizart.values()).items():
+            logging.info(f"[CATALOG] {item['name']}: {db} csomag KIZÁRVA letöltés előtt - {ok}. Pl.: "
+                         f"'{next(rows_by_guid[g][0] for g, o in picker.kizart.items() if o == ok)[:60]}'")
+        if not best:
+            jobb = _melyebben('egy megvizsgált csomag sem ehhez az eszközhöz való')
+            if jobb:
+                return jobb
+            if exe:
+                best, cab_url, lanc = exe[0], exe[1], [exe[0]]
+            else:
+                if link_hiba and getattr(self, '_catalog_query_failed', None) is not None:
+                    # Van hozzá való csomag, csak a linkje nem jött le: ez nem „nincs hozzá driver".
+                    self._catalog_query_failed.append({'dev': item, 'keys': list(hwids), 'total': True})
+                logging.info(f"[CATALOG] {item['name']}: {len(rows_by_guid)} sorból egy sem ehhez az eszközhöz való"
+                             + (' vagy nem jött le a letöltési linkje' if link_hiba else '') + ' - nincs ajánlat.')
+                return None
+        elif best[0] < 0 or is_addon(best[2], item):
+            jobb = _melyebben(f"a legjobb csomag ('{best[2][:50]}') "
+                              + ('más Windowsra címkézett' if best[0] < 0 else 'csak kiegészítő'))
+            if jobb:
+                return jobb
+        alts = [(r[1], r[2], r[3]) for r in lanc if r[1] != best[1] and r[1] not in picker.kizart]
+        szint = next(nev for nev, sorok_ in szintek if best in sorok_)
+        logging.info(f"[CATALOG] Döntés: {item['name']} - {len(rows_by_guid)} sor / {len(hwids)} HWID, most: "
+                     f"{inst.get('inf') or 'NINCS drivere'} {inst.get('version') or ''} [{inst.get('date') or '?'}]"
+                     + (f" hibakód {item['err_code']}" if item.get('err_code') else '')
+                     + f" -> NYERTES: '{best[2]}' [{best[3] or '?'}] ({szint}; "
+                     + ('a listájában ott az eszköz' if picker.proven(best[1]) else 'a részletlapja nem mond semmit')
+                     + ")" + (f" | tartalék: {', '.join(f'{t[:40]}|{d or chr(63)}' for _g, t, d in alts)}" if alts else ''))
+        replace_inbox = bool(item.get('generic_ok')) and inbox
         result = self._catalog_result_item(item, inst, best, alts, cab_url, replace_inbox)
-        # IGAZOLJA-E A KATALÓGUS OS-CÍMKÉJE, hogy a nyertes erre a Windowsra való (2026-09-28)?
-        # `None` pontszám = a sor más Windowsra szól, és csak azért nyert, mert MINDEN sor
-        # kizárt volt (a `_catalog_score_rows` visszaesése). Ilyen találat nem válthat ki egy
-        # WU-ajánlatot (a WU-t a szerver erre a gépre célozza) - lásd `_reconcile_wu_catalog`.
-        result['os_label_ok'] = self._catalog_row_score(
-            (rows_by_guid.get(best_id) or ('', '', ''))[1]) is not None
+        # IGAZOLJA-E A KATALÓGUS OS-CÍMKÉJE, hogy a nyertes erre a Windowsra való (2026-09-28)? Ha nem, a
+        # találat nem válthat ki egy WU-ajánlatot (azt a szerver erre a gépre célozza) - lásd
+        # `_reconcile_wu_catalog`; a telepítő az INF alapján dönt.
+        result['os_label_ok'] = best[0] >= 0
+        # Aminek a listájában BIZONYÍTOTTAN ott az eszköz, arra a telepítő nem viszi át egy azonos nevű,
+        # korábban megbukott csomag verdiktjét (egy cím alatt eltérő listájú változatok is vannak).
+        result['proven_guids'] = [g for g in [best[1]] + [a[0] for a in alts] if picker.proven(g)]
         # Driver nélküli eszköz: csak akkor mondjuk ki, ha a telepített-driver felmérés
         # egyáltalán lefutott (üres felmérésnél minden eszköz "drivertelennek" látszana).
         result['no_driver'] = bool(installed_info) and not (inst.get('inf') or inst.get('version'))
-        if not result['os_label_ok']:
-            logging.info(f"[CATALOG] {item['name']}: a nyertes ('{best_title}') katalógus-címkéje MÁS "
-                         f"Windows-verzióra szól (minden sor ilyen volt) - csak tartalékként ajánljuk, "
-                         f"a telepítő az INF alapján dönt.")
         return result
 
     @staticmethod
@@ -2785,6 +2315,85 @@ try {
             "risk_label": item.get('risk_label') or '',
             "risk_reason": item.get('risk_reason') or '',
         }
+
+    def _catalog_audio_bus_gate(self, found, devices, installed_info, ssl_ctx, bad_by_pnp):
+        """AZ INTEL HANGBUSZ DRIVERE CSAK A HANGKÁRTYA DRIVERÉVEL EGYÜTT (2026-12-23).
+
+        A busz cseréje a kodekeket az `INTELAUDIO\\` buszra teszi át, amire a Windowsnak nincs saját
+        drivere: a kodek csomagja nélkül a most működő hang megnémulna (`audiobus_core`). Ezért itt
+        minden most jelenlévő kodekhez megkeressük az új buszra való hangdrivert is.
+          - mindegyikre van: a busz mehet (`needs_codecs`), a kodek-csomagok is a listára kerülnek
+            (`prestage`: a telepítő előbb ezeket teszi a DriverStore-ba);
+          - valamelyikre nincs: a busz kiesik, a hang a Windows buszán működik tovább;
+          - nem tudjuk (a katalógus nem válaszolt, az eszközfa nem olvasható): a busz kiesik, és az
+            eszköz a „nem tudtuk ellenőrizni” listára kerül.
+        Hibakódos / driver nélküli vezérlőnél nincs kapu: ott nincs működő hang, amit elveszthetnénk.
+        Visszatérés: (találatok, nem ellenőrizhető eszközök)."""
+        out, unreached = [], []
+        for hit in found:
+            if (hit.get('err_code') or hit.get('no_driver')
+                    or not audiobus_core.is_dsp_controller(hit.get('all_hwids'))
+                    or re.search(r'\bextension\b', hit.get('wu_title') or '', re.IGNORECASE)):
+                out.append(hit)
+                continue
+            name, pnp = hit.get('name'), (hit.get('pnp_id') or '').upper()
+            codecs = audiobus_core.read_codecs(pnp)
+            if codecs == []:
+                logging.info(f"[AUDIOBUS] {name}: nincs mögötte működő hangkártya, a hangbusz drivere mehet.")
+                out.append(hit)
+                continue
+            twins, hibas = {}, {}
+            for proba in range(2):
+                items = [it for it in (audiobus_core.twin_item(c, pnp) for c in codecs or [])
+                         if it['pnp_id'] not in twins and (not proba or it['pnp_id'] in hibas)]
+                if not items:
+                    break
+                if proba:
+                    time.sleep(5)
+                uj, hibas = self._catalog_find_codecs(items, installed_info, ssl_ctx, bad_by_pnp)
+                twins.update(uj)
+            hianyzik = [it['name'] for it in (audiobus_core.twin_item(c, pnp) for c in codecs or [])
+                        if it['pnp_id'] not in twins]
+            if codecs is None or hibas:
+                logging.warning(f"[AUDIOBUS] {name}: a hangbusz drivere ('{hit.get('wu_title')}') VISSZATARTVA, mert "
+                                + ("az eszközfa nem olvasható" if codecs is None else
+                                   f"a katalógus nem válaszolt ezekre: {sorted(hibas.values())}")
+                                + " - nem tudjuk, lenne-e utána hang.")
+                unreached += [d for d in devices if (d.get('pnp_id') or '').upper() == pnp]
+                continue
+            if hianyzik:
+                logging.warning(f"[AUDIOBUS] {name}: a hangbusz drivere ('{hit.get('wu_title')}') VISSZATARTVA: "
+                                f"nincs hozzá való hangdriver ezekhez: {hianyzik}. A hang a Windows "
+                                f"buszán működik tovább.")
+                continue
+            for t in twins.values():
+                # Nem hibás eszköz (a hangkártya most is működik), csak előre felrakjuk a driverét.
+                t.update(prestage=True, err_code=0, no_driver=False, inbox_now=True, generic_replace=False)
+            hit['needs_codecs'] = sorted(p.upper() for p in twins)
+            logging.info(f"[AUDIOBUS] {name}: a hangbusz drivere mehet, a hangkártya driverével együtt: "
+                         f"{[(t.get('name'), t.get('wu_title')) for t in twins.values()]}")
+            out += [hit] + list(twins.values())
+        return out, unreached
+
+    def _catalog_find_codecs(self, items, installed_info, ssl_ctx, bad_by_pnp):
+        """A kodekek keresése párhuzamosan. Visszatérés: ({pnp: találat}, {pnp: név} amire a katalógus
+        nem válaszolt)."""
+        from concurrent.futures import ThreadPoolExecutor
+        kert = {it['pnp_id'] for it in items}
+        self._catalog_query_failed = [f for f in self._catalog_query_failed if f['dev'].get('pnp_id') not in kert]
+
+        def egy(it):
+            try:
+                return self._catalog_find_driver(it, installed_info, ssl_ctx, known_no_bind=bad_by_pnp), False
+            except Exception as e:
+                logging.warning(f"[AUDIOBUS] Kivétel a hangdriver keresése közben ({it['name']}): {e}", exc_info=True)
+                return None, True
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='catalog-audio') as ex:
+            res = list(zip(items, ex.map(egy, items)))
+        nem_valaszolt = {f['dev'].get('pnp_id') for f in list(self._catalog_query_failed)}
+        return ({it['pnp_id']: hit for it, (hit, _e) in res if hit},
+                {it['pnp_id']: it['name'] for it, (hit, e) in res
+                 if not hit and (e or it['pnp_id'] in nem_valaszolt)})
 
     def _catalog_search_collect(self, devices_to_check, installed_info=None):
         """Microsoft Update Catalog keresés a megadott eszközökre 10 szálon. Az eredményt
@@ -2895,7 +2504,10 @@ try {
                     # Nem hamis riasztás: a hálózati hibákat a _catalog_fetch_rows már
                     # elkapja, ide csak valódi rendellenesség jut el.
                     logging.warning(f"[CATALOG] Kivétel az eszköz keresése közben, "
-                                    f"ez az eszköz kimaradt: {dev.get('name')} - {e}", exc_info=True)
+                                    f"a második menetben újra megpróbáljuk: {dev.get('name')} - {e}", exc_info=True)
+                    # Nem „nincs hozzá csomag" (2026-12-23): a második menet újra megkérdezi, és ha az is
+                    # elszáll, az eszköz név szerint a „nem ellenőrizhető" listára kerül.
+                    self._catalog_query_failed.append({'dev': dev, 'keys': [], 'total': True})
                 try:
                     _report(dev.get('name') or '')
                 except Exception as e:
@@ -2959,6 +2571,7 @@ try {
                     except Exception as e:
                         logging.warning(f"[CATALOG] Kivétel a második menetben: {dev.get('name')} - {e}",
                                         exc_info=True)
+                        self._catalog_query_failed.append({'dev': dev, 'keys': [], 'total': True})
                     with lock:
                         done2['n'] += 1
             rthreads = [threading.Thread(target=retry_worker, daemon=True, name=f"catalog-retry-{i}")
@@ -2985,6 +2598,11 @@ try {
             self._catalog_unreached = still
         else:
             self._catalog_unreached = []
+        with lock:
+            talalatok = list(found)
+        found, nem_tudjuk = self._catalog_audio_bus_gate(talalatok, devices_to_check, installed_info,
+                                                         ssl_ctx, bad_by_pnp)
+        self._catalog_unreached = list(self._catalog_unreached) + nem_tudjuk
         snap = catalog_pace_snapshot()
         logging.info(f"[CATALOG] A kör katalógus-forgalma: {snap['sent']} keresés, ebből {snap['throttled']} "
                      f"korlátozott válasz" + (f"; ütem a végén {snap['interval']:.1f} mp / keresés" if snap['interval'] else
@@ -3022,6 +2640,9 @@ try {
         by_url, deduped = {}, []
         for hit in found:
             u = hit.get('url') or ''
+            if hit.get('needs_codecs') or hit.get('prestage'):
+                deduped.append(hit)      # a hangbusz és a kodekjei együtt mennek, egyik sem eshet ki
+                continue
             if u and u in by_url:
                 by_url[u].append(hit.get('name'))
                 continue
@@ -3241,8 +2862,10 @@ try {
             # csak WU-elem van, egy KORÁBBI telepítés listája maradna itt, és a végén egy
             # nem létező problémára ajánlanánk fel újrakötést + újraindítást (2026-09-26).
             self._catalog_staged_nobind = []
+            self._catalog_bus_reboot_pending = False
+            store_gap = ''
             # Ugyanígy a tételes kimenet: egy előző telepítés értékei nem maradhatnak itt.
-            self._wu_ok_titles, self._wu_already_titles, self._catalog_item_states = set(), set(), {}
+            self._wu_ok_keys, self._wu_already_keys, self._catalog_item_states = set(), set(), {}
             success = fail = 0
             cancelled = False
             # Biztonsági háló a manuális telepítés elé is (az AutoFix eddig is csinálta):
@@ -3274,17 +2897,25 @@ try {
             # szabályokkal, mint a kézi takarító panel). Csak élő rendszeren - offline
             # cél-OS-nél a dup-takarítás nem értelmezett (a hívók mind elutasítják).
             if success > 0 and not self.target_os_path:
-                self.emit('task_progress', {'task': 'wu_install', 'log': '\n🧹 DriverStore-takarítás: a lecserélt driverek régi verzióinak törlése...'})
-                dupdrivers_core.auto_cleanup_duplicates(
-                    self._run,
-                    lambda m: self.emit('task_progress', {'task': 'wu_install', 'log': m}),
-                    self._get_third_party_drivers,
-                    check_cancel=self._check_cancel)
+                if self._catalog_bus_reboot_pending:
+                    # A hangkártya új drivere (pl. IntcDAud.inf, ugyanaz a név, mint a régié) addig
+                    # „nem használt régi verzió”-nak látszik: a takarítás a hangot törölné ki.
+                    logging.warning("[AUDIOBUS] A duplikátum-takarítás kimarad: a hangbusz drivere újraindításra vár.")
+                    self.emit('task_progress', {'task': 'wu_install', 'log':
+                              '\nℹ️ A régi driver-verziók takarítása most kimarad: az Intel hangbusz drivere '
+                              'újraindításra vár. Utána a Driverek kezelése → Karbantartás alatt futtatható.'})
+                else:
+                    self.emit('task_progress', {'task': 'wu_install', 'log': '\n🧹 DriverStore-takarítás: a lecserélt driverek régi verzióinak törlése...'})
+                    dupdrivers_core.auto_cleanup_duplicates(
+                        self._run,
+                        lambda m: self.emit('task_progress', {'task': 'wu_install', 'log': m}),
+                        self._get_third_party_drivers,
+                        check_cancel=self._check_cancel)
                 # A frissen felrakott driverek által kért Store-alkalmazások (vezérlőpultok)
                 # - ugyanaz a közös mag, mint a fix végén (app/storeapps_core.py).
-                self._sync_driver_store_apps('wu_install')
+                store_gap = storeapps_core.report_gap(self._sync_driver_store_apps('wu_install'))
             reboot_needed = getattr(self, '_wu_reboot_required', False)
-            msg = f'Kész! Sikeres: {success}, Sikertelen: {fail}'
+            msg = f'Kész! Sikeres: {success}, Sikertelen: {fail}' + (f' — ⚠️ {store_gap}' if store_gap else '')
             if reboot_needed:
                 msg += ' — ⚠️ Újraindítás szükséges!'
                 self.emit('task_progress', {'task': 'wu_install', 'log': '\n⚠️ Legalább egy driver csak ÚJRAINDÍTÁS után lép életbe!'})
@@ -3358,14 +2989,14 @@ try {
         Ami nem került ide (hiba, kötés nélkül maradt, visszaállított csere), marad a listán."""
         wu_ids = {id(d) for d in wu_items}
         states = getattr(self, '_catalog_item_states', None) or {}
-        ok_t = getattr(self, '_wu_ok_titles', None) or set()
-        al_t = getattr(self, '_wu_already_titles', None) or set()
+        ok_k = getattr(self, '_wu_ok_keys', None) or set()
+        al_k = getattr(self, '_wu_already_keys', None) or set()
         out = {}
         for i in indices:
             d = self.hw_updates_pool[i]
             if id(d) in wu_ids:
-                t = d.get('wu_title') or ''
-                st = 'ok' if t in ok_t else ('already' if t in al_t else None)
+                k = self._wu_item_key(d)
+                st = 'ok' if k in ok_k else ('already' if k in al_k else None)
             else:
                 st = states.get(id(d))
             if st:
@@ -3374,6 +3005,14 @@ try {
         logging.info(f"[WU_INSTALL] Tételes kimenet a listának: {len(out)}/{len(indices)} sor kész "
                      f"({ {i: (self.hw_updates_pool[i].get('name'), st) for i, st in out.items()} }).")
         self.emit('hw_install_result', {'items': {str(i): st for i, st in out.items()}})
+
+    @staticmethod
+    def _wu_item_key(d):
+        """Egy kijelölt WU-sor kulcsa: az UpdateID, annak híján a csomagcím. A cím egymagában nem
+        elég (2026-12-23): két sornak lehet azonos címe, és az egyik sikere a másikat is késznek
+        mutatta. A pool-elem csomagcíme a `wu_title`; a `name` az ESZKÖZ neve (2026-10-21, terepi
+        napló, T440s: azzal összevetve egy sikeres telepítés után is "már telepítettként látja" jött)."""
+        return str(d.get('update_id') or d.get('wu_title') or d.get('title') or d.get('name') or '')
 
     def _install_wu_api_sync(self, selected_pool):
         """A kézi WU-telepítés, ugyanazzal az ideiglenes keresési ablakkal, mint a keresés
@@ -3436,18 +3075,12 @@ try {
         install_total = 0
         had_error = False
         finished = False            # jött-e DONE/EMPTY sor (a szkript tényleg végigért)
-        failed_titles = []          # telepítés-hibás (nem letöltési) címek az utóellenőrzéshez
-        # A kijelölt elemek WU-címei + a script FOUND: sorai: a végén ebből derül ki, ha egy
-        # kiválasztott driver nem került a telepítési listába (lásd unoffered_requested_titles).
-        # A pool-elem csomagcíme a `wu_title`; a `name` az ESZKÖZ neve (2026-10-21, terepi
-        # napló, T440s: azzal vetettük össze, és egy sikeres telepítés után is kiírta, hogy
-        # "a Windows Update már telepítettként látja").
-        requested_titles = [str(d.get('wu_title') or d.get('title') or d.get('name') or '') for d in selected_pool]
-        requested_titles = [t for t in requested_titles if t]
-        found_titles = []
-        # Címenkénti kimenet a felületnek (install_selected_wu -> hw_install_result).
-        self._wu_ok_titles = set()
-        self._wu_already_titles = set()
+        # Melyik kijelölt csomaggal mi lett (a lánccal közös könyvelés, UpdateID szerint).
+        book = WuInstallLog((self._wu_item_key(d), str(d.get('wu_title') or d.get('title') or d.get('name') or ''))
+                            for d in selected_pool if self._wu_item_key(d))
+        # Tételes kimenet a felületnek (install_selected_wu -> hw_install_result).
+        self._wu_ok_keys = set()
+        self._wu_already_keys = set()
 
         # A sorokat a KÖZÖS _iter_process_lines olvassa (wu_core): cancel-ellenőrzés
         # 0,5 mp-enként (nem csak új sor érkezésekor - régen a Mégse halott volt, ha a
@@ -3457,10 +3090,12 @@ try {
                     process, self._run, cancel_check=self._check_cancel,
                     # Lásd az AutoFix párját: a watchdog-hosszabbítás látszódjon a felületen.
                     on_notice=lambda msg: self.emit('task_progress', {'task': 'wu_install', 'log': msg})):
-                if line.startswith("INIT:") or line.startswith("SEARCH:"):
+                if line.startswith("UID:"):
+                    book.start(line[4:].strip())
+                elif line.startswith("INIT:") or line.startswith("SEARCH:"):
                     self.emit('task_progress', {'task': 'wu_install', 'status': line.split(":", 1)[1].strip(), 'log': line})
                 elif line.startswith("FOUND:"):
-                    found_titles.append(line[6:].strip())
+                    book.add('found', line[6:].strip())
                     self.emit('task_progress', {'task': 'wu_install', 'log': f'  📦 {line[6:].strip()}'})
                 elif line.startswith("SKIP:"):
                     self.emit('task_progress', {'task': 'wu_install', 'log': f'  ⏭ {line[5:].strip()}'})
@@ -3478,13 +3113,13 @@ try {
                     # Sikeres, de a WUA jelezte: a driver csak újraindítás után él.
                     success += 1
                     self._wu_reboot_required = True
-                    self._wu_ok_titles.add(line[5:].strip())
+                    self._wu_ok_keys.add(book.add('ok', line[5:].strip()))
                     done = success + fail
                     self.emit('task_progress', {'task': 'wu_install', 'log': f'  ✅ {line[5:].strip()} (⚠️ újraindítás szükséges)',
                                                 'current': done, 'total': install_total, 'counter': f'{done}/{install_total}', 'ok': success, 'fail': fail})
                 elif line.startswith("OK:"):
                     success += 1
-                    self._wu_ok_titles.add(line[3:].strip())
+                    self._wu_ok_keys.add(book.add('ok', line[3:].strip()))
                     done = success + fail
                     self.emit('task_progress', {'task': 'wu_install', 'log': f'  ✅ {line[3:].strip()}',
                                                 'current': done, 'total': install_total, 'counter': f'{done}/{install_total}', 'ok': success, 'fail': fail})
@@ -3492,7 +3127,7 @@ try {
                     fail += 1
                     fail_text = line[5:].strip()
                     if 'LETÖLTÉS HIBA' not in fail_text:
-                        failed_titles.append(re.sub(r'^\[[^\]]*\]\s*', '', fail_text))
+                        book.add('failed', re.sub(r'^\[[^\]]*\]\s*', '', fail_text))
                     done = success + fail
                     self.emit('task_progress', {'task': 'wu_install', 'log': f'  ❌ {fail_text}',
                                                 'current': done, 'total': install_total, 'counter': f'{done}/{install_total}', 'ok': success, 'fail': fail})
@@ -3521,23 +3156,23 @@ try {
         # el (a felhasználó 3 drivert jelöl ki, és csak 2-ről lát visszajelzést).
         # Egy megszakadt szkriptnél (nincs DONE/EMPTY) a hiányzó FOUND nem azt jelenti, hogy
         # a WU telepítettnek látja - akkor nem állítjuk.
-        for t in (unoffered_requested_titles(requested_titles, found_titles) if finished else []):
-            self._wu_already_titles.add(t)
+        for k in (book.unoffered() if finished else []):
+            self._wu_already_keys.add(k)
             self.emit('task_progress', {'task': 'wu_install',
-                                        'log': f'  ⏭ {t} - a Windows Update már telepítettként látja, nincs mit telepíteni.'})
+                                        'log': f'  ⏭ {book.titles[k]} - a Windows Update már telepítettként látja, nincs mit telepíteni.'})
 
         # UTÓELLENŐRZÉS (a láncéval azonos, 2026-10-12): a WUA hamis orcFailed(4)-et is ad
         # olyan csomagra, ami a DriverStore-ba rendben felkerült - a kézi út ezt eddig ❌-nek
         # mutatta. Amit a csomaglista igazol, az siker.
-        if failed_titles and pkgs_before is not None:
-            verified = verify_failed_installs(failed_titles, pkgs_before, self._get_third_party_drivers())
+        if book.failed and pkgs_before is not None:
+            verified = book.confirm_failed(pkgs_before, self._get_third_party_drivers())
             if verified:
                 success += len(verified)
                 fail -= len(verified)
-                self._wu_ok_titles.update(verified)
+                self._wu_ok_keys.update(verified)
                 self.emit('task_progress', {'task': 'wu_install', 'log': f'\nℹ️ Utóellenőrzés: {len(verified)} "sikertelen" driver valójában FELKERÜLT (a Windows Update jelentése félrevezető volt):'})
-                for t in sorted(verified):
-                    self.emit('task_progress', {'task': 'wu_install', 'log': f'   ✅ {t}'})
+                for k in verified:
+                    self.emit('task_progress', {'task': 'wu_install', 'log': f'   ✅ {book.titles[k]}'})
 
         if success > 0:
             self.emit('task_progress', {'task': 'wu_install', 'log': 'Eszközök újraszkennelése...', 'status': 'Aktiválás...'})
@@ -3593,6 +3228,23 @@ try {
             logging.debug(f"[CATALOG] catalog_no_bind.json nem olvasható: {e}")
             return []
 
+    def _no_bind_forget_state(self):
+        """Új lánc indul: a csak az AKKORI állapotból jött bejegyzések törlése (`no_bind_is_fact`). A lánc
+        minden drivert letöröl, tehát ami a régi driver mellett nem kötött rá, most ráköthet; a láncon belül
+        újra bukó csomag úgyis visszakerül a listára."""
+        osszes = self._no_bind_load()
+        marad = [r for r in osszes if no_bind_is_fact(r)]
+        if len(marad) == len(osszes):
+            return
+        logging.info(f"[CATALOG] Új lánc: {len(osszes) - len(marad)} korábbi „az eszköz nem vette át” bejegyzés "
+                     f"törölve, ezeket újra megpróbálhatjuk: "
+                     f"{[r.get('name') or r.get('title') for r in osszes if r not in marad][:10]}")
+        try:
+            with open(self._no_bind_store_path(), 'w', encoding='utf-8') as fh:
+                json.dump(marad, fh, ensure_ascii=False, indent=1)
+        except OSError as e:
+            logging.warning(f"[CATALOG] A no-bind tár nem írható ({e}) - a régi bejegyzések maradnak.")
+
     def _no_bind_record(self, no_bind_items, bound_ok_items=None):
         """Nem-kötő csomagok feljegyzése + igazoltan átvett telepítések kivezetése."""
         try:
@@ -3606,10 +3258,12 @@ try {
                             if (_device_stem(t.get('pnp')), _nb_title(t.get('title'))) not in bound_keys]
                 logging.info(f"[CATALOG] {len(removed)} bejegyzés törölve a tartós no-bind listáról "
                              f"(az eszköz most már átvette a csomagot): {removed}")
-            keys = {(_device_stem(t.get('pnp')), _nb_title(t.get('title'))) for t in existing}
+            # A GUID is a kulcs része (2026-12-23): azonos cím alatt eltérő listájú változatok is vannak,
+            # az egyik bukása nem a másiké.
+            keys = {(_device_stem(t.get('pnp')), _nb_title(t.get('title')), t.get('guid') or '') for t in existing}
             added = []
             for d in (no_bind_items or []):
-                k = (_device_stem(d.get('pnp_id')), _nb_title(d.get('wu_title')))
+                k = (_device_stem(d.get('pnp_id')), _nb_title(d.get('wu_title')), d.get('cat_guid') or '')
                 if not k[1] or k in keys:
                     continue
                 keys.add(k)
@@ -3636,7 +3290,7 @@ try {
                 added.append(d.get('name') or k[1])
             if not added and not removed:
                 return
-            existing = existing[-100:]   # ne nőhessen korlátlanul
+            existing = existing[-300:]   # ne nőhessen korlátlanul
             with open(self._no_bind_store_path(), 'w', encoding='utf-8') as f:
                 json.dump(existing, f, ensure_ascii=False, indent=1)
             if added:
@@ -4013,6 +3667,10 @@ try {
         # megpróbáltnak tekinteni.
         dl_failed = []
         self._catalog_dl_failed = dl_failed
+        # AMINEK A TELEPÍTÉSE HIBÁVAL ÁLLT LE (pnputil-hiba, kivétel): a lánc az újraindítás után egyszer
+        # újra megpróbálja (2026-12-23) - eddig „már próbáltuk"-ként végleg kiesett.
+        install_failed = []
+        self._catalog_install_failed = install_failed
         # AMI FELMENT, DE AZ ESZKÖZ NEM VETTE ÁT (a csomag a DriverStore-ban van, az
         # eszköz mégis a Windows alapdriverén fut). Erre KONKRÉT teendő van - az
         # újrakötés-kör -, és a hívó ezt fel is ajánlja a telepítés végén. Az 1 kattintásos
@@ -4028,6 +3686,10 @@ try {
         # drivert - ezek kulcsát a tartós no-bind emlékezetből törölni kell (ha egy
         # korábban nem-kötő csomag most mégis felment, a jelölése elavult).
         bound_ok = []
+        # Az Intel hangbuszhoz ELŐRE a DriverStore-ba tett hangdriverek (nagybetűs pnp_id): a busz
+        # drivere csak akkor mehet fel, ha mindegyik ott van (`_catalog_audio_bus_gate`).
+        staged_ok = set()
+        self._catalog_bus_reboot_pending = False
         # KORÁBBAN MÁR BIZONYÍTOTTAN NEM IDE VALÓ CSOMAGOK, eszközönként, LETÖLTÉSI URL
         # szerint. Ez az egyetlen kulcs, ami tényleg megfogja az ismétlést: a katalógus
         # ugyanazt a cab-ot több tucat külön bejegyzésként (külön GUID-dal, külön címmel)
@@ -4038,12 +3700,15 @@ try {
             for rec in self._no_bind_load():
                 prev_bad.setdefault(_device_stem(rec.get('pnp')), []).append(rec)
 
-        def _proven_wrong(pnp, guid, title, date, url):
+        lancban = self._catalog_chain_mode()
+
+        def _proven_wrong(pnp, guid, title, date, url, proven=()):
             """Bizonyítottan NEM ehhez az eszközhöz való-e már ez a csomag? Három kulcs:
             az azonos letöltési URL, az azonos katalógus-GUID, illetve UGYANANNAK a
             csomagcsaládnak egy régebbi/azonos kiadása - de az utóbbi csak akkor, ha a
             korábbi bukás oka az INF-vizsgálat volt (az "ez az INF nem ismeri ezt az
-            eszközt" tény; a "felment, de nem vette át" viszont változhat).
+            eszközt" tény; a "felment, de nem vette át" viszont változhat), ÉS ennek a csomagnak a
+            saját listájában nincs bizonyítottan ott az eszköz (`proven`, 2026-12-23).
             A találat ettől még LISTÁRA KERÜL a kézi szkenben (megjelölve, be nem
             jelölve) - itt csak a fölösleges LETÖLTÉST spóroljuk meg.
 
@@ -4055,11 +3720,13 @@ try {
             elvetett, a következő futáson ÚJRA letöltődött (a no-bind tár, amiért ez az egész
             van, a telepítő oldalán halott volt)."""
             for rec in prev_bad.get(_device_stem(pnp)) or []:
+                if not (lancban or no_bind_is_fact(rec)):
+                    continue        # csak az akkori állapotból jött bukás: kézzel újra megpróbálható
                 if url and rec.get('url') == url:
                     return True
                 if guid and rec.get('guid') == guid:
                     return True
-                if 'nem alkalmazható' in (rec.get('reason') or '') and rec.get('title') \
+                if guid not in proven and 'nem alkalmazható' in (rec.get('reason') or '') and rec.get('title') \
                         and catalog_title_family(rec['title']) == catalog_title_family(title or '') \
                         and release_rank(date, title) <= release_rank(rec.get('date'), rec.get('title')):
                     return True
@@ -4081,6 +3748,20 @@ try {
                     return
                 name = drv['name']
                 url = drv.get('url', '')
+                nincs_fent = [p for p in drv.get('needs_codecs') or [] if p not in staged_ok]
+                if nincs_fent:
+                    logging.warning(f"[AUDIOBUS] {name}: a hangbusz drivere NEM megy fel, mert ezek hangdrivere "
+                                    f"nem került a gépre: {nincs_fent}")
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              f'  ⏸ {name}: az Intel hangbusz drivere most kimarad, mert a hangkártya hozzá való '
+                              f'drivere nem került a gépre (enélkül néma lenne a gép). A hang a mostani '
+                              f'driverrel működik tovább.'})
+                    with counter_lock:
+                        skipped += 1
+                        if any((d.get('pnp_id') or '').upper() in nincs_fent for d in dl_failed):
+                            dl_failed.append(dict(drv))     # csak a letöltés bukott el: a következő láb újrapróbálja
+                    _mark('held', name)
+                    return
                 if not url:
                     logging.warning(f"[CATALOG_INSTALL] Kihagyás - nincs URL: {name}")
                     self.emit('task_progress', {'task': task_id, 'log': f'  [KIHAGYÁS] {name} - nincs letöltési link'})
@@ -4193,7 +3874,8 @@ try {
                         break
                     # KORÁBBI FUTÁSBAN MÁR MEGBUKOTT? Még az URL feloldása előtt eldönthető,
                     # ha a GUID vagy a csomagcsalád egyezik - ilyenkor egy kérés sem megy ki.
-                    if _proven_wrong(drv.get('pnp_id'), cand_guid, cand_title, cand_date, cand_url):
+                    if _proven_wrong(drv.get('pnp_id'), cand_guid, cand_title, cand_date, cand_url,
+                                     drv.get('proven_guids') or ()):
                         logging.info(f"[CATALOG_INSTALL] {name}: a(z) {cand_i + 1}. jelölt "
                                      f"('{cand_title}') egy KORÁBBI futásban már bizonyítottan "
                                      f"nem ehhez az eszközhöz való - nem töltjük le újra.")
@@ -4216,7 +3898,8 @@ try {
                     # amit javítani akar. A DownloadDialog-kérés pár KB, tehát az URL
                     # feloldása után derül ki - és onnan már ingyen ugorjuk át.
                     if cand_url in tried_urls or _proven_wrong(drv.get('pnp_id'), cand_guid,
-                                                              cand_title, cand_date, cand_url):
+                                                              cand_title, cand_date, cand_url,
+                                                              drv.get('proven_guids') or ()):
                         logging.info(f"[CATALOG_INSTALL] {name}: a(z) {cand_i + 1}. jelölt "
                                      f"('{cand_title}') ugyanarra a csomagra mutat, mint egy már "
                                      f"kipróbált (vagy korábban megbukott) jelölt - "
@@ -4447,6 +4130,15 @@ try {
                     chosen = (cand_guid, cand_title, cand_date, cand_url)
                     break
 
+                if chosen is None and drv.get('prestage'):
+                    logging.warning(f"[AUDIOBUS] {name}: egyik jelölt sem illik ({jelolt_sors}) - a hangbusz "
+                                    f"drivere sem mehet fel.")
+                    self.emit('task_progress', {'task': task_id, 'log':
+                              f'  ↷ {name}: egyik katalógus-jelölt sem való ehhez a géphez.'})
+                    with counter_lock:
+                        skipped += 1
+                    _mark('nosource', name, 'a hang a mostani driverrel működik tovább')
+                    return
                 if chosen is None:
                     # NEM ELÉG ANNYIT MONDANI, HOGY "KIHAGYVA" (2026-08-31, terepi
                     # visszajelzés: *"itt nem próbál és ennyi kihagyva és kész, ez így nem
@@ -4610,6 +4302,8 @@ try {
                     _mark('ok' if ok else 'fail', name, f'.msu, kód={rc}')
                     if ok:
                         item_states[id(drv)] = 'ok'
+                    else:
+                        install_failed.append(drv)
                     self.emit('task_progress', {'task': task_id, 'log': f'  {"✅" if ok else "❌"} {name} (.msu, kód={rc})'})
                     return
 
@@ -4627,6 +4321,10 @@ try {
                     # felesleges kerülő nélkül. `None` = nem eldönthető -> marad a régi,
                     # csillagos telepítés.
                     sel, total_inf, why = select_applicable_infs(ext_path, self._present_hwid_sets(drv))
+                    if drv.get('needs_codecs'):
+                        # A mikrofon (IntcDMic) és a DSP (IntcOED) eszköze csak a busz drivere UTÁN jelenik
+                        # meg: a szűkítés kihagyná, és a mikrofon a következő körig driver nélkül állna.
+                        sel, why = None, 'a hangbusz mögött most megjelenő eszközök INF-je is kell'
                     if sel:
                         logging.info(f"[CATALOG_INSTALL] {name}: {why} - csak azokat telepítjük: "
                                      f"{[os.path.basename(x) for x in sel]}")
@@ -4656,7 +4354,7 @@ try {
                                   f'⏱️ A(z) "{name}" telepítése {INSTALL_DRIVER_TIMEOUT // 60} perc után '
                                   f'sem fejeződött be - továbblépünk. A csomag a következő '
                                   f'újraindítás után befejeződhet.'})
-                    elif sel and res.returncode != 3010:
+                    elif sel and res.returncode != 3010 and not drv.get('prestage'):
                         # VISSZAESÉS: ha a szűkített telepítés után a pnputil NEM jelenti,
                         # hogy az eszköz megkapta a drivert, feltesszük a TELJES csomagot.
                         # Így a szűkítés a legrosszabb esetben sem ronthat: vagy gyorsabb
@@ -4672,6 +4370,33 @@ try {
                             res = CommandResult(full.returncode,
                                                 (res.stdout or '') + '\n' + (full.stdout or ''),
                                                 (res.stderr or '') + '\n' + (full.stderr or ''))
+                if drv.get('prestage'):
+                    # ELŐKÉSZÍTÉS: az eszköz még nem létezik (a hangbusz drivere hozza létre), tehát
+                    # kötés-ellenőrzés és INF-takarítás itt nincs; a siker az, hogy a csomag fent van.
+                    kimenet = res.stdout or ''
+                    fent = (res.returncode in (0, 3010) if is_offline else
+                            res.returncode in (0, 259, 3010) and bool(re.search(r'\boem\d+\.inf\b', kimenet, re.IGNORECASE)))
+                    regi = fent and not is_offline and (
+                        len(re.findall(r'already exists in the system', kimenet, re.IGNORECASE))
+                        >= max(1, len(re.findall(r'added successfully', kimenet, re.IGNORECASE))))
+                    logging.info(f"[AUDIOBUS] {name}: előkészítés -> rc={res.returncode}, a DriverStore-ban van: {fent}"
+                                 f"{' (már korábban is)' if regi else ''}")
+                    with counter_lock:
+                        if fent:
+                            staged_ok.add((drv.get('pnp_id') or '').upper())
+                        success += int(fent and not regi)
+                        skipped += int(regi)
+                        fail += int(not fent)
+                    if fent:
+                        item_states[id(drv)] = 'already' if regi else 'ok'
+                        _mark('uptodate' if regi else 'ok', name, drv.get('wu_title') or '')
+                        self.emit('task_progress', {'task': task_id, 'log':
+                                  f'  ✅ {name}: a driver a gépen van, a hangkártya a hangbusz után veszi át.'})
+                    else:
+                        _mark('fail', name, kimenet[:80])
+                        install_failed.append(drv)
+                        self.emit('task_progress', {'task': task_id, 'log': f'  ❌ {name} hiba: {kimenet[:100]}'})
+                    return
                 # pnputil kimenet: "Added driver packages:  N". Ha N==0, semmi nem települt
                 # (a csomag már a store-ban van / up-to-date, kód 259) - ezt TILOS sikernek
                 # számolni: az AutoFix katalógus-záróköre soha be nem bind-elő eszközön
@@ -4704,6 +4429,8 @@ try {
                         # átkötött). Ezért a reboot-jelzést külön visszük.
                         reboot_pending = (res.returncode == 3010
                                           or 'reboot is needed' in (res.stdout or '').lower())
+                        if drv.get('needs_codecs') and reboot_pending:
+                            self._catalog_bus_reboot_pending = True
                         # A DRIVER NÉLKÜLI (Code 28) ESZKÖZ IS ELLENŐRZÉST KAP (2026-09-26).
                         # Eddig a feltétel `drv.get('installed_inf')` is volt, tehát pont
                         # annál az eszköznél maradt el a kötés-ellenőrzés, ahol a legtöbbet
@@ -4818,6 +4545,7 @@ try {
                         fail += 1
                     self.emit('task_progress', {'task': task_id, 'log': f'  ❌ {name} hiba: {res.stdout[:100]}'})
                     _mark('fail', name, (res.stdout or '')[:80])
+                    install_failed.append(drv)
 
                 # Több-INF-es csomag fel nem használt INF-jeinek kivezetése (Razer-eset,
                 # lásd _cleanup_unused_staged_infs). Reboot-igényes telepítésnél MOST nem
@@ -4832,7 +4560,8 @@ try {
                     # valónak talált. Ezeket a takarítás nem veheti ki - lásd az ottani
                     # magyarázatot (Intel DCH kísérő-INF-ek / Code 18 eset).
                     self._cleanup_unused_staged_infs(res.stdout or '', name, task_id,
-                                                     defer=pkg_reboot, selected_infs=sel)
+                                                     defer=pkg_reboot or bool(drv.get('needs_codecs')),
+                                                     selected_infs=sel)
 
             # HALADÁS-JELZÉS CSOMAGONKÉNT (2026-08-31, terepi visszajelzés: *"nincs
             # progress bar nincs szazalek nincs ido nincs semmi csak plain szöveg"*).
@@ -4866,6 +4595,7 @@ try {
                               f'  ❌ {drv.get("name")}: váratlan hiba a telepítés közben ({e}) - '
                               f'a részletek a naplóban.'})
                     _mark('fail', drv.get('name') or '?', f'váratlan hiba: {e}')
+                    install_failed.append(drv)
                     with counter_lock:
                         fail += 1
                 finally:
@@ -4881,9 +4611,13 @@ try {
                         # "✅ kész" sorát is sikeres telepítésnek számolná).
                         'ok': s, 'fail': f, 'skipped': sk})
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-                futures = [executor.submit(_process_and_report, i, drv) for i, drv in enumerate(selected_pool)]
-                concurrent.futures.wait(futures)
+            # A HANGBUSZ UTOLJÁRA, a többi után: addigra a hangkártya drivere a DriverStore-ban van.
+            sorszamozott = list(enumerate(selected_pool))
+            for menet in ([e for e in sorszamozott if not e[1].get('needs_codecs')],
+                          [e for e in sorszamozott if e[1].get('needs_codecs')]):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                    futures = [executor.submit(_process_and_report, i, drv) for i, drv in menet]
+                    concurrent.futures.wait(futures)
 
             if self._check_cancel():
                 self.emit('task_progress', {'task': task_id, 'log': '\n❗ Megszakítva!'})
@@ -5030,6 +4764,7 @@ try {
             ('staged_nobind', '⚠️ A gyári csomag fent van, de az eszköz nem vette át',
              'nem a telepítés hiányzik, hanem a KÖTÉS → „Eszközök újrakötése” gomb vagy újraindítás'),
             ('netfail',  '↻ Le sem jött (hálózat)', 'a csomaggal nincs baj; a következő szkennelés újra felajánlja'),
+            ('held',     '⏸ Visszatartva', 'a hangkártya hozzá való drivere nélkül néma lenne a gép; a hang a mostani driverrel megy'),
             ('nolink',   '⏭️ Nincs letöltési link', 'a katalógus nem adott letölthető fájlt'),
             ('exe',      '⏭️ .exe telepítő',       'biztonsági okból nem futtatunk ismeretlen telepítőt automatikusan'),
             ('notapplied', '⚠️ A Windows nem rakta fel az eszközre',
@@ -5138,6 +4873,10 @@ try {
         self.emit('task_progress', {'task': task_id, 'log': '\n🔎 Gyári driverek ellenőrzése (visszaállítás, ha bármelyik hibás lett)...'})
         # A PnP-nek kell pár másodperc, amíg az új driverre átköti az eszközt.
         time.sleep(8)
+        if any(d.get('needs_codecs') for d, _p in generic_installs):
+            # A hangbusz után a hangkártya drivere is most települ: annak a végét is várjuk meg.
+            from app import win32
+            win32.wait_pnp_idle(60)
 
         hwids_of = {}   # {PNPDeviceID: [HardwareID nagybetűvel]} - az új példány megtalálásához
 
@@ -5217,6 +4956,17 @@ try {
                                  f"hardver-azonosítóval ({want}) igen ({twins[0]}) - azt ellenőrizzük.")
                     pnp_id = twins[0]
                     code = codes[pnp_id]
+            atkerult = audiobus_core.moved_codec(pnp_id, codes) if code is None else None
+            if atkerult:
+                # A hangkártya az Intel hangbuszára került (HDAUDIO -> INTELAUDIO): nem kihúzott eszköz,
+                # és a mostani drivere már egy másik csomag, a régit nem ítéljük meg miatta.
+                uj_kod = codes[atkerult]
+                logging.info(f"[GENERIC] {name}: átkerült az Intel hangbuszára ({atkerult}), hibakód {uj_kod}.")
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'  ✅ {name}: az Intel hangbuszán működik tovább.' if uj_kod == 0 else
+                          f'  ℹ️ {name}: átkerült az Intel hangbuszára, ott még nincs működő drivere '
+                          f'(kód {uj_kod}).'})
+                continue
             if code is None:
                 logging.warning(f"[GENERIC] {name}: az eszköz nincs a jelenlévők között, visszaállítás nélkül jelezzük.")
                 self.emit('task_progress', {'task': task_id, 'log': f'  ⚠️ {name}: az eszköz most nincs jelen ezen az azonosítón (kihúzták, vagy egy driver-csere után új azonosítóval jelent meg) - a gyári driver fent maradt.'})
@@ -5245,9 +4995,21 @@ try {
                         self.emit('task_progress', {'task': task_id, 'log': f'  ⚠️ {name}: a gyári csomag feltelepült, de az eszköz TOVÁBBRA IS a Windows driverén fut ({cur.get("inf")}) - valószínűleg más gépre szabott változat.'})
                     not_replaced.append(drv)
                     continue
-                logging.info(f"[GENERIC] {name}: gyári driver OK (hibakód 0, INF: {cur.get('inf') or '?'}).")
-                self.emit('task_progress', {'task': task_id, 'log': f'  ✅ {name}: gyári driver működik (eddig Microsoft alapdriver volt).'})
-                continue
+                nema = self._silent_codecs(drv, codes)
+                if nema:
+                    if pending is None:
+                        from app.wu_core import is_reboot_pending
+                        pending = is_reboot_pending(self._run)
+                    logging.warning(f"[AUDIOBUS] {name}: a hangbusz drivere felment, de a hangkártya nem működik "
+                                    f"rajta: {nema}; újraindítás függőben: {pending}")
+                    if pending:
+                        self.emit('task_progress', {'task': task_id, 'log': f'  ℹ️ {name}: az Intel hangbusz drivere fent van, a hangkártya az újraindítás után áll rá.'})
+                        continue
+                    code = next((c for c in nema.values() if c), 28)
+                else:
+                    logging.info(f"[GENERIC] {name}: gyári driver OK (hibakód 0, INF: {cur.get('inf') or '?'}).")
+                    self.emit('task_progress', {'task': task_id, 'log': f'  ✅ {name}: gyári driver működik (eddig Microsoft alapdriver volt).'})
+                    continue
 
             desc = PNP_ERROR_CODE_DESCRIPTIONS.get(code, f'hibakód {code}')
             logging.warning(f"[GENERIC] {name}: a gyári driver után hibakód {code} - VISSZAÁLLÁS a Windows driverére.")
@@ -5272,6 +5034,15 @@ try {
         if rolled_back:
             self.emit('task_progress', {'task': task_id, 'log': f'ℹ️ {rolled_back} db gyári driver nem vált be, azoknál maradt a Windows alapdrivere.'})
         return rolled_back
+
+    @staticmethod
+    def _silent_codecs(drv, codes):
+        """Az Intel hangbusz cseréje után melyik hangkártya NEM működik: {azonosító: hibakód|None}.
+        Üres = rendben. Hiányzó kodek csak akkor számít, ha egyik sem jelent meg az új buszon."""
+        kell = drv.get('needs_codecs') or []
+        uj = {k: audiobus_core.codec_present_as(k, codes) for k in kell}
+        hibas = {k: codes[p] for k, p in uj.items() if p and codes[p]}
+        return hibas or ({} if any(uj.values()) else {k: None for k in kell})
 
     # ================================================================
     # PROBLÉMÁS ESZKÖZÖK - EGYKATTINTÁSOS GYORSJAVÍTÁS

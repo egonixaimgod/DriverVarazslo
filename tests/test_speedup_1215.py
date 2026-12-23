@@ -216,7 +216,6 @@ class WuLoopCacheTest(_ChainCase):
         with quiet(), mock.patch.object(af, '_match_wu_updates_to_devices', side_effect=_match_and_note), \
                 mock.patch.object(af, '_iter_process_lines', side_effect=_lines), \
                 mock.patch.object(af.subprocess, 'Popen', side_effect=_popen), \
-                mock.patch.object(af, 'verify_failed_installs', return_value=[], create=True), \
                 mock.patch.object(af.time, 'sleep'):
             c._scan_and_install_wu_sync()
         return calls, c

@@ -1603,6 +1603,16 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .mp-stat.ok{color:var(--green);border-color:rgba(120,255,180,.28);background:rgba(120,255,180,.08)}
 .mp-stat.bad{color:var(--red);border-color:rgba(255,107,91,.30);background:rgba(255,107,91,.08)}
 
+/* A driver-alkalmazások (Microsoft Store) kis sávja a folyamatablakban (2026-12-23): hányadik
+   alkalmazás, mekkora a letöltés, milyen gyors, és hol tart az egész. */
+.mp-store{padding:10px 12px;border-radius:var(--r-sm);background:rgba(180,100,255,.08);
+  border:1px solid rgba(180,100,255,.25);display:flex;flex-direction:column;gap:7px}
+.mp-store-row{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--text2);
+  font-variant-numeric:tabular-nums}
+.mp-store-row>:first-child{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp-store-row>:last-child{flex:0 0 auto;white-space:nowrap}
+.mp-store-row b{color:var(--text);font-weight:700}
+
 /* ===== STRUKTURÁLT NAPLÓ =====
    Ugyanaz a szöveg, de soronként megformázva: a vezető jel ikonként balra kerül, a
    sor pedig típus szerint színt kap. Így a hibák/kihagyások kiugranak a folyamból,
@@ -3362,6 +3372,11 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
         </div>
       </div>
       <div class="progress" id="mp-progress"><div class="progress-fill" id="mp-progress-fill"></div></div>
+      <div class="mp-store" id="mp-store" style="display:none">
+        <div class="mp-store-row"><span id="mp-store-app"></span><b id="mp-store-pct"></b></div>
+        <div class="progress"><div class="progress-fill" id="mp-store-fill"></div></div>
+        <div class="mp-store-row"><span id="mp-store-state"></span><span id="mp-store-speed"></span></div>
+      </div>
       <div class="modal-counter" id="mp-counter"></div>
       <div class="modal-status" id="mp-status"></div>
       <div class="modal-time" id="mp-time"></div>
@@ -3875,6 +3890,9 @@ window.handlePyEvent = function(payload) {
       break;
     case 'task_progress':
       updateProgressModal(data);
+      break;
+    case 'store_progress':
+      updateStoreProgress(data);
       break;
     case 'task_complete':
       currentTask = null;
@@ -8972,6 +8990,7 @@ function showProgressModal(title, phase) {
   document.getElementById('mp-time').textContent = '';
   document.getElementById('mp-log').innerHTML = '';
   document.getElementById('mp-log').classList.remove('has-report');
+  document.getElementById('mp-store').style.display = 'none';
   document.getElementById('mp-progress-fill').style.width = '0%';
   document.getElementById('mp-progress').classList.remove('progress-indeterminate');
   
@@ -9023,6 +9042,25 @@ function mpEtaTick() {
   const pred = prev == null ? eta : Math.max(0, prev - 1);
   mpProg.etaShown = pred + (eta - pred) * 0.25;
   mpSetHead({eta: mpProg.etaShown < 5 ? 'pár mp' : mpFmtSecs(mpProg.etaShown)});
+}
+/* A DRIVER-ALKALMAZÁSOK SÁVJA (app/storeapps_core.py: StoreProgress). A sáv az ÖSSZES kért
+   alkalmazásra szól, a szöveg az épp futóra; sebesség csak letöltés közben van. */
+function updateStoreProgress(d) {
+  if (!d || !d.total) return;
+  const el = id => document.getElementById(id);
+  const mb = b => (b / 1048576).toLocaleString('hu-HU', {maximumFractionDigits: 1, useGrouping: false});
+  const bad = (d.failed || []).length;
+  el('mp-store').style.display = 'flex';
+  el('mp-store-fill').style.width = (d.pct || 0) + '%';
+  el('mp-store-pct').textContent = (d.pct || 0) + '%';
+  el('mp-store-app').textContent = d.done
+    ? '🛍️ Driver-alkalmazások: ' + d.ok + ' / ' + d.total + ' rendben'
+    : d.idx ? '🛍️ ' + d.idx + ' / ' + d.total + ' alkalmazás: ' + d.name
+    : '🛍️ ' + d.total + ' driver-alkalmazás kell ehhez a géphez';
+  el('mp-store-state').textContent = d.done
+    ? (bad ? '❌ Nem ment fel: ' + d.failed.join(', ') : d.ok >= d.total ? '✅ Mind fent van' : 'Megszakítva')
+    : (d.state || '') + (d.size ? ' · ' + mb(d.bytes || 0) + ' / ' + mb(d.size) + ' MB' : '');
+  el('mp-store-speed').textContent = d.speed == null ? '' : '⬇ ' + mb(d.speed) + ' MB/s';
 }
 function updateProgressModal(data) {
   if (data.phase) document.getElementById('mp-phase').textContent = data.phase;
@@ -9373,8 +9411,18 @@ function closeProgressModal() {
 // A sima megerősítő dialógusok EGYOSZLOPOSAK: a törlési előnézet panelt és a
 // kiszélesített dobozt vissza kell állítani, különben egy korábbi fix-dialógus
 // után 1040 px széles maradna egy egymondatos kérdés is.
+// EZ AZ EGYETLEN HELY, ahol az ablak alaphelyzetbe áll: minden kérdés ezzel nyílik, a
+// fix-dialógus ezzel záródik. Új rejtett sor ide is felkerül (tests/test_confirm_leak.py).
+// A `delPreviewSeq` emelése a lényeg: a fix-dialógus háttér-válaszai (előnézet, hálózat,
+// bejelentkezés) másodpercekkel a Mégse UTÁN is befutnak, és a saját soraikat újra
+// megjelenítették - a „Napló törlése” kérdésben így állt ott a fix Wi-Fi-s sora
+// (2026-12-22, terep: Lenovo, Build 467).
+const MC_OPTIONAL_ROWS = ['mc-logon-warn', 'mc-wifi-mode-row', 'mc-rebuild-wifi-row',
+  'mc-rebuild-wifi-info', 'mc-use-catalog-row', 'mc-skip-printers-row', 'mc-keep-software-row',
+  'mc-wu-pause-row', 'mc-note-row', 'mc-pw-row', 'mc-del-panel'];
 function mcResetLayout() {
-  document.getElementById('mc-del-panel').style.display = 'none';
+  delPreviewSeq++;
+  MC_OPTIONAL_ROWS.forEach(id => { document.getElementById(id).style.display = 'none'; });
   document.getElementById('mc-box').style.maxWidth = '480px';
   // A fix-dialógus a bal hasábot fix szélességűre állítja - egy sima kérdésnél ismét
   // a teljes szélességet kapja.
@@ -9876,26 +9924,11 @@ function showAutoFixConfirm(title, message) {
       // GYORS MOD: kikapcsolva a lanc csak a WU Agentbol telepit (--no-catalog).
       const useCatalog = document.getElementById('mc-use-catalog').checked;
       const keep = delKeepPackages();
-      // A gomb szürkesége nem szivároghat át a következő dialógusra (nem mind hívja az mcResetLayout-ot).
-      mcFixActive = mcArmed = false;
-      const yb = document.getElementById('mc-yes');
-      yb.disabled = false;
-      yb.style.opacity = '';
-      yb.style.cursor = '';
-      document.getElementById('mc-wu-pause-row').style.display = 'none';
-      document.getElementById('mc-use-catalog-row').style.display = 'none';
-      document.getElementById('mc-logon-warn').style.display = 'none';
-      document.getElementById('mc-wifi-mode-row').style.display = 'none';
-      document.getElementById('mc-rebuild-wifi-row').style.display = 'none';
-      document.getElementById('mc-rebuild-wifi-info').style.display = 'none';
-      document.getElementById('mc-skip-printers-row').style.display = 'none';
-      document.getElementById('mc-keep-software-row').style.display = 'none';
-      document.getElementById('mc-del-panel').style.display = 'none';
-      document.getElementById('mc-box').style.maxWidth = '480px';
-      document.getElementById('mc-box').style.maxHeight = '';
-      document.getElementById('mc-left').style.flex = '1 1 420px';
+      // A fenti értékek kiolvasása UTÁN: innentől semmi nem szivároghat át a következő kérdésre.
+      mcResetLayout();
       resolve({ ok: val, skipPrinters: skip, wifiMode: wifi, rebuildWifi: rebuildWifi, wuPause: wuPause, useCatalog: useCatalog, keepPackages: keep });
     };
+    mcResetLayout();
     document.getElementById('mc-title').textContent = title;
     document.getElementById('mc-message').textContent = message;
     document.getElementById('mc-no').style.display = 'none';
@@ -10080,6 +10113,7 @@ function showPromptTextarea(title, message) {
       document.getElementById('mc-note-input').value = '';
       resolve(val ? note : null);
     };
+    mcResetLayout();
     document.getElementById('mc-title').textContent = title;
     document.getElementById('mc-message').textContent = message;
     document.getElementById('mc-no').style.display = 'none';
@@ -10101,6 +10135,7 @@ function showNamePrompt(title, message, okText, placeholder) {
       document.getElementById('mc-note-input').value = '';
       resolve(val ? v : null);
     };
+    mcResetLayout();
     document.getElementById('mc-title').textContent = title;
     document.getElementById('mc-message').textContent = message;
     document.getElementById('mc-no').style.display = 'none';

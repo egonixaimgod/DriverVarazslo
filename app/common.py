@@ -964,7 +964,7 @@ _CALL_LOG_EXCLUDE = {
     # logból kiszorítja a valódi előzményt - épp azt, amiből a hibát keressük. A
     # tényleges DÖNTÉS (mennyi sorból melyik nyert és miért) egyetlen összegző sorként
     # megy ki a _catalog_find_driver-ből, ami többet ér, mint a hívásonkénti nyers zaj.
-    '_catalog_row_score', '_catalog_row_is_microsoft',
+    '_catalog_row_score',
     # A RAM TEST HCI-figyelő ciklusa (2026-11-09, terepi naplóból MÉRVE: ASRock B450M, Build 407,
     # egész éjszakás teszt): 2 mp-enként, példányonként hívódnak, 54 944 naplósorból 54 136
     # ezek [CALL]-párja volt - 5 MB kb. 2 óránként, a 9,5 órás teszt első 8,5 órája kiesett a
@@ -1047,17 +1047,18 @@ _CALL_LOG_EXCLUDE = {
     #   = ~770 KB, a napló ~41%-a. A szabály (fent: "még aznap tedd rá") már le volt írva.
     #
     # A DÖNTÉS MEGMARAD: a gyűjtő "[CATALOG] Keresés: <eszköz> (<hwid>)" sort ír minden
-    # kulcs elé; a nyertest és a legjobb pontszámot a "Döntés:" összegző sor mondja ki; a
-    # kiadás-kapu és a holtverseny-döntő minden érdemi ágon saját INFO-sort ír; a
-    # csonkolás a "mélyebben újra keresünk" sorban látszik. A KIVÉTELEK sem vesznek el:
+    # kulcs elé; a nyertest, a szintjét és a tartalékait a "Döntés:" összegző sor mondja ki
+    # (2026-12-23 óta a döntés az app/catalogpick_core.py-ban van, a kiesett sorok okonkénti
+    # számával); a csonkolás a "mélyebben újra keresünk" sorban látszik. A KIVÉTELEK sem vesznek el:
     # mind a `_catalog_find_driver`-en belül fut, amit a hívó WARNING-gal és teljes
     # veremmel naplóz (lásd fent, 2026-09-07). A `_catalog_driver_models` a holtverseny-
     # döntő segédje, az `invalidate_driver_cache` pedig MINDEN DriverStore-módosító
     # parancs után fut (a `[CMD]` sor maga a bizonyíték; ha valóban eldob valamit, saját
     # DEBUG sort ír).
     '_catalog_key_truncated', '_catalog_note_total', '_catalog_collect_rows',
-    '_catalog_release_gate', '_catalog_score_rows', '_catalog_break_tie',
-    '_catalog_driver_models', 'invalidate_driver_cache',
+    '_catalog_driver_models', '_catalog_machine_maker', 'invalidate_driver_cache',
+    # Eszközönként hívott egysoros lekérdező (2026-12-23); a kör elején a „Láncon belüli emlék” sor mondja ki.
+    '_catalog_chain_mode',
 }
 
 

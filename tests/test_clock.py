@@ -154,6 +154,9 @@ class _Chain(af.GuiAutofixMixin):
     def _disable_sleep_sync(self, *a, **k):
         pass
 
+    def _no_bind_forget_state(self):
+        self.cmds.append('no-bind felejtés')        # a GuiHwScanMixin-é (tests/test_second_fix_1223.py)
+
     def _schedule_autofix_resume(self, flag, task_id='autofix', required=True):
         self.scheduled.append(flag)
         return True

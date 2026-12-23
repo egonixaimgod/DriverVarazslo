@@ -146,3 +146,11 @@ _REAL_OVERLAY_INSTALLED = _ovl.overlay_installed
 # A valódi lemezt (os.path.exists) soha nem nézi; egy teszt saját `exists` csonkja átmegy.
 _ovl.overlay_installed = lambda exists=os.path.exists: [] if exists is os.path.exists else _REAL_OVERLAY_INSTALLED(exists)
 _ovl._fix_state_path = lambda path=None: path or os.path.join(tempfile.gettempdir(), 'dv_test_overlay_fix_tiltas.json')
+
+# VÉDŐHÁLÓ (2026-12-22): a Lenovo Vantage szüneteltetése (a fix eleje/vége) ugyanígy a valódi gép
+# szolgáltatásaihoz és a valódi C:\DriverVarazslo-hoz nyúlna.
+from app import vendorupd_core as _vu  # noqa: E402
+
+_REAL_VENDOR_INSTALLED = _vu.vendor_installed
+_vu.vendor_installed = lambda exists=os.path.exists: [] if exists is os.path.exists else _REAL_VENDOR_INSTALLED(exists)
+_vu._fix_state_path = lambda path=None: path or os.path.join(tempfile.gettempdir(), 'dv_test_gyari_frissito_tiltas.json')

@@ -161,7 +161,7 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 - **A telepített verzió mindenhol látszik:** a felajánlott driver dátuma és verziója a jelenlegi mellett.
 - **Két mód:** teljes keresés a Microsoft Update Catalog bevonásával, vagy ⚡ gyors mód csak Windows Update-tel. Külön kapcsolóval a már gyári driveren futó eszközökhöz is keres újabbat.
 - **Hibakódos eszközök gyorsjavítása** (engedélyezés, újraindítás) közvetlenül a listából.
-- **Store-alkalmazások:** a driverek által kért vezérlőpultokat (pl. NVIDIA Vezérlőpult, Realtek Audio Console, Intel Graphics Command Center) is felismeri és telepíti.
+- **Store-alkalmazások:** a driverek által kért vezérlőpultokat (pl. NVIDIA Vezérlőpult, Realtek Audio Console, Intel Graphics Command Center) is felismeri és telepíti. A folyamatablakban külön sáv mutatja, hányadiknál tart, és mekkora a letöltési sebesség; a fix csak ezután zárul le.
 - Az **elrejtett** Windows Update-drivereket megmutatja, de szándékosan nem telepíti: azokat valaki tudatosan tiltotta le.
 
 </details>
