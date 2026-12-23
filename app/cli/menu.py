@@ -1466,6 +1466,8 @@ def _benchmark_flow(api):
     if res:
         ui.kv('Cinebench', res.get('cinebench') or '-')
         ui.kv('FurMark FPS', res.get('furmark') or '-')
+        for w in res.get('warnings') or []:
+            ui.warn(w)
         name = ui.ask('Gép neve a ranglistához (üresen = nem töltjük fel)')
         if name:
             api.upload_benchmark_result(res.get('cinebench'), res.get('furmark'), name)

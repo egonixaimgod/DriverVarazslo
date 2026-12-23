@@ -25,6 +25,8 @@ from app import common
 from app import toollib_core
 from app.common import _app_data_dir
 from app.win32 import get_work_area
+from app.win32 import on_battery
+from app.display_core import active_refresh_rates
 from app.benchmark_defs import BENCH_TOOLS
 from app.benchmark_defs import CINEBENCH_TIMEOUT_S
 from app.benchmark_defs import FURMARK_BENCH_TIME_MS
@@ -35,6 +37,9 @@ from app.benchmark_defs import FURMARK_MSAA
 from app.benchmark_defs import FURMARK_BENCH_RUNS
 from app.benchmark_defs import FURMARK_BENCH_MAX_EXTRA_RUNS
 from app.benchmark_defs import FURMARK_MIN_COMPARABLE_RUNS
+from app.benchmark_defs import FURMARK_PRECISE_BELOW_FRAMES
+from app.benchmark_defs import NVIDIA_SMI_FIELDS
+from app.benchmark_defs import NVIDIA_SMI_SAMPLE_AT_S
 from app.benchmark_defs import FURMARK_FRAME_DELTA_FILE
 from app.benchmark_defs import FURMARK_FRAME_DELTA_MAX_X
 from app.benchmark_defs import FURMARK_FRAME_DELTA_MAX_Y
@@ -55,7 +60,11 @@ from app.benchmark_core import machine_row_id
 from app.benchmark_core import build_cinebench_cmd
 from app.benchmark_core import parse_cinebench_output
 from app.benchmark_core import build_furmark_cmd
-from app.benchmark_core import find_furmark_score_file
+from app.benchmark_core import furmark_score_sizes
+from app.benchmark_core import read_new_furmark_scores
+from app.benchmark_core import parse_nvidia_smi
+from app.benchmark_core import benchmark_warnings
+from app.benchmark_core import order_gpus_by_measured
 from app.benchmark_core import parse_furmark_scores
 from app.benchmark_core import fetch_leaderboard as core_fetch_leaderboard
 from app.benchmark_core import upload_result as core_upload_result
@@ -205,12 +214,12 @@ class GuiBenchmarkMixin:
         logging.warning(f"[BENCHMARK] {label} folyamat kilövése (pid={pid})...")
         self._run(['taskkill', '/F', '/T', '/PID', str(pid)], ok_codes=(0, 128))
 
-    def _bench_wait_process(self, proc, timeout_s, label):
+    def _bench_wait_process(self, proc, timeout_s, label, on_tick=None):
         """Egy elindított benchmark-folyamat megvárása megszakítás-figyeléssel: 1 mp-enként
         ellenőrzi a kilépést, a cancel-jelzőt és az időkorlátot (monotonic órával). SZÁNDÉKOSAN
         nem logol iterációnként (forró ciklus). Kimenet: 'exit' (magától kilépett) vagy
         'timeout' (az időkorlát után kilőttük); megszakításkor _BenchCancelled-et dob (a
-        folyamatot előbb kilőve)."""
+        folyamatot előbb kilőve). `on_tick(eltelt_mp)`: körönként meghívva, amíg fut."""
         start = time.monotonic()
         logging.info(f"[BENCHMARK] Várakozás a(z) {label} folyamatra (pid={proc.pid}, plafon={timeout_s:.0f} mp)...")
         while True:
@@ -225,6 +234,8 @@ class GuiBenchmarkMixin:
                 logging.warning(f"[BENCHMARK] {label} nem lépett ki {timeout_s:.0f} mp alatt - kilövés.")
                 self._bench_kill_pid(proc.pid, label)
                 return 'timeout'
+            if on_tick:
+                on_tick(time.monotonic() - start)
             time.sleep(1)
 
     def _run_cinebench_capture(self, exe_path):
@@ -294,48 +305,51 @@ class GuiBenchmarkMixin:
         except Exception as e:
             logging.warning(f"[BENCHMARK] A FurMark keretméret mentése nem sikerült: {e}")
 
-    def _run_furmark_once(self, exe_path, width, height):
+    def _nvidia_sampler(self):
+        """(figyelő, eredmény-dict) az nvidia-smi egyszeri lekérdezéséhez egy FurMark-futás közepén; NVIDIA
+        driver nélkül (None, {}). A teljes sor a naplóba megy: ebből látszik, ha egy kártyát a teljesítmény-
+        korlátja, az órajele vagy a hőfoka tesz lassabbá a többi ugyanolyannál."""
+        exe = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'nvidia-smi.exe')
+        if not os.path.exists(exe):
+            return None, {}
+        out = {}
+
+        def tick(elapsed):
+            if elapsed < NVIDIA_SMI_SAMPLE_AT_S or 'sample' in out:
+                return
+            res = self._run([exe, '--query-gpu=' + ','.join(NVIDIA_SMI_FIELDS), '--format=csv,noheader,nounits'],
+                            timeout=8)
+            out['sample'] = parse_nvidia_smi(getattr(res, 'stdout', '') or '')
+            logging.info(f"[BENCHMARK] Az NVIDIA kártya állapota a FurMark alatt: {out['sample'] or 'nem olvasható'}")
+        return tick, out
+
+    def _run_furmark_once(self, exe_path, width, height, frames=None, on_tick=None):
         """EGY FurMark mérőfutás a megadott ablakmérettel + az eredmény kiolvasása a
         /log_score által írt score-fájlból. Egyes FurMark-verziók a benchmark után
         eredmény-ablakot hagynak fenn - a türelmi idő után a folyamatot kilőjük, a
-        score-fájl ilyenkor már kint van. Visszaad: a parse_furmark_scores dict-je
-        kiegészítve a kért mérettel ('req_w'/'req_h'), vagy None."""
+        score-fájl ilyenkor már kint van. `frames`: idő helyett ennyi képkockáig (gyenge
+        kártya). Visszaad: a parse_furmark_scores dict-je kiegészítve a kért mérettel
+        ('req_w'/'req_h') és azzal, hogy képkocka szerint mért-e ('precise'), vagy None."""
         exe_dir = os.path.dirname(exe_path)
-        # time.time() itt SZÁNDÉKOS: fájl-mtime-mal (falióra-bélyeggel) hasonlítjuk össze,
-        # nem időtartamot mérünk. 5 mp ráhagyás az óra/fájlrendszer felbontására.
-        start_stamp = time.time() - 5
-        cmd = build_furmark_cmd(exe_path, width, height)
+        before = furmark_score_sizes(exe_dir)
+        cmd = build_furmark_cmd(exe_path, width, height, frames)
         logging.info(f"[BENCHMARK] [CMD] Popen futtatása: {subprocess.list2cmdline(cmd)}")
         proc = subprocess.Popen(cmd, cwd=exe_dir, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self._stress_pids['furmark'] = proc.pid  # stop_stress_tests biztonsági hálója
         try:
             outcome = self._bench_wait_process(
-                proc, FURMARK_BENCH_TIME_MS / 1000 + FURMARK_EXIT_GRACE_S, 'FurMark')
+                proc, FURMARK_BENCH_TIME_MS / 1000 + FURMARK_EXIT_GRACE_S, 'FurMark', on_tick)
         finally:
             self._stress_pids.pop('furmark', None)
         if outcome == 'timeout':
             logging.info("[BENCHMARK] FurMark kilőve a türelmi idő után (ismert viselkedés: "
                          "eredmény-ablak maradhat fenn) - a score-fájlt így is megnézzük.")
-        score_file = find_furmark_score_file(exe_dir, min_mtime=start_stamp)
-        if not score_file:
-            return None
-        try:
-            with open(score_file, 'r', encoding='utf-8', errors='replace') as fh:
-                text = fh.read()
-        except OSError as e:
-            logging.error(f"[BENCHMARK] FurMark score-fájl olvasási hiba ({score_file}): {e}")
-            return None
-        res = parse_furmark_scores(text)
+        text = read_new_furmark_scores(exe_dir, before)
+        res = parse_furmark_scores(text) if text else None
         if not res:
             return None
-        # Kereszt-ellenőrzés: a FurMark a képkockaszámot adja vissza kilépési kódként is
-        # (terepen mérve: returncode=618 mellett [FRAMES=618]) - ha a kettő egyezik, a
-        # kiolvasott eredmény bizonyítottan a MOSTANI futásé.
-        if res.get('score') is not None and proc.returncode == res['score']:
-            logging.info(f"[BENCHMARK] Kereszt-ellenőrzés OK: a kilépési kód ({proc.returncode}) "
-                         f"megegyezik a score-fájl képkockaszámával.")
-        res['req_w'], res['req_h'] = width, height
+        res['req_w'], res['req_h'], res['precise'] = width, height, bool(frames)
         return res
 
     def _run_furmark_capture(self, exe_path, progress=None):
@@ -346,7 +360,9 @@ class GuiBenchmarkMixin:
         versenyeznek egymással - a gép legelső mérésénél az első futás még a névleges
         ABLAKMÉRETET kéri (abból tanuljuk meg az ablakkeretet), tehát kisebb képen készül és
         nem indulhat; ilyenkor egy PÓT-FUTÁS pótolja a hiányzó összehasonlítást.
-        Visszaad: (FPS, ténylegesen renderelt felbontás szövegként) vagy (None, None)."""
+        Gyenge kártyán (`FURMARK_PRECISE_BELOW_FRAMES`) az első után képkocka szerint mérünk.
+        Visszaad: a nyertes futás dict-je ('fps', 'resolution', 'msaa', 'renderer'…) az összes
+        versenyző futás FPS-ével ('all_fps') és az nvidia-smi mintával ('nvidia'), vagy None."""
         nominal = (FURMARK_BENCH_WIDTH, FURMARK_BENCH_HEIGHT)
         nominal_str = f'{nominal[0]}x{nominal[1]}'
         delta = self._furmark_delta_load()
@@ -357,7 +373,10 @@ class GuiBenchmarkMixin:
                      f"munkaterület: {wa_txt}).")
         results = []
         give_up_compensation = False
+        relearned = False
         run_no = 0
+        last_frames = None
+        sampler, nvidia = self._nvidia_sampler()
         while True:
             run_no += 1
             if run_no > FURMARK_BENCH_RUNS:
@@ -379,12 +398,15 @@ class GuiBenchmarkMixin:
                 progress(run_no, max(FURMARK_BENCH_RUNS, run_no))
             w, h, compensated = plan_furmark_size(
                 nominal[0], nominal[1], None if give_up_compensation else delta, work_area)
-            res = self._run_furmark_once(exe_path, w, h)
+            frames = max(last_frames, 1) if last_frames is not None \
+                and last_frames < FURMARK_PRECISE_BELOW_FRAMES else None
+            res = self._run_furmark_once(exe_path, w, h, frames, sampler if run_no == 1 else None)
             if not res:
                 logging.warning(f"[BENCHMARK] A(z) {run_no}. FurMark futás nem adott értelmezhető "
                                 f"eredményt - a többi futás eredménye számít.")
                 continue
             actual = res.get('resolution')
+            last_frames = res.get('score')
             res['exact'] = (actual == nominal_str)
             results.append(res)
             logging.info(f"[BENCHMARK] FurMark {run_no}/{max(FURMARK_BENCH_RUNS, run_no)}. futás: "
@@ -409,6 +431,18 @@ class GuiBenchmarkMixin:
             # Nem a névleges felbontás jött ki - vagy még nem ismerjük a keretet (ilyenkor most
             # tanuljuk meg), vagy már kompenzáltunk és MÉGSEM stimmel: utóbbi azt jelenti, hogy
             # a kép csonkult (kis kijelző), és a további kompenzáció csak rontana rajta.
+            if compensated and not relearned:
+                # A MENTETT KERET EGY MÁSIK GÉPÉ VAGY MONITORÉ (2026-12-23): a bolt teszt-SSD-je gépről gépre
+                # vándorol, a keret viszont a kijelző nagyításától függ. Egyszer újratanuljuk ebből a
+                # futásból; a régi kód itt feladta, és a mérés végig rossz képméreten ment.
+                fresh = furmark_frame_delta(w, h, actual, FURMARK_FRAME_DELTA_MAX_X, FURMARK_FRAME_DELTA_MAX_Y)
+                if fresh and fresh != delta:
+                    logging.warning(f"[BENCHMARK] A mentett ablakkeret ({delta[0]}x{delta[1]}) nem ehhez a géphez/"
+                                    f"kijelzőhöz tartozik (kért {w}x{h}, renderelt {actual}) - újratanulva: "
+                                    f"{fresh[0]}x{fresh[1]}.")
+                    relearned, delta = True, fresh
+                    self._furmark_delta_save(*fresh)
+                    continue
             if compensated:
                 logging.warning(f"[BENCHMARK] A kompenzált ablak ({w}x{h}) ELLENÉRE sem a névleges "
                                 f"felbontás renderelődött ({actual}) - a kép a képernyőhöz csonkult. "
@@ -436,12 +470,14 @@ class GuiBenchmarkMixin:
                 give_up_compensation = True
         if not results:
             logging.error("[BENCHMARK] Egyik FurMark futás sem adott értelmezhető eredményt.")
-            return None, None
+            return None
         # A NÉVLEGES felbontáson renderelt eredmények versenyeznek egymással; ha ilyen nincs
         # (pl. kis kijelzőn csonkul a kép), akkor a meglévők közül a legjobb - egy csonkított
         # szám is jobb, mint a semmi (ez a "soha ne maradjon eredmény nélkül" alapelv).
         exact = [r for r in results if r.get('exact')]
         pool = exact or results
+        # A képkocka szerint mért eredmény pontosabb, az egész képkockára kerekítettel nem versenyez.
+        pool = [r for r in pool if r.get('precise')] or pool
         best = max(pool, key=lambda r: r.get('fps') or 0)
         all_fps = [f"{r.get('fps')} FPS @ {r.get('resolution')} / {r.get('msaa')}x MSAA"
                    for r in results]
@@ -462,7 +498,7 @@ class GuiBenchmarkMixin:
                             f"mód: {best.get('mode')}) - vagy a kliens-terület kisebb a kért ablaknál "
                             f"(ablakkeret + címsor), vagy a Windows/a driver levágta a kért méretet. "
                             f"Az FPS emiatt nem teljesen összemérhető más gépekével.")
-        return best.get('fps'), (actual.replace('x', '×') if actual else None)
+        return {**best, 'all_fps': fps_vals, 'nvidia': nvidia.get('sample')}
 
     def _kill_running_bench_tools(self):
         """A mérés ELŐTT: a már futó stressz-/benchmark programok kilövése. Terepen mérve
@@ -566,6 +602,11 @@ class GuiBenchmarkMixin:
                 # percekig nincs felhasználói input - egy alvó gép a teszt közepén megállna).
                 self._lock_power_for_stress()
                 power_locked = True
+                battery = on_battery()
+                logging.info(f"[BENCHMARK] Akkumulátorról megy: {battery}")
+                if battery:
+                    self.emit('toast', {'message': '🔋 A gép akkumulátorról megy, így lassabb lesz az eredmény. '
+                                                   'Dugd rá a töltőt!', 'type': 'warning'})
                 progress('prep', 'done', 'Programok készen, energiagazdálkodás zárolva.')
 
                 # --- 1) Cinebench multi-thread ---
@@ -585,15 +626,22 @@ class GuiBenchmarkMixin:
                     progress('furmark', 'run', f'{FURMARK_SETTINGS_LABEL} — {run_no}/{run_total}. '
                                                f'mérés fut (a jobbik eredmény számít)...')
 
-                fm_fps, fm_res = self._run_furmark_capture(fm_exe, progress=fm_progress)
+                fm = self._run_furmark_capture(fm_exe, progress=fm_progress)
                 if self._bench_cancel:
                     raise _BenchCancelled()
-                if fm_fps is None:
+                if not fm or fm.get('fps') is None:
                     raise _BenchAbort('A FurMark nem írt ki FPS-eredményt (részletek a debug logban).')
+                fm_fps = fm['fps'] if fm['fps'] >= 30 else round(fm['fps'], 2)
+                self._bench_renderer = fm.get('renderer')
+                warnings = benchmark_warnings(fm, specs.get('gpus') or [], battery or on_battery(),
+                                              active_refresh_rates(), fm.get('nvidia'))
+                for w in warnings:
+                    logging.warning(f"[BENCHMARK] Nem összehasonlítható eredmény: {w}")
                 # A ténylegesen renderelt felbontást mutatjuk (nem a kértet): ha a Windows
                 # levágta az ablakot, a szerviz LÁSSA, hogy nem a szabvány beállítás futott.
-                shown_res = fm_res or f'{FURMARK_BENCH_WIDTH}×{FURMARK_BENCH_HEIGHT}'
-                progress('furmark', 'done', f'{fm_fps} FPS · {shown_res} · {FURMARK_MSAA}× MSAA')
+                shown_res = (fm.get('resolution') or f'{FURMARK_BENCH_WIDTH}x{FURMARK_BENCH_HEIGHT}').replace('x', '×')
+                shown_msaa = FURMARK_MSAA if fm.get('msaa') is None else fm['msaa']
+                progress('furmark', 'done', f'{fm_fps} FPS · {shown_res} · {shown_msaa}× MSAA')
 
                 # --- 3) Eredmény a nézetnek: már csak a gép nevét kell beírni ---
                 elapsed = time.monotonic() - t0
@@ -603,8 +651,9 @@ class GuiBenchmarkMixin:
                 self.emit('benchmark_auto_result', {
                     'ok': True, 'cinebench': cb_score, 'furmark': fm_fps,
                     'cinebench_settings': CINEBENCH_SETTINGS_LABEL,
-                    'furmark_settings': f'{shown_res} · {FURMARK_MSAA}× MSAA · '
+                    'furmark_settings': f'{shown_res} · {shown_msaa}× MSAA · '
                                         f'{FURMARK_BENCH_TIME_MS // 1000} mp',
+                    'warnings': warnings,
                     'suggested_name': specs.get('machine_name', '')})
                 self.emit('toast', {'message': '🏁 Benchmark kész! Írd be a gép nevét, és megy fel a ranglistára.', 'type': 'success'})
             except _BenchCancelled:
@@ -715,7 +764,7 @@ class GuiBenchmarkMixin:
                     'cpu': specs.get('cpu', ''),
                     'motherboard': specs.get('motherboard', ''),
                     'ram': specs.get('ram', ''),
-                    'gpu': specs.get('gpu', ''),
+                    'gpu': order_gpus_by_measured(specs.get('gpu', ''), getattr(self, '_bench_renderer', None)),
                     'cinebench': cinebench_score if cinebench_score is not None else '',
                     'furmark': furmark_fps if furmark_fps is not None else '',
                     'heaven': furmark_fps if furmark_fps is not None else '',

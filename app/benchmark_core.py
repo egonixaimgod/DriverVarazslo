@@ -22,6 +22,7 @@ import winreg
 from app.common import _ps_quote
 from app.benchmark_defs import BENCH_TOOLS
 from app.benchmark_defs import BENCHMARK_API_URL_DEFAULT
+from app.report_core import physical_gpus
 # === /AUTO-IMPORTS ===
 
 
@@ -80,7 +81,7 @@ def parse_cinebench_output(text):
     return score
 
 
-def build_furmark_cmd(exe_path, width=None, height=None):
+def build_furmark_cmd(exe_path, width=None, height=None, frames=None):
     """A FurMark 1.x parancssori benchmark-futtatás teljes parancsa (/nogui /benchmark
     /max_time /width /height /msaa /xtreme_burning /log_score ... - a beállítások mind a
     benchmark_defs.py-ban).
@@ -88,13 +89,18 @@ def build_furmark_cmd(exe_path, width=None, height=None):
     A `width`/`height` az ABLAKKERET-KOMPENZÁCIÓHOZ írja felül a névleges ablakméretet: a
     FurMark a kliens-területre renderel, tehát a kért méretnél kisebb kép jön ki, és a
     különbséget (keret + címsor) gépenként külön kell ráhagyni, hogy mindenhol pontosan a
-    névleges felbontás renderelődjön. Alapesetben (None) a névleges méret megy."""
+    névleges felbontás renderelődjön. Alapesetben (None) a névleges méret megy.
+
+    `frames`: idő helyett ennyi képkockáig mér (gyenge kártya, `FURMARK_PRECISE_BELOW_FRAMES`);
+    a terhelés ugyanaz, csak a megállás feltétele más."""
     from app.benchmark_defs import FURMARK_CLI_ARGS, FURMARK_BENCH_WIDTH, FURMARK_BENCH_HEIGHT
     args = list(FURMARK_CLI_ARGS)
     if width and width != FURMARK_BENCH_WIDTH:
         args = [f'/width={width}' if a.startswith('/width=') else a for a in args]
     if height and height != FURMARK_BENCH_HEIGHT:
         args = [f'/height={height}' if a.startswith('/height=') else a for a in args]
+    if frames:
+        args = [f'/max_frames={frames}' if a.startswith('/max_time=') else a for a in args]
     return [exe_path] + args
 
 
@@ -156,42 +162,44 @@ def plan_furmark_size(nominal_w, nominal_h, delta, work_area=None):
     return w, h, True
 
 
-def find_furmark_score_file(exe_dir, min_mtime=None):
-    """A FurMark pontszám-fájljának megkeresése az exe mappájában. A /log_score a
-    FurMark-Scores.txt-be ír (append), de a fájlnév verziónként változhatott, ezért
-    minden '*score*.txt'-t megnézünk és a legfrissebbet vesszük. Ha min_mtime meg van
-    adva, csak az ANNÁL újabban módosított fájl számít - így egy korábbi futás ott
-    maradt fájlja nem olvasható be friss eredményként."""
-    best, best_mtime = None, -1
+def furmark_score_sizes(exe_dir):
+    """A FurMark mappájában lévő score-fájlok mérete: {útvonal: bájt}. A futás ELŐTT kell elmenteni, mert a
+    fájl bővülő napló: csak ami utána íródott bele, az a mostani futásé (`read_new_furmark_scores`)."""
     try:
-        for fn in os.listdir(exe_dir):
-            if fn.lower().endswith('.txt') and 'score' in fn.lower():
-                path = os.path.join(exe_dir, fn)
-                try:
-                    mtime = os.path.getmtime(path)
-                except OSError:
-                    continue
-                if mtime > best_mtime:
-                    best, best_mtime = path, mtime
+        paths = [os.path.join(exe_dir, fn) for fn in os.listdir(exe_dir)
+                 if fn.lower().endswith('.txt') and 'score' in fn.lower()]
+        return {p: os.path.getsize(p) for p in paths}
     except OSError as e:
         logging.warning(f"[BENCHMARK] FurMark score-fájl keresési hiba ({exe_dir}): {e}")
-        return None
-    if best is None:
-        logging.warning(f"[BENCHMARK] Nincs '*score*.txt' a FurMark mappájában: {exe_dir}")
-        return None
-    if min_mtime is not None and best_mtime < min_mtime:
-        logging.warning(f"[BENCHMARK] A FurMark score-fájl ({best}) RÉGEBBI a mostani futásnál "
-                        f"(mtime={best_mtime:.0f} < indítás={min_mtime:.0f}) - a mostani futás nem írt eredményt.")
-        return None
-    logging.info(f"[BENCHMARK] FurMark score-fájl: {best}")
-    return best
+        return {}
+
+
+def read_new_furmark_scores(exe_dir, before):
+    """Amit a MOSTANI futás írt a score-fájlba, vagy None. A régi változat a fájl idejét nézte 5 mp
+    ráhagyással: ha egy futás összeomlott, az előző (pár mp-es) futás sorát olvasta be újra (2026-12-23)."""
+    for path, size in furmark_score_sizes(exe_dir).items():
+        old = before.get(path, 0)
+        if size == old:
+            continue
+        try:
+            with open(path, 'rb') as fh:
+                fh.seek(old if size > old else 0)       # kisebb lett: újrakezdett fájl
+                text = fh.read().decode('utf-8', 'replace')
+        except OSError as e:
+            logging.error(f"[BENCHMARK] FurMark score-fájl olvasási hiba ({path}): {e}")
+            return None
+        logging.info(f"[BENCHMARK] FurMark eredmény-sor: {text.strip()[-400:]!r}")
+        return text
+    logging.warning(f"[BENCHMARK] A mostani FurMark futás nem írt eredményt (score-fájlok: {before}).")
+    return None
 
 
 def parse_furmark_scores(text):
     """A FurMark score-fájl (append-napló) UTOLSÓ bejegyzéséből az FPS (és a pontszám)
     kiolvasása. A fájlformátum ERŐSEN verziófüggő, ezért több mintát próbálunk, mindig az
-    utolsó találatot véve. Visszaad: {'fps', 'score', 'resolution', 'mode', 'msaa'} vagy
-    None, ha semmi értelmezhető nincs a szövegben.
+    utolsó találatot véve. Visszaad: {'fps', 'score', 'resolution', 'mode', 'msaa', 'renderer'}
+    vagy None, ha semmi értelmezhető nincs a szövegben. A 'renderer' az a kártya, amelyik
+    TÉNYLEGESEN rajzolt (két GPU-s gépen nem biztos, hogy az, amelyiket mérni akartuk).
 
     Az 'msaa' azért kell, mert 2026-07-31 óta 8x MSAA-val mérünk: egy régi kártyán/driveren a
     kért mintavétel CSENDBEN lejjebb eshet, és akkor az az FPS nem hasonlítható a többihez.
@@ -202,7 +210,8 @@ def parse_furmark_scores(text):
          emiatt bukott el az első kiadás és jelent meg 'a FurMark nem indult el'-ként):
            AMD Radeon RX 6500 XT - [FRAMES=618] - [TIME_MS=10000] - [Resolution=1898x1024]
            - [MSAA=0X] - [Mode=Windowed] - GPU Temp Max=... - FurMark 1.39.3.0 - [Date=...]
-         Innen az FPS SZÁMÍTOTT érték: FRAMES / (TIME_MS / 1000).
+         Innen az FPS SZÁMÍTOTT érték: FRAMES / (TIME_MS / 1000). /max_frames módban ugyanez
+         fordított sorrendben, valódi eltelt idővel: [TIME_MS=10650] - [Frames=12].
       2. Klasszikus 1.x: "... 3162 points (FPS: 52) ..." vagy "... 3162 points (52 FPS, ...)".
       3. Külön mezők: "FPS: 52" / "52 FPS" és "Score: 3162".
     """
@@ -214,6 +223,13 @@ def parse_furmark_scores(text):
     resolution = None
     mode = None
     msaa = None
+
+    # Az 1.39-es sor minden mezője EGY futásé: csak az utolsó ilyen sort nézzük, különben egy hiányzó
+    # mező helyére egy korábbi futásé kerülne.
+    rows = [ln for ln in text.splitlines() if _re.search(r'\[\s*FRAMES\s*=', ln, _re.IGNORECASE)]
+    if rows:
+        text = rows[-1]
+    renderer = text.split(' - [')[0].split('/PCIe')[0].strip() or None if rows and ' - [' in text else None
 
     res_m = _re.findall(r'\[\s*Resolution\s*=\s*([0-9]+x[0-9]+)', text, _re.IGNORECASE)
     if res_m:
@@ -232,10 +248,12 @@ def parse_furmark_scores(text):
     if fr and tm and int(tm[-1]) > 0:
         frames, time_ms = int(fr[-1]), int(tm[-1])
         score = frames                      # a FurMark "pontszáma" maga a képkockaszám
-        fps = round(frames * 1000.0 / time_ms, 1)
+        fps = frames * 1000.0 / time_ms
+        fps = round(fps, 1 if fps >= 30 else 3)
         logging.info(f"[BENCHMARK] FurMark (1.39-es formátum): FRAMES={frames}, TIME_MS={time_ms} "
-                     f"-> FPS={fps}, felbontás={resolution}, MSAA={msaa}, mód={mode}")
-        return {'fps': fps, 'score': score, 'resolution': resolution, 'mode': mode, 'msaa': msaa}
+                     f"-> FPS={fps}, felbontás={resolution}, MSAA={msaa}, mód={mode}, kártya={renderer!r}")
+        return {'fps': fps, 'score': score, 'resolution': resolution, 'mode': mode, 'msaa': msaa,
+                'renderer': renderer}
 
     # 2) A klasszikus 1.x sorok - a FurMark verziónként KÉTFÉLE sorrendet is írt:
     #    "... 3162 points (FPS: 52) ..."  ÉS  "... 3162 points (52 FPS, 60000 ms) ..."
@@ -264,7 +282,81 @@ def parse_furmark_scores(text):
         return None
     logging.info(f"[BENCHMARK] FurMark eredmény kiolvasva: FPS={fps}, Score={score}, "
                  f"felbontás={resolution}, MSAA={msaa}, mód={mode}")
-    return {'fps': fps, 'score': score, 'resolution': resolution, 'mode': mode, 'msaa': msaa}
+    return {'fps': fps, 'score': score, 'resolution': resolution, 'mode': mode, 'msaa': msaa,
+            'renderer': renderer}
+
+
+# ============================================================================
+# Összehasonlítható-e az eredmény? (2026-12-23, a felhasználó célja: *„mindig minden esetben
+# ugyanaz a terhelés fusson minden gépen, így a kapott fps univerzálisan összehasonlítható”*)
+# ============================================================================
+def is_integrated_gpu(name):
+    """Processzorba épített grafika-e a név alapján. Ismeretlen névre False (nem állítunk semmit)."""
+    n = _re.sub(r'\((?:R|TM)\)', '', name or '', flags=_re.I)
+    if _re.search(r'\bIntel\b', n, _re.I):
+        return not _re.search(r'\bArc\s+(?:Pro\s+)?[AB]\d{2,3}\b', n, _re.I)
+    # AMD: „Radeon Graphics”, „Radeon 780M Graphics”, „Radeon R7 Graphics”, „Radeon (RX) Vega 3–11 Graphics”;
+    # a „Radeon RX 460 Graphics” és a „Radeon RX Vega” (56/64) külön kártya.
+    return bool(_re.search(r'\bRadeon\s+(?:R[2-7]\s+|\d{3}M\s+|(?:RX\s+)?Vega\s+(?:[3-9]|1[01])\s+)?Graphics\s*$', n, _re.I))
+
+
+def parse_nvidia_smi(text):
+    """Az `nvidia-smi --query-gpu=… --format=csv,noheader,nounits` első értelmezhető sora:
+    {mező: szöveg} a `NVIDIA_SMI_FIELDS` szerint, vagy None (hibaüzenet, üres kimenet)."""
+    from app.benchmark_defs import NVIDIA_SMI_FIELDS
+    for line in (text or '').splitlines():
+        parts = [p.strip() for p in line.split(',')]
+        if len(parts) == len(NVIDIA_SMI_FIELDS):
+            return dict(zip(NVIDIA_SMI_FIELDS, parts))
+    return None
+
+
+def _power_limits(nv):
+    """(mostani, gyári) teljesítménykorlát wattban, vagy None (laptopon a kártya nem adja meg)."""
+    try:
+        return float(nv['power.limit']), float(nv['power.default_limit'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def benchmark_warnings(res, gpus=(), battery=None, refresh_rates=(), nv=None):
+    """Ami miatt a FurMark-eredmény nem vethető össze más gépekével: magyar mondatok listája (üres = rendben).
+    `res`: a `_run_furmark_capture` eredménye. Amit nem tudunk, arról nem írunk (3. elv). Tiszta függvény."""
+    from app.benchmark_defs import (FURMARK_BENCH_WIDTH, FURMARK_BENCH_HEIGHT, FURMARK_MSAA,
+                                    FURMARK_CAP_TOLERANCE)
+    out = []
+    renderer, size = res.get('renderer'), res.get('resolution')
+    if renderer and is_integrated_gpu(renderer) and any(not is_integrated_gpu(g) for g in gpus):
+        out.append(f'A FurMark a beépített grafikán futott ({renderer}), nem a videokártyán. Asztali gépen dugd a '
+                   f'monitort a videokártyába, laptopon a Grafikai beállításokban állítsd a FurMarkot nagy '
+                   f'teljesítményre, és mérj újra.')
+    if size and size != f'{FURMARK_BENCH_WIDTH}x{FURMARK_BENCH_HEIGHT}':
+        out.append(f'A kép {size.replace("x", "×")} méretű lett {FURMARK_BENCH_WIDTH}×{FURMARK_BENCH_HEIGHT} '
+                   f'helyett (nem fért ki a kijelzőre), ezért az FPS nem ugyanahhoz a terheléshez tartozik.')
+    if res.get('msaa') is not None and res['msaa'] != FURMARK_MSAA:
+        out.append(f'A videokártya {res["msaa"]}× élsimítással futtatta a kért {FURMARK_MSAA}× helyett, ezért az FPS '
+                   f'nem ugyanahhoz a terheléshez tartozik.')
+    if battery:
+        out.append('A gép akkumulátorról ment, ilyenkor a processzor és a videokártya is visszafogja magát. '
+                   'Dugd rá a töltőt, és mérj újra.')
+    fps = [f for f in res.get('all_fps') or [] if f]
+    if len(fps) > 1 and max(fps) - min(fps) <= max(fps) * FURMARK_CAP_TOLERANCE:
+        hz = next((h for h in refresh_rates if h and abs(max(fps) / h - 1) <= FURMARK_CAP_TOLERANCE), None)
+        if hz:
+            out.append(f'Az FPS pontosan a monitor képfrissítése ({hz:.0f} Hz), ezért valószínűleg V-Sync vagy '
+                       f'FPS-korlát fogta vissza. Kapcsold ki a videokártya vezérlőpultjában, és mérj újra.')
+    limits = _power_limits(nv) if nv else None
+    if limits and limits[0] < limits[1] * 0.97:
+        out.append(f'A videokártya teljesítménykorlátja {limits[0]:.0f} W a gyári {limits[1]:.0f} W helyett '
+                   f'(pl. MSI Afterburner), ezért lassabb egy gyári beállítású kártyánál.')
+    return out
+
+
+def order_gpus_by_measured(gpu_text, renderer):
+    """A ranglista videokártya-szövegében a MÉRT kártya kerül előre; ismeretlen névnél változatlan."""
+    names = [g for g in (gpu_text or '').split(', ') if g]
+    measured = _clean_gpu(renderer or '').lower()
+    return ', '.join(sorted(names, key=lambda g: g.lower() != measured))
 
 
 # ============================================================================
@@ -513,12 +605,11 @@ try {
     }
 } catch {}
 try {
-    $gpus = Get-CimInstance Win32_VideoController | Where-Object {
+    $d.GPUS = @(Get-CimInstance Win32_VideoController | Where-Object {
         $_.Name -and $_.Name -notmatch 'Microsoft Basic|Remote Display|Virtual|Parsec|Meta |DisplayLink|IddCx'
-    } | Select-Object -ExpandProperty Name
-    $d.GPU = (@($gpus) -join ', ')
+    } | Select-Object Name, PNPDeviceID, ConfigManagerErrorCode)
 } catch {}
-$d | ConvertTo-Json -Compress
+$d | ConvertTo-Json -Compress -Depth 3
 """
     data = {}
     try:
@@ -554,7 +645,10 @@ $d | ConvertTo-Json -Compress
         ram = 'Ismeretlen memória'
         ram_short = ''
 
-    gpu = _clean_gpu((data.get('GPU') or '').strip()) or 'Ismeretlen videokártya'
+    # Csak a valódi (PCI) kártyák: a ranglistán „JZFSDisplayDriver Device, RTX 3080” állt (2026-12-23).
+    gpus = data.get('GPUS') or []
+    gpus = [g['Name'].strip() for g in physical_gpus([gpus] if isinstance(gpus, dict) else gpus)]
+    gpu = _clean_gpu(', '.join(gpus)) or 'Ismeretlen videokártya'
 
     # A gép "neve" a ranglistában: proci / RAM / videokártya (a Windows gépnév - pl. "16065"
     # - semmitmondó lenne). A machine_id (a dedup kulcsa) továbbra is a MachineGuid.
@@ -566,6 +660,7 @@ $d | ConvertTo-Json -Compress
         'motherboard': board,
         'ram': ram,
         'gpu': gpu,
+        'gpus': gpus,
         'machine_id': get_machine_id(),
         'machine_name': machine_name,
     }

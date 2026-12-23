@@ -328,6 +328,17 @@ def _gdi_devices():
     return out
 
 
+def active_refresh_rates():
+    """A bekapcsolt kijelzők képfrissítése Hz-ben, ismétlés nélkül; hibánál üres lista."""
+    try:
+        paths, _modes = _query_display_paths()
+        rates = [p.targetInfo.refreshRate for p in paths]
+        return sorted({round(r.Numerator / r.Denominator, 2) for r in rates if r.Denominator})
+    except Exception as e:
+        logging.warning(f"[DISPLAY] A kijelzők képfrissítése nem olvasható: {e}")
+        return []
+
+
 def enumerate_displays():
     """A csatlakoztatott kijelzők teljes állapota. Ez a nézet fő adatforrása.
     Visszaad: lista dict-ekből; hibánál üres lista (a nézet ezt üzenetként mutatja)."""

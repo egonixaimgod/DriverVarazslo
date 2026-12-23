@@ -648,6 +648,24 @@ def wait_pnp_idle(max_s=30, check_cancel=None, _wait=None, _sleep=None):
     return 'busy'
 
 
+class _SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [('ACLineStatus', ctypes.c_ubyte), ('BatteryFlag', ctypes.c_ubyte),
+                ('BatteryLifePercent', ctypes.c_ubyte), ('SystemStatusFlag', ctypes.c_ubyte),
+                ('BatteryLifeTime', ctypes.wintypes.DWORD), ('BatteryFullLifeTime', ctypes.wintypes.DWORD)]
+
+
+def on_battery():
+    """True = a gép most akkumulátorról megy, False = hálózatról, None = nem tudjuk
+    (`GetSystemPowerStatus`; a 255 a Windows „ismeretlen” értéke)."""
+    st = _SYSTEM_POWER_STATUS()
+    try:
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+            return None
+    except Exception:
+        return None
+    return {0: True, 1: False}.get(st.ACLineStatus)
+
+
 def system_uptime_seconds():
     """A rendszer bekapcsolása óta eltelt idő másodpercben (`GetTickCount64`), vagy None.
     Óraugrás-független: a lánc-idő mérése ezzel ellenőrzi a lábak közti falióra-rést."""

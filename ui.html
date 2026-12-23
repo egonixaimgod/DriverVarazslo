@@ -1453,6 +1453,9 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .btn-bench:disabled{opacity:0.55;cursor:not-allowed;transform:none;box-shadow:none}
 
 /* Benchmark nézet */
+.bench-warn{display:none;margin:0 0 14px;padding:10px 14px;border-radius:var(--r-sm);background:rgba(255,160,60,0.10);border:1px solid rgba(255,160,60,0.45);font-size:12px;line-height:1.6;color:var(--text2)}
+/* A FurMark alatt a saját felületünk álljon: a forgó jelző ugyanazt a videokártyát terhelné, amit mérünk */
+body.bench-gpu *,body.bench-gpu *::before,body.bench-gpu *::after{animation:none!important;transition:none!important}
 .bench-specs{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 18px;margin-bottom:16px;padding:14px 16px;border-radius:var(--r-sm);background:rgba(25,15,45,0.5);border:1px solid var(--glass-border)}
 .bench-spec-item{display:flex;flex-direction:column;gap:2px;font-size:12px;min-width:0}
 .bench-spec-item span{color:var(--text3);font-size:11px}
@@ -3158,6 +3161,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
               <div class="br-tile cb"><div class="bt-ico">🧠</div><div><div class="bt-label" id="br-lbl-cb">Cinebench R20</div><div class="bt-val" id="br-val-cb">—</div></div></div>
               <div class="br-tile fm"><div class="bt-ico">🎮</div><div><div class="bt-label" id="br-lbl-fm">FurMark</div><div class="bt-val" id="br-val-fm">—</div></div></div>
             </div>
+            <div class="bench-warn" id="bench-warn"></div>
             <div class="toolbar" style="margin:0">
               <button class="btn btn-primary" onclick="promptAndUploadBenchResult()" id="btn-bench-upload">🏆 Feltöltés a ranglistára</button>
               <span style="font-size:11.5px;color:var(--text3)">Már csak a gép nevét kell megadni — a hardver-adatok automatikusan mennek. Ugyanarról a gépről újra feltöltve a korábbi sor <b style="color:var(--text2)">frissül</b> (nem duplikálódik).</span>
@@ -8586,11 +8590,14 @@ async function cancelBenchmarkRun() {
 }
 
 function onBenchmarkProgress(d) {
-  if (d && d.step) benchSetStep(d.step, d.status, d.text);
+  if (!d || !d.step) return;
+  document.body.classList.toggle('bench-gpu', d.step === 'furmark' && d.status === 'run');
+  benchSetStep(d.step, d.status, d.text);
 }
 
 function onBenchmarkAutoResult(d) {
   restoreBenchRunBtn();
+  document.body.classList.remove('bench-gpu');
   if (!d || !d.ok) {
     // Megszakítva: a panel eltűnik; hibánál kint marad, a lépés-sáv mutatja, hol akadt el.
     if (d && d.cancelled) {
@@ -8599,7 +8606,13 @@ function onBenchmarkAutoResult(d) {
     }
     return;
   }
-  lastBenchResult = { cinebench: d.cinebench, furmark: d.furmark };
+  const warnings = d.warnings || [];
+  lastBenchResult = { cinebench: d.cinebench, furmark: d.furmark, warnings: warnings };
+  const warnEl = document.getElementById('bench-warn');
+  if (warnEl) {
+    warnEl.style.display = warnings.length ? 'block' : 'none';
+    warnEl.innerHTML = '<b>⚠️ A FurMark-eredmény nem vethető össze a ranglistával:</b><br>' + warnings.map(esc).join('<br>');
+  }
   const cbEl = document.getElementById('br-val-cb');
   const fmEl = document.getElementById('br-val-fm');
   if (cbEl) cbEl.textContent = (parseFloat(d.cinebench) || 0).toLocaleString('hu-HU');
@@ -8627,6 +8640,8 @@ async function promptAndUploadBenchResult() {
   // Név bekérése: a ranglistán EZ a név jelenik meg (nem a felismert proci/RAM/GPU).
   const suggested = benchSpecs ? (benchSpecs.machine_name || '') : '';
   const name = await showNamePrompt('Feltöltés a ranglistára',
+    (lastBenchResult.warnings.length
+      ? '⚠️ A FurMark-eredmény nem vethető össze a többi gépével:\n' + lastBenchResult.warnings.join('\n') + '\n\n' : '') +
     'A pontszámok megvannak — milyen néven kerüljön fel a gép a ranglistára? (pl. becenév, vevő neve, gép típusa)',
     '🏆 Feltöltés', suggested || 'Add meg a gép nevét...');
   if (name === null) {  // Mégse: az eredmény megmarad, a 🏆 gombbal bármikor feltölthető

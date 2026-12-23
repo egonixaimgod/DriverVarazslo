@@ -64,8 +64,8 @@ CINEBENCH_TIMEOUT_S = 2400
 #   - a képkockánkénti mintaszám 786k -> 6.3M (8x), plusz az Xtreme burn-in emeli a szőrzet
 #     terhelését; a régi 1024x768/0x MSAA-hoz képest ez nagyságrendileg 10x GPU-munka,
 #     tehát a driver/CPU képkocka-beküldése már nem lehet a szűk keresztmetszet;
-#   - 1024x768 MINDEN szerviz-monitoron elfér (még egy 1366x768-as laptopon is), tehát nincs
-#     olyan gép, amelyik a saját kijelzőjéhez vágva, kisebb képen mérne.
+#   - 1024x768 minden legalább 1920x1080-as kijelzőn elfér. (Helyesbítés, 2026-12-23: egy 1366x768-as
+#     laptopon NEM, mert a címsor is kell; ott a kép alacsonyabb, és ezt a képernyő is kiírja.)
 # Következmények:
 #   - a ranglista RÉGI sorai (1024x768/0x MSAA, Xtreme nélkül) NEM hasonlíthatók az újakhoz -
 #     a táblában nincs beállítás-oszlop, tehát a régi sorokat kézzel kell törölni;
@@ -206,6 +206,24 @@ FURMARK_BENCH_MAX_EXTRA_RUNS = 1
 # 3 tervezett futásból 2 összemérhető eredmény pontosan a kívánt "bemelegítés + 2 mérés"
 # felállás - a küszöböt 3-ra állítva minden új gép feleslegesen futna egy negyediket is.
 FURMARK_MIN_COMPARABLE_RUNS = 2
+
+# GYENGE KÁRTYA: KÉPKOCKÁRA MÉRÜNK, NEM IDŐRE (2026-12-23, élőben mérve, HD Graphics 530). A /max_time
+# módban a score-fájl [TIME_MS]-e a KÉRT idő, tehát csak egész képkocka számolható: 10 mp alatt 11 vagy 12,
+# ez 9%-os lépcső (a ranglistán két egyforma HD 530: 0,9 és 1,1 FPS). A /max_frames módban a [TIME_MS] a
+# VALÓDI eltelt idő ([TIME_MS=10650] - [Frames=12] -> 1,127 FPS). Ez alatt a képkockaszám alatt a következő
+# futás ugyanannyi képkockát kér, amennyi az előzőnek sikerült: a terhelés és a hossz (~10 mp) változatlan.
+FURMARK_PRECISE_BELOW_FRAMES = 300
+
+# FPS-KORLÁT GYANÚJA: a V-Sync pontosan a monitor képfrissítésére fogja az FPS-t, és a futások nem szórnak.
+# Korlát nélkül a futások ~1%-ot szórnak (terep: RTX 3060: 185,5 / 184,2 / 183,5), ezért kell mindkét feltétel.
+FURMARK_CAP_TOLERANCE = 0.004
+
+# Az nvidia-smi EGYSZER, az első (bemelegítő) futás közepén kérdez: mekkora a kártya teljesítménykorlátja,
+# órajele, hőfoka. Ebből látszik a naplóban, ha egy kártya a beállítása miatt lassabb a többi ugyanolyannál.
+NVIDIA_SMI_FIELDS = ('name', 'driver_version', 'pstate', 'temperature.gpu', 'power.draw', 'power.limit',
+                     'power.default_limit', 'clocks.gr', 'clocks.max.gr', 'clocks.mem',
+                     'pcie.link.gen.current', 'pcie.link.width.current')
+NVIDIA_SMI_SAMPLE_AT_S = 6
 
 # ---------------------------------------------------------------------------
 # ABLAKKERET-KOMPENZÁCIÓ (terepen mérve 2026-07-30, megerősítve 2026-07-31)
