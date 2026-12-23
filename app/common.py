@@ -1003,7 +1003,7 @@ _CALL_LOG_EXCLUDE = {
     # Ha ezek bármelyikéből eltűnik a saját naplósor, ide is vissza kell nyúlni.
     '_rebind_pkg_ids', '_staged_vendor_inf_for',
     '_catalog_find_driver', '_catalog_fetch_rows', '_catalog_rows_cache',
-    '_catalog_detail_page', '_catalog_supported_hwids',
+    '_catalog_detail_page', '_catalog_supported_hwids', '_catalog_withdrawn',
     '_autofix_stats_path',
 
     # UGYANEZ A HIBA MÉGEGYSZER, EGY NAPPAL KÉSŐBB SZÜLETETT SEGÉDDEL (2026-09-21, mérve).

@@ -1253,6 +1253,10 @@ HEALTH_REPORT_SKIP_INFS = {
     # Precíziós érintőpárna/érintőképernyő beállító-kollekciója („Microsoft Input Configuration Device”):
     # a Windows része, gyári driver nincs hozzá (2026-12-23, Lenovo 20Q1: hibátlan gépen egyetlen teendőként).
     'mtconfig.inf',
+    # HID-érzékelőgyűjtemény (a szenzorhub szabványos HID-felülete) és az Intel energiaellátási beépülő modul
+    # (ACPI\INT33A1): mindkettő a Windows része, a gyári csomag a szenzorhubé, ill. nincs (2026-12-23, Dell
+    # G15 5530: hibátlan gépen teendőként; a katalógusban egyik azonosítójukra sincs sor, élőben is mérve).
+    'sensorshidclassdriver.inf', 'intelpep.inf',
     # USB-C UCSI (ACPI\USBC000): a firmware-ben megvalósított UCSI-hoz a Microsoft drivere
     # A driver. Terepen (2026-11-10, HP ProDesk 600 G5): egyetlen sorként állt a "gyári
     # driver jobb lenne" listán, a katalógus az ACPI\USBC000-ra 3 lábon sem adott semmit.
@@ -2038,6 +2042,26 @@ def wu_match_target_device(match, wu, installed_info, extensions=None):
     return best
 
 
+def wu_ok_not_taken(updates, devices, installed_info):
+    """A láncban már SIKERESNEK jelentett, mégis újra felajánlott WU-csomagok közül azok, amelyeknek az
+    eszköze bizonyítottan NEM kapta meg: {UpdateID: eszköz} (hibakódos, vagy most sincs gyári drivere).
+
+    Terep (2026-12-23, Dell G15 5530, Build 471): a WUA az Intel Display 31.0.101.5382-re sikert adott, a
+    csomag mégsem volt a gépen, az UHD Graphics a `display.inf`-en maradt. A kiegészítő (Extension) csomag
+    kimarad: az az alapdriver mellé töltődik, az alapdriverből nem látszik, hogy felment-e. Üres
+    `installed_info` = a lekérdezés bukott el, abból semmi nem következik."""
+    if not installed_info:
+        return {}
+    by_uid = {w.get('UpdateID'): w for w in updates or [] if w.get('UpdateID') and not is_extension_update(w)}
+    out = {}
+    for m in _match_wu_updates_to_devices(list(by_uid.values()), devices or []):
+        dev = wu_match_target_device(m, by_uid.get(m.get('uid')), installed_info)
+        inst = installed_info.get((dev.get('pnp_id') or '').upper()) or {}
+        if dev.get('err_code') or not inst or _is_inbox_driver(inst):
+            out[m.get('uid')] = dev
+    return out
+
+
 def _filter_wu_downgrades(matches, wu_by_uid, installed_info, extensions=None):
     """DOWNGRADE-VÉDELEM (AutoFix): kiszűri azokat a párosított WU-találatokat, amelyek
     bizonyíthatóan RÉGEBBIEK az eszköz éppen telepített driverénél. Terepi kockázat:
@@ -2603,6 +2627,17 @@ def verify_failed_installs(failed_titles, pkgs_before, pkgs_after, ok_titles=())
     return verified
 
 
+def log_wu_result_line(line):
+    """A telepítő szkript `RESULT:` sora (WUA eredménykód, HResult) a NAPLÓBA; True, ha az volt.
+    A 3-as kód („sikerült, hibákkal”) a képernyőn siker: enélkül a naplóból nem látszott, melyik volt az
+    (2026-12-23, Dell G15: a WUA sikert adott egy fel nem került grafikus driverre)."""
+    if not line.startswith('RESULT:'):
+        return False
+    tiszta = re.search(r'\brc=2 hr=0x[0-7]', line)     # a 0x0… HResult siker (pl. „újraindítás kell”)
+    logging.log(logging.INFO if tiszta else logging.WARNING, f"[WU_INSTALL] {line}")
+    return True
+
+
 def _build_wu_install_ps(target_uids=(), target_hwids=(), match_system_devices=False):
     """A WUA (Microsoft.Update.Session) telepítő PowerShell script EGYETLEN forrása.
     Szűrési módok (vagylagosak egy csomagra, de kombinálhatók egy híváson belül):
@@ -2755,6 +2790,8 @@ try {
         try { $IR = $Inst.Install() } catch { Write-Output "FAIL: [TELEPÍTÉS HIBA] $t"; $f++; continue }
         $rc = $IR.GetUpdateResult(0).ResultCode
         $rb = $false; try { $rb = [bool]$IR.RebootRequired } catch {}
+        $hr = '?'; try { $hr = '0x{0:X8}' -f $IR.GetUpdateResult(0).HResult } catch {}
+        Write-Output "RESULT: rc=$rc hr=$hr reboot=$rb $t"
         if ($rc -eq 2 -or $rc -eq 3) {
             if ($rb) { Write-Output "OKRB: $t" } else { Write-Output "OK: $t" }
             $s++

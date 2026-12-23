@@ -41,6 +41,7 @@ from app.wu_core import _filter_wu_scan_devices
 from app.wu_core import filter_autofix_risky_devices
 from app.wu_core import filter_firmware_updates
 from app.wu_core import _iter_process_lines
+from app.wu_core import log_wu_result_line, wu_ok_not_taken
 from app.wu_core import _match_wu_updates_to_devices
 from app.wu_core import collect_printer_packages
 from app.wu_core import export_drivers_backup
@@ -1090,6 +1091,38 @@ class GuiAutofixMixin:
             ok_uids.add(uid)
             self._autofix_stats_set('wu_ok_uids', sorted(ok_uids))
 
+    def _autofix_wu_repeat(self, repeat, devices, installed_info, ok_before, retried, task_id='autofix'):
+        """A láncban már SIKERESNEK jelentett, mégis újra felajánlott WU-csomagok sorsa. Visszaadja azokat
+        az UpdateID-kat, amelyek most egyszer újra felmehetnek: az eszközük nem kapta meg őket
+        (`wu_core.wu_ok_not_taken`), a siker egy KORÁBBI lábon volt, és ez a próba még nem járt nekik."""
+        hianyzik = wu_ok_not_taken(repeat, devices, installed_info)
+        ujra = {u for u in hianyzik if u in ok_before and u not in retried}
+        csoport = {'hurok': [], 'ujra': [], 'ketszer': [], 'most': []}
+        for w in repeat:
+            u = w.get('UpdateID')
+            csoport['hurok' if u not in hianyzik else 'ujra' if u in ujra else
+                    'ketszer' if u in retried else 'most'].append(w.get('Title') or u)
+        nevek = {k: ', '.join(v[:3]) + (', …' if len(v) > 3 else '') for k, v in csoport.items()}
+        logging.warning(f"[AUTOFIX-WU] {len(repeat)} WU-csomag ebben a láncban már SIKERESEN felment, a WU mégis "
+                        f"újra felajánlja: hurok-védelem miatt kimarad {csoport['hurok']}; az eszköze nem kapta "
+                        f"meg, egyszer újra: {csoport['ujra']}; másodszorra sem kapta meg: {csoport['ketszer']}; "
+                        f"ezen a lábon ment fel, újraindítás után dől el: {csoport['most']} | eszközök: "
+                        f"{[(d.get('name'), d.get('pnp_id'), d.get('err_code')) for d in hianyzik.values()]}")
+        for kulcs, szoveg in (
+                ('hurok', '↷ {n} csomag kihagyva: ebben a láncban már sikeresen felment, a Windows Update mégis újra '
+                          'felajánlja (újra feltéve sem változna semmi): '),
+                ('ujra', '🔁 {n} csomagra a Windows Update korábban sikert jelentett, de az eszköz nem kapta meg - '
+                         'egyszer újra feltesszük: '),
+                ('ketszer', '⚠️ {n} csomagra a Windows Update kétszer is sikert jelentett, az eszköz mégsem kapta meg - '
+                            'harmadszor nem próbáljuk'
+                            + (', a katalógusban keresünk hozzá drivert: '
+                               if getattr(self, '_autofix_use_catalog', True) else ': ')),
+                ('most', '↷ {n} csomag most ment fel, az eszköz az újraindítás után veheti át: ')):
+            if csoport[kulcs]:
+                self.emit('task_progress', {'task': task_id, 'log':
+                          szoveg.format(n=len(csoport[kulcs])) + nevek[kulcs]})
+        return ujra
+
     def _scan_and_install_wu_sync(self, task_id='autofix'):
         max_loops = 4
         total_installed_in_session = 0
@@ -1130,6 +1163,12 @@ class GuiAutofixMixin:
         # valami" -> új láb, elvileg a lábplafonig. Ami a láncban egyszer SIKERESEN felment,
         # azt nem tesszük fel újra: a lánc-állapotban él, mint a bukottaké.
         wu_ok_uids = set(self._autofix_stats_get('wu_ok_uids') or [])
+        # ...KIVÉVE, HA AZ ESZKÖZE NEM KAPTA MEG (2026-12-23, ugyanaz a Dell, Build 471): a WUA ugyanerre a
+        # csomagra sikert adott, de az UHD Graphics a `display.inf`-en maradt, és a védelem utána minden
+        # körben kihagyta. Az ilyen csomag egy KÉSŐBBI lábon (tehát újraindítás után) EGYSZER újra felmehet;
+        # `wu_ok_retry` = akinek ez már járt, a telepítés ELŐTT írva.
+        wu_ok_before = set(wu_ok_uids)
+        wu_ok_retry = set(self._autofix_stats_get('wu_ok_retry') or [])
         # Az attempt_counts SZÁNDÉKOSAN marad lábon belüli: az "egy retry" annak szól, ha
         # egy letöltés átmenetileg elhasal ugyanabban a sessionben. Lábak közt viszont pont
         # az újraindítás a gyógyír (a pending-reboot miatt bukott csomag a friss booton
@@ -1272,17 +1311,12 @@ class GuiAutofixMixin:
             else:
                 logging.info(f"[AUTOFIX-WU] A(z) {loop_idx}. kör WU keresése lefutott: {len(wu_results)} nyers találat.")
 
-            repeat = [w.get('Title') or w.get('UpdateID') for w in (wu_results or [])
-                      if w.get('UpdateID') in wu_ok_uids]
-            if repeat:
-                logging.warning(f"[AUTOFIX-WU] {len(repeat)} WU-csomag ebben a láncban már SIKERESEN felment, a WU "
-                                f"mégis újra felajánlja - nem telepítjük újra (hurok-védelem): {repeat}")
-                self.emit('task_progress', {'task': task_id, 'log':
-                          f'↷ {len(repeat)} csomag kihagyva: ebben a láncban már sikeresen felment, a Windows Update '
-                          f'mégis újra felajánlja (újra feltéve sem változna semmi): ' + ', '.join(repeat[:3])
-                          + (', …' if len(repeat) > 3 else '')})
+            installed_info = round_inst = self._get_installed_driver_info()
+            repeat = [w for w in (wu_results or []) if w.get('UpdateID') in wu_ok_uids]
+            wu_retry_uids = (self._autofix_wu_repeat(repeat, devices_to_check, installed_info, wu_ok_before,
+                                                     wu_ok_retry, task_id) if repeat else set())
             exclude_uids = ({uid for uid, c in attempt_counts.items() if c >= 2} | install_failed_uids
-                            | wu_ok_uids)
+                            | (wu_ok_uids - wu_retry_uids))
             matches = _match_wu_updates_to_devices(wu_results, devices_to_check, exclude_uids=exclude_uids)
 
             # DOWNGRADE-VÉDELEM (közös mag: wu_core._filter_wu_downgrades): a WU néha a
@@ -1296,7 +1330,6 @@ class GuiAutofixMixin:
                 matches, wu_by_uid, getattr(self, '_autofix_allow_firmware', False))
             for d in fw_skipped:
                 self.emit('task_progress', {'task': task_id, 'log': f'🛡️ [KIHAGYVA] {d["title"]} - {d["reason"]}'})
-            installed_info = round_inst = self._get_installed_driver_info()
             extensions = (installed_extensions() + (self._autofix_stats_get('wu_ok_ext') or [])
                           if any(is_extension_update(wu_by_uid.get(m.get('uid'))) for m in matches) else [])
             matches, downgrades = _filter_wu_downgrades(matches, wu_by_uid, installed_info, extensions)
@@ -1321,6 +1354,9 @@ class GuiAutofixMixin:
             matched_updates = [m['uid'] for m in matches]
             for uid in matched_updates:
                 attempt_counts[uid] = attempt_counts.get(uid, 0) + 1
+            if wu_retry_uids.intersection(matched_updates):
+                wu_ok_retry.update(wu_retry_uids.intersection(matched_updates))
+                self._autofix_stats_set('wu_ok_retry', sorted(wu_ok_retry))
 
             if not matched_updates and wu_from_cache:
                 # A gyorsítótár szerint nincs több - ezt egy ONLINE keresésnek kell megerősítenie,
@@ -1462,6 +1498,8 @@ class GuiAutofixMixin:
                         # Csak gyűjtjük: a kör végén ebből derül ki, ha egy KÉRT csomag
                         # nem került be a telepítési listába (book.unoffered).
                         book.add('found', line[6:].strip())
+                    elif log_wu_result_line(line):
+                        pass  # eredménykód + HResult, csak a naplóba
                     elif line.startswith("INIT:") or line.startswith("SEARCH:") or line.startswith("SKIP:"):
                         pass  # protokoll-sorok, a kör elején már kiírtuk az összesítést
                     else:
@@ -2444,6 +2482,8 @@ class GuiAutofixMixin:
         """A korábbi lábak összesített telepítés-száma; a fájl törlődik (a következő
         lánc tiszta lappal indul)."""
         total = sum(int(leg.get('installed') or 0) for leg in self._autofix_stats_get('legs') or [])
+        # Amit a WU sikeresnek jelentett, de az eszköz nem kapta meg, és újra fel kellett tenni, az EGY driver.
+        total = max(0, total - len(self._autofix_stats_get('wu_ok_retry') or []))
         self._autofix_stats_clear()
         catalog_chain_mem_clear('a lánc véget ért')
         return total
@@ -3125,7 +3165,13 @@ class GuiAutofixMixin:
                 lost_names = {(l['name'] or '').strip().lower() for l in lost}
                 worth = [(d, i) for d, i in worth
                          if (d.get('name') or '').strip().lower() not in lost_names]
-            if not worth and not by_design and not skipped_by_user and not lost:
+            # A SZABVÁNYOS (UVC) WEBKAMERA NEM HIÁNY (2026-12-23, Dell G15 5530: hibátlan gépen „gyári driver
+            # jobb lenne", teendővel). Van gép, amelyiknek a kamerájához a WU ad gyárit (Lenovo 20Q1), ezért
+            # nincs a skip-listán: csak TELJES keresés után mondjuk, hogy nincs vele teendő.
+            uvc = ([] if getattr(self, '_autofix_summary_gaps', None) else
+                   [d for d, i in worth if (i.get('inf') or '').strip().lower() == 'usbvideo.inf'])
+            worth = [(d, i) for d, i in worth if d not in uvc]
+            if not worth and not by_design and not skipped_by_user and not lost and not uvc:
                 self.emit('task_progress', {'task': task_id, 'log': '✅ Nincs olyan eszköz, ami Windows-alapdriveren maradt.'})
                 return
             if worth:
@@ -3146,6 +3192,11 @@ class GuiAutofixMixin:
                            if _gaps else
                            '👉 Ezekhez sem a Windows Update, sem a Microsoft Update Catalog nem adott gyári csomagot. ')
                           + self._health_remedy_text([d.get('pclass') for d, _i in worth])})
+            if uvc:
+                self.emit('task_progress', {'task': task_id, 'log':
+                          'ℹ️ Webkamera a Windows szabványos kameradriverén: ' + ', '.join(d['name'] for d in uvc)
+                          + '. Sem a Windows Update, sem a katalógus nem ad hozzá gyárit, a szabványos (UVC) '
+                            'webkamerák enélkül is működnek.'})
             if skipped_by_user:
                 names = ', '.join(f"{d['name']}" for d, _i in skipped_by_user[:4])
                 more = f" (és további {len(skipped_by_user) - 4})" if len(skipped_by_user) > 4 else ''
@@ -3303,6 +3354,22 @@ class GuiAutofixMixin:
                              f"{sorted({nb.get('name') or '?' for nb, _h in right})} - "
                              f"{len(right)} kipróbált, idegen csomag.")
                 fresh = [p for p in fresh if p not in right]
+            # 1/c) AMELYIK ESZKÖZ KÖZBEN MÁSIK GYÁRI CSOMAGOT KAPOTT, AZZAL NINCS TEENDŐ (2026-12-23, Dell G15
+            # 5530): az intelliGo szolgáltatás első jelöltje más Windowsra készült, a tartaléka felment
+            # (oem64.inf, használatban), a jelentés mégis a gyártó oldalára küldte a technikust. Csak a
+            # fel sem tett csomagokra (más gép / más Windows): amit felraktunk és nem kötött rá, az hír.
+            def _fel_sem_tettuk(nb):
+                return 'nem alkalmazható' in (nb.get('reason') or '') or nb.get('reason') == NO_BIND_REASON_OS
+
+            def _mast_kapott(nb):
+                info = inst.get((nb.get('pnp') or '').upper()) or {}
+                return bool(info.get('inf')) and not _is_inbox_driver(info)
+            megvan = [p for p in fresh if _fel_sem_tettuk(p[0]) and _mast_kapott(p[0])]
+            if megvan:
+                logging.info("[AUTOFIX] NEM jelentjük teendőnek (az eszköz másik gyári csomagot kapott): " + str(
+                    [(nb.get('name'), (inst.get((nb.get('pnp') or '').upper()) or {}).get('inf'), nb.get('title'))
+                     for nb, _h in megvan]))
+                fresh = [p for p in fresh if p not in megvan]
             if not fresh:
                 return
 

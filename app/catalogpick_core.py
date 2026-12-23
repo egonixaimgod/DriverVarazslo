@@ -39,6 +39,14 @@ KERES_KORLAT_RASZORULO = 400
 KERES_KORLAT = 64
 KERES_SZALAK, KERES_SZALAK_MAX = 4, 16
 
+
+class _Withdrawn(list):
+    """A `supported(guid)` válasza egy VISSZAVONT csomagra: a katalógus listázza, de a részletlapja és a
+    letöltési linkje sem létezik (2026-12-23, Dell G15 5530: 21 ilyen sor, élőben 2×21/21)."""
+
+
+WITHDRAWN = _Withdrawn()      # azonosságra vizsgáljuk (`is`); üres lista, tehát máshol „nem tudjuk”
+
 # Csak ezek a hibakódok javíthatók driverrel (a 12/14/21/22/24/45 nem driver-hiba).
 DRIVER_FIXABLE_ERROR_CODES = {1, 3, 10, 18, 19, 28, 31, 32, 37, 39, 43, 52}
 
@@ -165,7 +173,7 @@ def match_position(dev_ids, supported):
 
 class Picker:
     """A szintek bejárása: melyik sor az eszközé. A `supported(guid)` a csomag azonosító-listája
-    (None = nem tudjuk), a `models(guid)` a részletlap `Driver Model` mezője."""
+    (None = nem tudjuk, `WITHDRAWN` = visszavonták), a `models(guid)` a részletlap `Driver Model` mezője."""
 
     def __init__(self, item, supported, models, raszorulo):
         self.item, self._supported, self._models, self._raszorulo = item, supported, models, raszorulo
@@ -188,6 +196,8 @@ class Picker:
                 self._listak.update(zip(most, ex.map(self._supported, most)))
         elif most:
             self._listak[most[0]] = self._supported(most[0])
+        # A visszavont csomag nem fogyasztja a keretet: mögötte ugyanannyi élő sor legyen megnézhető.
+        self._keret += sum(self._listak[g] is WITHDRAWN for g in most)
         if tul:
             self._listak.update(dict.fromkeys(tul))
             if not self._raszorulo:
@@ -197,6 +207,9 @@ class Picker:
         """True = az eszközé, False = bizonyítottan nem az, None = nem tudjuk."""
         ids = self._listak.get(row[1])
         if row[1] in self.kizart:
+            return False
+        if ids is WITHDRAWN:
+            self.kizart[row[1]] = 'a katalógus már visszavonta, nem tölthető le'
             return False
         if not ids or not self.dev_ids:
             return None

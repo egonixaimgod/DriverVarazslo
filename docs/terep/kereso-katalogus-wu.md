@@ -653,7 +653,7 @@ Generált forgatókönyveken (`tests/catalog_stub.py`, a rászoruló eszközökr
 
 **Élő összevetés (a fejlesztői gép, HP EliteDesk 800 G2, 99 eszköz, mostani és „letörölt” állapotban, ugyanazokon a katalógus-sorokon):** 9 eltérés. Hétszer a régi semmit nem talált, az új igen (Intel iCLS Client, ME WMI Provider, DAL Host Interface: mind `SWC\` komponens; HP WSD-nyomtató). Kétszer a régi olyat adott, ami nem ide való: a HD Audio vezérlő (`PCI\VEN_8086&DEV_A170…CC_040300`) mind a 256 katalógus-sora `CC_0401`/`CC_040380` vezérlőé, a helyes drivere a Windows `hdaudbus.inf`-je. A régi motor kerete elfogyott, és vizsgálatlan sort ajánlott; az új első változata (120 lapos keret) ugyanezt tette volna 6 fölösleges letöltéssel, ezért nézi végig rászorulónál a teljes listát.
 
-**A részletlapok sebessége (élőben):** 4 szál 40 lap 9,9 mp; 8 szál 48 lap 6,5 mp; 16 szál 48 lap 3,8 mp; 0 üres, 0 korlátozott. A katalógus csak a KERESÉST korlátozza. **Hibaoldal:** egy részletlap-kérés néha 302-vel a `Thanks.aspx?id=190`-re fut, ami 200-as kóddal jön vissza; nincs rajta `id="scopedViewInline"`. Eddig „nincs azonosító-lista”-ként eltettük, most hibának számít és újrapróbáljuk.
+**A részletlapok sebessége (élőben):** 4 szál 40 lap 9,9 mp; 8 szál 48 lap 6,5 mp; 16 szál 48 lap 3,8 mp; 0 üres, 0 korlátozott. A katalógus csak a KERESÉST korlátozza. **Hibaoldal:** egy részletlap-kérés néha 302-vel a `Thanks.aspx?id=190`-re fut, ami 200-as kóddal jön vissza; nincs rajta `id="scopedViewInline"`. Eddig „nincs azonosító-lista”-ként eltettük, most hibának számít és újrapróbáljuk. **(HELYESBÍTÉS, 2026-12-23, Dell G15: az `id=190` NEM alkalmi hiba, hanem végleges válasz, a csomagot visszavonták; lásd lent, grep: `visszavont csomag`. Az újrapróba a többi hibaoldalra, pl. `8DDD0010`, érvényes.)**
 
 **A no-bind tár állapotból jött bejegyzései.** A `catalog_no_bind.json` a „felment, de az eszköz nem vette át” csomagot is végleg kizárta, és a következő fix ezt örökölte. Ez egybevág a felhasználó Dóra_PC-beszámolójával (*„csinaltam megegy 1 katt fixet … a masodik 1 katt fixnel nem talalta meg ujra a hang drivert”*); **hogy ott pontosan ez okozta-e, nem bizonyított** (a hamis „0 sor”-os gyorsítótár is ott volt, azt 2026-11-29-én vettük ki). A terepi tárakban ilyen bejegyzés: Realtek PCIe GbE #2, QCA9377, HD Audio eszköz.
 
@@ -696,3 +696,17 @@ Teszt: `tests/test_field_1223_lenovo.py` (`ExtensionIsNotADowngradeTest`, `Exten
 **Élő próba:** a valódi szkript a fejlesztői gépen 3,6 mp alatt 12 ajánlatot adott a teljes listákkal; 144 ajánlat, egyenként 21 azonosítóval, 99 eszközre 2,6 mp alatt párosult. Új naplósor, ha a javítás számít: `a WU által kiemelt azonosító (…) nincs a gépben, a csomag másik bejegyzése viszont igen`.
 
 Teszt: `tests/test_field_1223_lenovo.py` (`EveryIdOfTheOfferCountsTest`).
+
+### 2026-12-23: visszavont csomag a katalógus találati listáján (Dell G15 5530, Build 471)
+
+**Kiváltó eset.** Az „Intel High Definition Audio” (`HDAUDIO\FUNC_01&VEN_8086&DEV_2815`) keresése 14:54:12-től 14:56:12-ig tartott. A naplóban 21 csomag részletlapja jött „hibaoldal jött a részletlap helyett” hibával, mind a 21 másodszorra is; olyan, amelyik az újrapróbára megjött volna, egy sem volt. Csomagonként két kérés, 2 mp várakozás és még egy letöltési link kérése ment el, egymás után.
+
+**Élőben mérve** (kétszer, mind a 21 csomagon, 4 élő csomaggal összevetve): a visszavont csomag részletlapja mindig a `Thanks.aspx?id=190`-re fut, a szövege „The update requested could not be found. It may no longer be available through the Microsoft Update Catalog.”, a letöltési ablakában nincs link. Az élő csomagoké mind hibátlan. Egy kitalált GUID-ra ugyanez a lap jön. Nyelvtől független jele: `id="thanksNoUpdate_Title"`.
+
+**Tehát ez végleges válasz, nem átmeneti hiba.** A kereső találati listája tovább sorolja a törölt csomagot, amelynek se lapja, se fájlja nincs. A korábbi bejegyzés („néha 302-vel … újrapróbáljuk”) ezt tévesen alkalmi hibának vette.
+
+**A javítás.** `_catalog_detail_page`: erre a lapra a megerősítő második kérés várakozás nélkül megy, és ha az is ezt adja, a csomag visszavont (`_catalog_withdrawn`: a láncban a lábak közös emlékében, kézi szkennél egy keresés erejéig). A `_catalog_supported_hwids` ilyenkor a `catalogpick_core.WITHDRAWN` jelzőt adja, a `Picker` kizárja, linket nem kérünk rá, és a részletlap-keretet sem fogyasztja. Ha a két válasz nem egyforma, marad a „nem tudjuk”: egy élő csomagot nem veszíthetünk el egy pillanatnyi hiba miatt.
+
+**Élő próba a javított kóddal:** 21/21 felismerve, sorban 16,1 mp (0,8 mp csomagonként); a 4 élő csomag listája hibátlanul megjött (26, 3, 32, 15 azonosító). Generált eseteken (2000 forgatókönyv, a sorok fele véletlenszerűen visszavont): visszavont csomag soha nem jelölt, és minden rászoruló eszköz kapott csomagot, ha volt hozzá élő.
+
+Teszt: `tests/test_field_1223_dell.py` (`WithdrawnPageTest`, `WithdrawnChoiceTest`, `WithdrawnGuaranteeTest`).

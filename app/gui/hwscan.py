@@ -32,6 +32,7 @@ from app.wu_core import _iso_date_or_none
 from app.wu_core import _iter_process_lines
 from app.wu_core import _match_wu_updates_to_devices
 from app.wu_core import wu_match_target_device
+from app.wu_core import log_wu_result_line
 from app.wu_core import wu_is_older_than_installed
 from app.wu_core import installed_extensions
 from app.wu_core import is_extension_update
@@ -57,7 +58,7 @@ from app.wu_core import FIRMWARE_CLASS_LABEL
 from app.wu_core import FIRMWARE_CLASS_WARNING
 from app.wu_core import no_source_is_actionable
 from app.wu_core import firmware_declared_port
-from app.catalogpick_core import (OS_MAS_PROCESSZOR, OS_MAS_WINDOWS, Picker,
+from app.catalogpick_core import (WITHDRAWN, OS_MAS_PROCESSZOR, OS_MAS_WINDOWS, Picker,
                                   is_addon, needs_driver, rank_tiers)
 from app.drivers_core import DELETE_DRIVER_TIMEOUT
 from app.drivers_core import INSTALL_DRIVER_TIMEOUT
@@ -339,6 +340,7 @@ def catalog_chain_mem_load(now=None):
                    if isinstance(v, dict) and v.get('rows')}
     mem['hwids'] = {k: v for k, v in (mem.get('hwids') or {}).items() if v}
     mem['empty'] = {k: 1 for k in (mem.get('empty') or {})}
+    mem['withdrawn'] = {k: 1 for k in (mem.get('withdrawn') or {})}
     return mem
 
 
@@ -1897,6 +1899,8 @@ try {
             tar = self._catalog_detail_cache = {}
         if guid in tar:
             return tar[guid]
+        if self._catalog_withdrawn(guid):
+            return ''
         import urllib.request
         # HIBÁT NEM TESZÜNK EL, ÉS EGYSZER ÚJRAPRÓBÁLJUK (2026-09-26). A régi kód a
         # sikertelen letöltést üres stringként a tárba írta - a tár pedig a PÉLDÁNYON él,
@@ -1904,9 +1908,13 @@ try {
         # csomagot a program élete végéig "nem eldönthető"-vé tette: a letöltés előtti
         # alkalmazhatóság-ellenőrzés kiesett rá, és a bizonyíthatóan nem ide való csomag is
         # letöltésre került (hangnál 11 MB, videokártyánál 1,2 GB).
-        html = ''
+        # VISSZAVONT CSOMAG (2026-12-23, Dell G15 5530): a katalógus listázza, de a lapja helyett
+        # `Thanks.aspx?id=190` jön: „The update requested could not be found". Ez nem hiba, hanem végleges
+        # válasz (21 ilyen csomag, élőben kétszer is mind, letöltési linkjük sincs), ezért a megerősítő
+        # második kérés várakozás nélkül megy, és utána senki nem kérdezi újra.
+        html, visszavont = '', 0
         for probe in range(2):
-            if probe:
+            if probe and not visszavont:
                 time.sleep(2)
             try:
                 req = urllib.request.Request(
@@ -1916,6 +1924,9 @@ try {
                 # A katalógus a hibaoldalát is 200-as válaszként adja (átirányítás a `Thanks.aspx`-re,
                 # mérve 2026-12-23): az nem adat, és eltéve a csomag az egész körre „nem tudjuk" lenne.
                 if 'id="scopedViewInline"' not in html:
+                    if 'thanksNoUpdate_Title' in html:
+                        visszavont += 1
+                        raise ValueError('a katalógus szerint a csomag már nem érhető el')
                     raise ValueError(f'hibaoldal jött a részletlap helyett ({len(html)} bájt)')
                 break
             except Exception as e:
@@ -1923,7 +1934,22 @@ try {
                 html = ''
         if html:
             tar[guid] = html
+        elif visszavont == 2:
+            self._catalog_withdrawn(guid, mark=True)
         return html
+
+    def _catalog_withdrawn(self, guid, mark=False):
+        """Visszavonta-e a katalógus ezt a csomagot? `mark` = most derült ki. A láncban a lábak közös
+        emlékében él (`catalog_chain_mem_*`), kézi szkennél egy keresés erejéig."""
+        with _CATALOG_HWIDS_LOCK:
+            tar = getattr(self, '_cat_chain', None)
+            if tar is None:
+                tar = self.__dict__.setdefault('_cat_withdrawn_mem', {})
+            ismert = tar.setdefault('withdrawn', {})
+            if mark:
+                ismert[guid] = 1
+                logging.debug(f"[CATALOG] A csomagot a katalógus visszavonta, többet nem kérdezzük: {guid}")
+            return guid in ismert
 
     def _catalog_supported_hwids(self, guid, ssl_ctx):
         """A csomag TÁMOGATOTT HARDVER-AZONOSÍTÓI a részletlapról, kisbetűsen.
@@ -1962,7 +1988,7 @@ try {
                 return list(chain['hwids'][guid])
         html = self._catalog_detail_page(guid, ssl_ctx)
         if not html:
-            return None
+            return WITHDRAWN if self._catalog_withdrawn(guid) else None
         # A BLOKK HATÁRÁT DIV-SZÁMLÁLÁS ADJA, NEM EGY `</div>\s*</div>` MINTA
         # (2026-09-20, terepen mérve - ez a szűrőt NÉMÁN VAKKÁ tevő hiba volt).
         #
@@ -2463,6 +2489,7 @@ try {
         with _CATALOG_HWIDS_LOCK:
             self._cat_hwids = {}
         self._catalog_detail_cache = {}
+        self._cat_withdrawn_mem = {}
         catalog_pace_reset()
         # A LÁNCON BELÜLI EMLÉK (2026-12-15, lásd CATALOG_CHAIN_MEM_FILE): csak a fix láncában.
         self._cat_chain = catalog_chain_mem_load() if self._catalog_chain_mode() else None
@@ -3152,6 +3179,8 @@ try {
                 elif line.startswith("EMPTY:"):
                     finished = True
                     self.emit('task_progress', {'task': 'wu_install', 'log': line[6:].strip()})
+                elif log_wu_result_line(line):
+                    pass   # eredménykód + HResult, csak a naplóba
                 elif line.startswith("ERROR:"):
                     had_error = True
                     logging.error(f"[WU_INSTALL] PowerShell hiba: {line[6:].strip()}")
