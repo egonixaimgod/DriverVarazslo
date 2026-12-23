@@ -130,6 +130,52 @@ def setupapi_progress_signature():
         return None
 
 
+_SETUPAPI_NOISE = re.compile(r'^\s*(flq|cpy|pol|sig|cmd|ump|bak)\s*:', re.IGNORECASE)
+
+
+def setupapi_sections_for(text, dev, last=3, max_lines=70):
+    """A Windows eszköztelepítési naplójából az utolsó `last` szakasz, ami erről az eszközről szól
+    (példány-azonosító vagy `VEN&DEV` a fejlécben vagy a törzsben), a fájlmásolás zaja nélkül. TISZTA
+    függvény. Hosszú szakasznál a `!`-lel jelölt (hibás) sorok és a szakasz két vége marad."""
+    ids = [str(h) for h in ((dev or {}).get('all_hwids') or []) if h]
+    keys = {k for k in [((dev or {}).get('pnp_id') or '').lower()]
+            + [(base_vendor_hwid(h) or '').lower() for h in ids] if len(k) > 8}
+    if not keys:
+        return []
+    out = []
+    for sec in reversed(re.split(r'(?m)^(?=>>>  \[)', text or '')):
+        low = sec.lower()
+        if not sec.startswith('>>>') or not any(k in low for k in keys):
+            continue
+        lines = [s.rstrip()[:240] for s in sec.splitlines() if s.strip() and not _SETUPAPI_NOISE.match(s)]
+        if len(lines) > max_lines:
+            fel = max_lines // 3
+            bad = [s for s in lines[fel:-fel] if s.startswith('!')][-fel:]
+            lines = lines[:fel] + ['     […]'] + bad + ['     […]'] + lines[-fel:]
+        out.append('\n'.join(lines))
+        if len(out) >= last:
+            break
+    return out[::-1]
+
+
+def log_setupapi_evidence(devices, max_bytes=4 * 1024 * 1024):
+    """„A Windows Update sikert mondott, az eszköz nem kapta meg”: a Windows saját naplójának idevágó
+    szakaszai a mi naplónkba, hogy az OK a következő terepi naplóból kiolvasható legyen (2026-12-23,
+    Dell G15 5530: az Intel Display rc=2/hr=0 mellett sem került a gépre, és nem tudtuk meg, miért)."""
+    try:
+        with open(SETUPAPI_DEV_LOG, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - max_bytes))
+            text = f.read().decode('utf-8', 'replace').replace('\r\n', '\n')
+    except OSError as e:
+        logging.warning(f"[SETUPAPI] A Windows eszköztelepítési naplója nem olvasható: {e}")
+        return
+    for dev in devices or []:
+        secs = setupapi_sections_for(text, dev)
+        logging.warning(f"[SETUPAPI] {dev.get('name')} ({dev.get('pnp_id')}): {len(secs)} szakasz szól róla"
+                        + (':\n' + '\n'.join(secs) if secs else ' - a Windows nem próbálta rá telepíteni.'))
+
+
 class WuProcessAborted(Exception):
     """A WU telepítő PowerShell folyamat idő előtt leállítva. reason='cancel' (felhasználói
     megszakítás), 'hang' (a watchdog ölte meg, mert túl sokáig nem jött kimenet),

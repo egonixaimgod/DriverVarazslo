@@ -41,7 +41,7 @@ from app.wu_core import _filter_wu_scan_devices
 from app.wu_core import filter_autofix_risky_devices
 from app.wu_core import filter_firmware_updates
 from app.wu_core import _iter_process_lines
-from app.wu_core import log_wu_result_line, wu_ok_not_taken
+from app.wu_core import log_setupapi_evidence, log_wu_result_line, wu_ok_not_taken
 from app.wu_core import _match_wu_updates_to_devices
 from app.wu_core import collect_printer_packages
 from app.wu_core import export_drivers_backup
@@ -1108,6 +1108,11 @@ class GuiAutofixMixin:
                         f"meg, egyszer újra: {csoport['ujra']}; másodszorra sem kapta meg: {csoport['ketszer']}; "
                         f"ezen a lábon ment fel, újraindítás után dől el: {csoport['most']} | eszközök: "
                         f"{[(d.get('name'), d.get('pnp_id'), d.get('err_code')) for d in hianyzik.values()]}")
+        kiirt = self.__dict__.setdefault('_setupapi_logged', set())      # lábanként (folyamatonként) egyszer
+        uj = [d for u, d in hianyzik.items() if u not in kiirt][:3]
+        kiirt.update(hianyzik)
+        if uj:
+            log_setupapi_evidence(uj)
         for kulcs, szoveg in (
                 ('hurok', '↷ {n} csomag kihagyva: ebben a láncban már sikeresen felment, a Windows Update mégis újra '
                           'felajánlja (újra feltéve sem változna semmi): '),
@@ -2123,7 +2128,8 @@ class GuiAutofixMixin:
                       '(HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{…} vagy …\\Enum\\…, UpperFilters / '
                       'LowerFilters; a pontos kulcs a naplóban: [FILTERS] TÖRLÉS), utána indítsd újra az 1 kattintásos fixet.'})
             raise Exception("Halott szűrő-bejegyzés maradt - az újraindítás elmarad")
-        self.emit('task_complete', {'task': task_id, 'status': status})
+        # `reboot`: a felület ilyenkor nem kér friss driver-listát (a leállás kilőné a DISM-et).
+        self.emit('task_complete', {'task': task_id, 'status': status, 'reboot': True})
         for _ in range(10):          # 10 x 0,5 mp = a régi 5 mp-es ablak
             if getattr(self, '_cancel_flag', False):
                 self._run(["powershell", "-NoProfile", "-Command",
@@ -2922,7 +2928,22 @@ class GuiAutofixMixin:
             if not really_gone:
                 _emit_idle()
                 return
-            missing = really_gone
+            # AMIT EGY MOST IS TELEPÍTETT PROGRAM TETT FEL, azt nem bedugással kell pótolni (2026-12-23, Dell G15:
+            # `dellinstrumentation.inf`, Dell Core Services). Előtte külön csoport, a program nevével.
+            owned = [p for p in really_gone if p.get('program')]
+            missing = [p for p in really_gone if not p.get('program')]
+            if owned:
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'\n⚠️ {len(owned)} csomag NEM került vissza, mert egy telepített programé (a Windows Update '
+                          f'nem szállítja):'})
+                for p in owned:
+                    self.emit('task_progress', {'task': task_id, 'log': _line(p) + f" → programé: {p['program']}"})
+                self.emit('task_progress', {'task': task_id, 'log':
+                          '👉 TEENDŐ: ha kell a program, telepítsd újra (vagy javítsd), az visszateszi a driverét: '
+                          + ', '.join(sorted({p['program'] for p in owned})) + '.'})
+            if not missing:
+                _emit_idle()
+                return
             self.emit('task_progress', {'task': task_id, 'log': f'\n⚠️ {len(missing)} db csomag NEM került vissza a fix után:'})
             for p in missing:
                 self.emit('task_progress', {'task': task_id, 'log': _line(p)})

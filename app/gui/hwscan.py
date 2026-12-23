@@ -259,6 +259,15 @@ _CATALOG_ROWS_LOCK = threading.Lock()
 # Mérve (2026-09-02): az általános kulcs 12 lapja 20,6 mp - de ez CSAK akkor fut, ha az
 # alapkörben minden jelölt kiesett, és csak Windows-alapdriveres/hibás eszközön.
 CATALOG_DEEPEN_PAGES = 12
+# Egy részletlap kérése: ennyi mp csend után újra, ennyiszer (lásd `_catalog_detail_page`).
+CATALOG_DETAIL_TIMEOUT, CATALOG_DETAIL_TRIES = 15, 3
+
+
+def installed_on_own_instance(pnp_out, pnp_id):
+    """A pnputil szó szerint EZT a példányt nevezte-e meg „installed on device” sorral (az „up-to-date”
+    nem számít). Ilyenkor a csomag az eszközé, akkor is, ha a visszaolvasás még a régi INF-et mutatja."""
+    pid = (pnp_id or '').strip().upper()
+    return bool(pid) and ('installed', pid) in _pnputil_device_lines(pnp_out)
 
 
 def bind_unchanged_note(name, installed_inf, pnp_id, pnp_out, cur_is_ours=False):
@@ -1425,8 +1434,8 @@ try {
         return None
 
     def _get_installed_driver_info(self):
-        """A jelenleg telepített driverek verziója ÉS dátuma eszközönként
-        (Win32_PnPSignedDriver): UPPER(eszköz instance ID) -> {'version': str, 'date':
+        """A jelenleg telepített driverek verziója ÉS dátuma eszközönként (az eszközfából,
+        `win32.read_installed_drivers`; a WMI csak tartalék, mert ~100 mp-ig elavult): UPPER(eszköz instance ID) -> {'version': str, 'date':
         'yyyy-MM-dd', 'provider': str, 'inf': str} map. Fogyasztói: a katalógus-fallback már-telepítve szűrése, a
         találatok melletti "telepítve: X" kijelzés, és az AutoFix downgrade-védelme
         (wu_core._filter_wu_downgrades). A WU API útnál a szerver maga szűr az
@@ -1434,6 +1443,17 @@ try {
         telepített Realtek LAN drivert a következő szken újra felajánlotta).
         Hiba esetén üres map-pel (szűrés nélkül) folytatjuk - inkább ajánljunk fel egy már
         meglévő drivert, mint hogy elrejtsünk egy hiányzót."""
+        from app import win32
+        try:
+            info = {k: v for k, v in win32.read_installed_drivers().items() if v['version']}
+            if info:
+                logging.info(f"[CATALOG] Telepített driver-infó: {len(info)} eszköz")
+                return info
+            hiba = 'üres lista'
+        except Exception as e:
+            hiba = e
+        logging.warning(f"[CATALOG] Az eszközfa nem olvasható ({hiba}) - tartalék: WMI, ami egy telepítés "
+                        f"után ~100 mp-ig még a régi drivert mutathatja.")
         info = {}
         try:
             # DriverProviderName + InfName is kell: ebből derül ki, hogy a jelenlegi driver
@@ -1912,15 +1932,18 @@ try {
         # `Thanks.aspx?id=190` jön: „The update requested could not be found". Ez nem hiba, hanem végleges
         # válasz (21 ilyen csomag, élőben kétszer is mind, letöltési linkjük sincs), ezért a megerősítő
         # második kérés várakozás nélkül megy, és utána senki nem kérdezi újra.
+        # HÁROM RÖVIDEBB PRÓBA (2026-12-23, Dell G15, Build 472): 14 kérés 30 mp-ig néma kapcsolaton állt,
+        # az ismétlésük 1-3 mp alatt megjött. A lap mérve 1-3 mp; a `timeout` a két adat közti csend.
         html, visszavont = '', 0
-        for probe in range(2):
+        for probe in range(CATALOG_DETAIL_TRIES):
             if probe and not visszavont:
                 time.sleep(2)
             try:
                 req = urllib.request.Request(
                     'https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=' + guid,
                     headers={'User-Agent': 'Mozilla/5.0'})
-                html = urllib.request.urlopen(req, context=ssl_ctx, timeout=30).read().decode('utf-8', 'replace')
+                html = urllib.request.urlopen(req, context=ssl_ctx,
+                                              timeout=CATALOG_DETAIL_TIMEOUT).read().decode('utf-8', 'replace')
                 # A katalógus a hibaoldalát is 200-as válaszként adja (átirányítás a `Thanks.aspx`-re,
                 # mérve 2026-12-23): az nem adat, és eltéve a csomag az egész körre „nem tudjuk" lenne.
                 if 'id="scopedViewInline"' not in html:
@@ -1930,8 +1953,10 @@ try {
                     raise ValueError(f'hibaoldal jött a részletlap helyett ({len(html)} bájt)')
                 break
             except Exception as e:
-                logging.debug(f"[CATALOG] Részletlap nem jött le ({guid}, {probe + 1}/2): {e}")
+                logging.debug(f"[CATALOG] Részletlap nem jött le ({guid}, {probe + 1}/{CATALOG_DETAIL_TRIES}): {e}")
                 html = ''
+                if visszavont == 2:
+                    break
         if html:
             tar[guid] = html
         elif visszavont == 2:
@@ -4695,6 +4720,7 @@ try {
                     now_info = self._get_installed_driver_info()
                     stuck = []
                     for drv, reboot_pending, pnp_out in bind_checks:
+                        drv['bind_seen'] = installed_on_own_instance(pnp_out, drv.get('pnp_id'))
                         if reboot_pending:
                             continue   # csak a következő bootnál dől el - most nem ítélkezünk
                         cur = (now_info.get((drv.get('pnp_id') or '').upper()) or {})
@@ -5028,7 +5054,13 @@ try {
                     if pending is None:
                         from app.wu_core import is_reboot_pending
                         pending = is_reboot_pending(self._run)
-                    if pending:
+                    if drv.get('bind_seen'):
+                        # A pnputil a SAJÁT példányra telepítettnek írta (2026-12-23, Dell G15, beépített
+                        # kijelző): a következő lábon már a gyárin futott, a „más gépre szabott” hamis volt.
+                        logging.info(f"[GENERIC] {name}: a pnputil erre a példányra telepítette, a visszaolvasás "
+                                     f"még {cur.get('inf')} - az újraindítás után derül ki (függőben: {pending}).")
+                        self.emit('task_progress', {'task': task_id, 'log': f'  ℹ️ {name}: a gyári csomag felment az eszközre, a váltás az újraindítás után látszik.'})
+                    elif pending:
                         logging.info(f"[GENERIC] {name}: a gyári csomag felment, az eszköz MOST még a Windows "
                                      f"driverén van ({cur.get('inf')}), de újraindítás függőben - a kötés "
                                      f"utána derül ki.")

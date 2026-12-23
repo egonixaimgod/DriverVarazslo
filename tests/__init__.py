@@ -47,10 +47,25 @@ _bc._app_data_dir = lambda: TEST_APP_DATA
 # A wu_core is: a 2026-11-03-i Wi-Fi-teszt a valódi `export_wlan_profiles`-t futtatta, ami a
 # VALÓDI `C:\DriverVarazslo\wlan_backup`-ot törölte és hozta létre (2026-11-04-én vettük észre).
 _wu._app_data_dir = lambda: TEST_APP_DATA
+# A gép valódi eszköztelepítési naplóját teszt ne olvassa (`log_setupapi_evidence`, haladás-jel).
+_wu.SETUPAPI_DEV_LOG = os.path.join(TEST_APP_DATA, 'setupapi.dev.log')
 # A hwscan is (2026-12-15): a láncon belüli katalógus-emlék (`catalog_lanc_emlek.json`) ide ír,
 # és a lánc A lába törli - teszt a valódi `C:\DriverVarazslo`-hoz ne nyúljon.
 from app.gui import hwscan as _hw  # noqa: E402
 _hw._app_data_dir = lambda: TEST_APP_DATA
+
+# VÉDŐHÁLÓ (2026-12-23): a telepített driverek az eszközfából jönnek - teszt ne a fejlesztői gép
+# valódi drivereivel számoljon. Kivételre a kód a (csonkolt) WMI-útra esik vissza.
+from app import win32 as _w32  # noqa: E402
+
+REAL_READ_INSTALLED_DRIVERS = _w32.read_installed_drivers
+
+
+def _no_real_device_tree():
+    raise OSError('tesztből tiltva (win32.read_installed_drivers)')
+
+
+_w32.read_installed_drivers = _no_real_device_tree
 
 
 def _no_real_process(cmd, *a, **k):

@@ -350,6 +350,12 @@ _DEVPKEYS = {
     'inf': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 5),
     'first_install': ('83da6326-97a6-4088-9453-a1923f573b29', 101),
 }
+_DRIVER_DEVPKEYS = {
+    'date': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 2),
+    'version': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 3),
+    'inf': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 5),
+    'provider': ('a8b865dd-2e3d-4094-ad97-e593a70c75d6', 9),
+}
 
 _CR_SUCCESS = 0
 _CM_LOCATE_DEVNODE_PHANTOM = 1
@@ -397,6 +403,42 @@ def enumerate_device_nodes():
     Hiba esetén KIVÉTELT dob (nem üres listát): egy üres fa azt állítaná, hogy a gépben
     nincs eszköz, és a hívó erre törlési döntést alapozhatna. A hívó dönti el, hogy
     tartalék úton (PowerShell) próbálkozik-e."""
+    keys = {name: _devpkey(g, p) for name, (g, p) in _DEVPKEYS.items()}
+    nodes = []
+    for cfg, devinst, dev_id, present, problem in _walk_devnodes():
+        node = {'id': dev_id, 'present': present, 'problem': problem}
+        for name, key in keys.items():
+            node[name] = _devnode_prop(cfg, devinst, key)
+        nodes.append(node)
+    return nodes
+
+
+def read_installed_drivers():
+    """A jelenlévő eszközök MOSTANI drivere: {UPPER(példány-azonosító): {'version', 'date'
+    ('yyyy-MM-dd'), 'provider', 'inf'}}. Akinek nincs kötött INF-je, nincs benne. Hiba: kivétel.
+
+    MIÉRT INNEN ÉS NEM A `Win32_PnPSignedDriver`-BŐL (2026-12-23, Dell G15 5530): az ~100 mp-ig a
+    régi választ adja. A lánc épp feltett drivereit ezért alapdriveresnek láttuk, újra kerestük, és a
+    csere-ellenőrzés hamis ⚠️-t írt. Bizonyíték: docs/terep/lanc-autofix.md (grep: `elavult WMI`)."""
+    import datetime
+    keys = {name: _devpkey(g, p) for name, (g, p) in _DRIVER_DEVPKEYS.items()}
+    out = {}
+    for cfg, devinst, dev_id, present, _problem in _walk_devnodes():
+        if not present:
+            continue
+        d = {name: _devnode_prop(cfg, devinst, key) for name, key in keys.items()}
+        if not d['inf']:
+            continue
+        date = ''
+        if d['date']:
+            date = (datetime.date(1601, 1, 1) + datetime.timedelta(days=d['date'] // 864000000000)).isoformat()
+        out[dev_id.upper()] = {'version': d['version'] or '', 'date': date,
+                               'provider': d['provider'] or '', 'inf': d['inf']}
+    return out
+
+
+def _walk_devnodes():
+    """Az eszközfa bejárása: (cfgmgr32, devinst, példány-azonosító, jelen van-e, hibakód) soronként."""
     cfg = ctypes.WinDLL('cfgmgr32')
     cfg.CM_Get_Device_ID_List_SizeW.argtypes = [ctypes.POINTER(ctypes.c_ulong), ctypes.c_wchar_p, ctypes.c_ulong]
     cfg.CM_Get_Device_ID_ListW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong]
@@ -419,8 +461,6 @@ def enumerate_device_nodes():
         raise OSError(f"CM_Get_Device_ID_ListW hiba (CR={cr})")
     ids = [s for s in buf[:buf_len].split('\x00') if s]
 
-    keys = {name: _devpkey(g, p) for name, (g, p) in _DEVPKEYS.items()}
-    nodes = []
     for dev_id in ids:
         devinst = ctypes.c_ulong(0)
         if cfg.CM_Locate_DevNodeW(ctypes.byref(devinst), dev_id, _CM_LOCATE_DEVNODE_PHANTOM) != _CR_SUCCESS:
@@ -429,12 +469,8 @@ def enumerate_device_nodes():
         problem = ctypes.c_ulong(0)
         present = cfg.CM_Get_DevNode_Status(ctypes.byref(status), ctypes.byref(problem),
                                             devinst.value, 0) == _CR_SUCCESS
-        node = {'id': dev_id, 'present': present,
-                'problem': problem.value if (present and status.value & _DN_HAS_PROBLEM) else 0}
-        for name, key in keys.items():
-            node[name] = _devnode_prop(cfg, devinst.value, key)
-        nodes.append(node)
-    return nodes
+        yield (cfg, devinst.value, dev_id, present,
+               problem.value if (present and status.value & _DN_HAS_PROBLEM) else 0)
 
 
 def read_class_filters():

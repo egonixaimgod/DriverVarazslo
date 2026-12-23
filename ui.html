@@ -3897,7 +3897,8 @@ window.handlePyEvent = function(payload) {
     case 'task_complete':
       currentTask = null;
       onTaskComplete(data);
-      refreshDriversIfStale(data && data.task);
+      // Újraindítás előtt nem: a leállás kilövi a DISM-et, és hamis „nem sikerült” állt a képernyőn (2026-12-23).
+      if (!(data && data.reboot)) refreshDriversIfStale(data && data.task);
       break;
     case 'task_error':
       if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }

@@ -710,3 +710,15 @@ Teszt: `tests/test_field_1223_lenovo.py` (`EveryIdOfTheOfferCountsTest`).
 **Élő próba a javított kóddal:** 21/21 felismerve, sorban 16,1 mp (0,8 mp csomagonként); a 4 élő csomag listája hibátlanul megjött (26, 3, 32, 15 azonosító). Generált eseteken (2000 forgatókönyv, a sorok fele véletlenszerűen visszavont): visszavont csomag soha nem jelölt, és minden rászoruló eszköz kapott csomagot, ha volt hozzá élő.
 
 Teszt: `tests/test_field_1223_dell.py` (`WithdrawnPageTest`, `WithdrawnChoiceTest`, `WithdrawnGuaranteeTest`).
+
+### 2026-12-23: azonos című testvérek egyesével (Dell G15 5530, Build 472) - a fenti javítás mellékhatása
+
+**A tünet.** Az „Intel High Definition Audio” döntése 15:59:04-től 16:03:01-ig tartott, egyetlen szálon. A 159 sorból 107 csomag volt visszavont.
+
+**Az ok, a saját hibám.** A `Picker.walk` egy adagba címenként egy sort tett (ha egy cím jó, a testvéreit nem kell megnézni). A visszavont csomagok a Build 472 óta nem fogyasztják a keretet, tehát a bejárás nem állt meg 64-nél, hanem végigment az összesen. Élőben mérve a saját kulcs 75 sora mindössze 2 címet visel (48 és 27 testvér): az adag így hiába volt 16-os, 1-2 sor ment egyszerre. A Build 471-es javításnál csak a helyes eredményt teszteltem, az időt nem.
+
+**A javítás.** Ahol egy címnek már kiesett egy tagja, ott a testvérei is mehetnek ugyanabban az adagban; címenként továbbra is a sorrendben első jó nyer. **Élőben mérve ugyanezen az eszközön:** 64 mp (200 csomag lekérdezve, 107 visszavont), a nyertes ugyanaz (Intel - MEDIA - 10.26.0.4, 2018-11-20). Egy részletlap átlagosan 1,0 mp.
+
+**A külső ok.** 15:57:20 és 15:58:40 között 14 részletlap-kérés 30 mp-ig néma kapcsolaton állt („The read operation timed out”), az ismétlésük átment. A többi 61 terepi naplóból csak egyben volt ilyen, egyetlen darab. A részletlap most 15 mp csend után újrakérdez, legfeljebb háromszor (`CATALOG_DETAIL_TIMEOUT`, `CATALOG_DETAIL_TRIES`): több próba, rövidebb legrosszabb eset.
+
+Teszt: `tests/test_field_1223_dell2.py` (`SiblingBatchTest`, `DetailTimeoutTest`).

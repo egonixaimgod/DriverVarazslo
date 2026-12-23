@@ -72,6 +72,17 @@ def get_active_published_infs(run):
             logging.error("[DUPDRV] Az aktív inf-lista értelmezhető, de EGYETLEN inf-et sem "
                           "tartalmaz - élő rendszeren ez lehetetlen, hibaként kezeljük.")
             return None
+        # A WMI ~100 mp-ig elavult lehet (win32.read_installed_drivers): a frissen kötött INF is aktív.
+        # A WMI-lista marad az alap, mert a nyomtatók driverét csak az nevezi meg (nem eszköz-csomópont).
+        try:
+            from app import win32
+            elo = {d['inf'].strip().lower() for d in win32.read_installed_drivers().values()}
+            if elo - active:
+                logging.info(f"[DUPDRV] A WMI-ből hiányzó, de az eszközfa szerint használt inf-ek: "
+                             f"{sorted(elo - active)}")
+            active |= elo
+        except Exception as e:
+            logging.warning(f"[DUPDRV] Az eszközfa nem olvasható, csak a WMI listája alapján döntünk: {e}")
         logging.info(f"[DUPDRV] Aktívan használt inf-ek: {len(active)} db")
         return active
     except Exception as e:

@@ -237,15 +237,22 @@ class Picker:
                 if not maradt or (len(van) >= kell and maradt[0][0] > van[kell - 1]):
                     break
                 # Minél több sor esett ki eddig, annál nagyobb adagban nézzük a következőket.
-                koteg, meret = {}, min(KERES_SZALAK_MAX, min(KERES_SZALAK, max(1, kell - len(van))) + len(self.kizart) // 4)
+                meret = min(KERES_SZALAK_MAX, min(KERES_SZALAK, max(1, kell - len(van))) + len(self.kizart) // 4)
+                elsok = {}
                 for i, r in maradt:
-                    if len(koteg) < meret:
-                        koteg.setdefault(_cim(r), (i, r))
-                self._lekerdez([r for _i, r in koteg.values()])
-                for cim, (i, r) in koteg.items():
+                    elsok.setdefault(_cim(r), i)
+                # Címenként előbb egy sor megy; ahol egy testvér már kiesett, ott a többi is mehet vele.
+                # Enélkül a kevés című listát egyesével kérdeztük (2026-12-23, Dell G15: 159 sor, 3 cím, 4 perc).
+                esett = {_cim(r) for r in sorok if r[1] in self.kizart}
+                koteg = [(elsok[_cim(r)] != i, i, r) for i, r in maradt if elsok[_cim(r)] == i or _cim(r) in esett]
+                koteg = sorted((i, r) for _testver, i, r in sorted(koteg)[:meret])
+                self._lekerdez([r for _i, r in koteg])
+                for i, r in koteg:
+                    if _cim(r) in cimek:
+                        continue
                     v = self.verdict(r)
                     if v is not False:
-                        cimek.add(cim)
+                        cimek.add(_cim(r))
                         (jok if v else talan)[i] = r
             if jok or talan:
                 logging.debug(f"[CATALOG] {self.item.get('name')}: szint „{nev}”: {len(jok)} ide való, "

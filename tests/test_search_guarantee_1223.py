@@ -224,7 +224,7 @@ class DetailPageTest(unittest.TestCase):
         self.assertEqual(self.lap(self.HIBA, self.JO)[0], ['pci\\ven_8086&dev_a170'])
 
     def test_a_hibaoldalt_nem_jegyezzuk_meg(self):
-        self.assertEqual(self.lap(self.HIBA, self.HIBA, self.JO), (None, ['pci\\ven_8086&dev_a170']))
+        self.assertEqual(self.lap(self.HIBA, self.HIBA, self.HIBA, self.JO), (None, ['pci\\ven_8086&dev_a170']))
 
 
 class QueryKeyTest(unittest.TestCase):
