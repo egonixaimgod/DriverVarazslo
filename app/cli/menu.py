@@ -1839,6 +1839,7 @@ def run_cli_mode():
             ui.write('')
             ui.dim('Viszlát!')
             logging.info('[CLI] Kilépés a menüből.')
+            api._restore_power_after_stress()   # a kilépés az elindított teszteket is bezárja
             return
         if c == '11':
             if not ui.confirm('Átváltasz grafikus módra? (ez a konzolablak bezárul)', default=True):

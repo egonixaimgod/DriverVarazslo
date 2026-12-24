@@ -50,8 +50,6 @@ from app.benchmark_defs import FURMARK_SETTINGS_LABEL
 from app.benchmark_defs import CLOSE_APPS_PROTECTED
 from app.benchmark_defs import CLOSE_APPS_WAIT_S
 from app.benchmark_core import build_close_apps_ps
-from app.benchmark_core import build_find_bench_tools_ps
-from app.benchmark_core import parse_find_bench_tools_output
 from app.benchmark_core import furmark_frame_delta
 from app.benchmark_core import plan_furmark_size
 from app.benchmark_core import parse_close_apps_output
@@ -514,30 +512,12 @@ class GuiBenchmarkMixin:
         (2026-07-30) egy kézzel indított FurMark mellett a Cinebench 11 mp után, pontszám
         nélkül lépett ki - egy másik program terhelése alatt a mérés érvénytelen.
         Az udvarias programbezárás (_close_running_apps_sync) ezeket nem éri el
-        megbízhatóan, és nincs is mit menteni bennük, ezért itt taskkill megy.
-        Minden érintett folyamatot NÉV SZERINT logolunk, MIELŐTT hozzányúlnánk.
+        megbízhatóan, és nincs is mit menteni bennük, ezért itt taskkill megy (közös a
+        stressz-teszttel és a RAM TEST-tel: `GuiStressMixin._kill_running_tools`).
         Visszaad: a kilőtt folyamatok neveinek listája."""
-        script = build_find_bench_tools_ps(BENCH_PRE_KILL_IMAGES)
-        res = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
-                        timeout=60)
-        if not res:
-            logging.warning("[BENCHMARK] A futó stressz-programok lekérdezése nem futott le - "
-                            "a mérés így is folytatódik.")
-            return []
-        parsed = parse_find_bench_tools_output(res.stdout or '', skip_pids=[os.getpid()])
-        if not parsed['ok']:
-            logging.warning(f"[BENCHMARK] A stressz-program kereső szkript nem írt DONE sort "
-                            f"(returncode={res.returncode}) - a lista hiányos lehet.")
-        found = parsed['found']
-        if not found:
-            logging.info("[BENCHMARK] Nem fut stressz-/benchmark program - tiszta gépen mérünk.")
-            return []
-        logging.warning(f"[BENCHMARK] MÁR FUT {len(found)} stressz-/benchmark program, ezek "
-                        f"érvénytelenné tennék a mérést - kilövés: "
-                        f"{[f'{n} (pid={p})' for n, p in found]}")
-        for name, pid in found:
-            self._run(['taskkill', '/F', '/T', '/PID', str(pid)], ok_codes=(0, 128))
-        return [n for n, _ in found]
+        closed = self._kill_running_tools(BENCH_PRE_KILL_IMAGES, 'BENCHMARK')
+        logging.info(f"[BENCHMARK] A mérés előtt leállított stressz-/benchmark programok: {', '.join(closed) or 'nem futott egy sem'}")
+        return closed
 
     def run_benchmark_suite(self, close_apps=False):
         """A "Benchmark futtatása" gomb: TELJESEN AUTOMATA, 1 kattintásos futtatás
@@ -557,6 +537,14 @@ class GuiBenchmarkMixin:
         logging.info(f"[API] run_benchmark_suite(close_apps={close_apps})")
         if getattr(self, '_bench_auto_running', False):
             self.emit('toast', {'message': '⏳ A benchmark már fut - várd meg a végét (vagy szakítsd meg)!', 'type': 'warning'})
+            return
+        if self._task_busy in ('stress', 'ramtest'):
+            # A mérés előtti takarítás kilőné a futó teszt programjait, a teszt pedig elrontaná a mérést.
+            nev = {'stress': 'a stressz-teszt indítása', 'ramtest': 'a RAM TEST'}[self._task_busy]
+            logging.warning(f"[BENCHMARK] Elutasítva: fut {nev}.")
+            error = f'Most fut {nev}: várd meg a végét, vagy állítsd le, és utána indítsd a benchmarkot.'
+            self.emit('benchmark_auto_result', {'ok': False, 'error': error})
+            self.emit('toast', {'message': f'⚠️ {error}', 'type': 'warning'})
             return
         self._bench_auto_running = True
         self._bench_cancel = False
@@ -696,14 +684,10 @@ class GuiBenchmarkMixin:
                 self.emit('toast', {'message': f'❌ Hiba a benchmark futtatásakor: {e}', 'type': 'error'})
             finally:
                 if power_locked:
-                    # A stressz-tesztek mentés/visszaállítás párját használjuk: ha közben
-                    # NEM fut másik stressz-teszt, az eredeti energia-beállítások azonnal
-                    # visszaállnak (a mentett kulcs törlődik, mint app-induláskor).
-                    if not self._stress_pids:
-                        self._restore_power_after_stress()
-                    else:
-                        logging.info("[BENCHMARK] Energia-visszaállítás kihagyva: más stressz-program fut "
-                                     "(a stop_stress_tests / következő indulás állítja vissza).")
+                    # A stressz-tesztek mentés/visszaállítás párját használjuk: ha NEM fut más
+                    # stressz-teszt, az eredeti energia-beállítások azonnal visszaállnak. A régi
+                    # feltétel (van-e bejegyzett PID) a már kilépett programot is futónak vette.
+                    self._restore_power_if_idle()
                 self._bench_auto_running = False
 
         threading.Thread(target=worker, daemon=True, name="bench-suite").start()

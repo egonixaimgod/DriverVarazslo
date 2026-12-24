@@ -16,7 +16,11 @@ import math
 from app.common import _app_data_dir
 from app.common import download_with_cert_fallback
 from app import benchmark_core, dlprogress_core, logupload_core, toollib_core
+from app.benchmark_core import build_find_bench_tools_ps
+from app.benchmark_core import parse_find_bench_tools_output
 from app.powerplan_core import parse_setting_indexes
+from app.powerplan_core import read_active_scheme
+from app.stress_defs import LINPACK_STOPPED_MARKERS
 from app.stress_defs import LINPACK_PROMPT_SCRIPT
 from app.stress_defs import LINPACK_RAM_OPTIONS
 from app.stress_defs import LINPACK_WMIC_SHIM
@@ -26,15 +30,18 @@ from app.stress_defs import STRESS_KILL_IMAGES
 from app.stress_defs import STRESS_POWER_LOCK_KEYS
 from app.stress_defs import STRESS_POWER_REG_KEY
 from app.stress_defs import STRESS_POWER_SETTINGS
+from app.stress_defs import STRESS_PRE_KILL_IMAGES
 from app.stress_defs import STRESS_TOOLS
 from app.stress_defs import STRESS_TOOLS_BULK
 from app.stress_defs import STRESS_SINGLE_AS_BULK
 from app.stress_defs import STRESS_TOOL_ARGS
 from app.stress_defs import STRESS_FURMARK_LABEL
+from app.win32 import HeldProcess
 from app.win32 import SEE_MASK_NOCLOSEPROCESS
 from app.win32 import SW_SHOWNORMAL
 from app.win32 import _MEMORYSTATUSEX
 from app.win32 import _SHELLEXECUTEINFOW
+from app.win32 import process_running
 # === /AUTO-IMPORTS ===
 
 
@@ -44,7 +51,7 @@ class GuiStressMixin:
     # ================================================================
     # STABILITÁS TESZT - energiagazdálkodás (képernyő/alvó mód letiltása közben)
     # ================================================================
-    def _query_power_setting(self, subgroup, setting):
+    def _query_power_setting(self, subgroup, setting, scheme='SCHEME_CURRENT'):
         """(ac_másodperc, dc_másodperc) lekérdezése egy powercfg alias-párra.
 
         A SUB_VIDEO/VIDEOIDLE stb. alias-kulcsszavak nyelvfüggetlenek, de a `powercfg
@@ -57,7 +64,7 @@ class GuiStressMixin:
         "visszaállítás" AC=0-t (soha) és DC=0xffffffff-et írt: a kijelző nem kapcsolt ki,
         a gép nem aludt el, tartósan."""
         try:
-            res = self._run(['powercfg', '/query', 'SCHEME_CURRENT', subgroup, setting])
+            res = self._run(['powercfg', '/query', scheme, subgroup, setting])
             ac, dc = parse_setting_indexes(res.stdout or '')
             if ac is not None:
                 return ac, dc
@@ -66,61 +73,75 @@ class GuiStressMixin:
             logging.warning(f"[STRESS_POWER] Lekérdezési hiba ({subgroup}/{setting}): {e}")
         return None, None
 
-    def _set_power_setting(self, subgroup, setting, ac_seconds, dc_seconds):
-        self._run(['powercfg', '/setacvalueindex', 'SCHEME_CURRENT', subgroup, setting, str(ac_seconds)])
-        self._run(['powercfg', '/setdcvalueindex', 'SCHEME_CURRENT', subgroup, setting, str(dc_seconds)])
+    def _set_power_setting(self, subgroup, setting, ac_seconds, dc_seconds, scheme='SCHEME_CURRENT'):
+        self._run(['powercfg', '/setacvalueindex', scheme, subgroup, setting, str(ac_seconds)])
+        self._run(['powercfg', '/setdcvalueindex', scheme, subgroup, setting, str(dc_seconds)])
+
+    def _read_power_backup(self):
+        """A registrybe mentett eredeti értékek ({név: érték}), vagy None, ha nincs mentés."""
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, STRESS_POWER_REG_KEY, 0, winreg.KEY_READ) as key:
+                values, i = {}, 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, i)
+                    except OSError:
+                        return values
+                    values[name] = value
+                    i += 1
+        except FileNotFoundError:
+            return None
 
     def _lock_power_for_stress(self):
         """Letiltja a kijelző kikapcsolását és az alvó/hibernálás módot (AC és DC is), amíg
         a stressz-teszt programok futnak - enélkül a gép/kijelző elalhatna egy hosszú, több
         órás stabilitás-teszt közben. Az EREDETI értékeket (csak ha még nincs korábbi
-        mentés) elmentjük a registrybe, hogy a program legközelebbi indításakor
-        (_restore_power_after_stress, hívva __init__-ből) visszaállíthassuk őket."""
-        try:
-            try:
-                already_saved = True
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, STRESS_POWER_REG_KEY, 0, winreg.KEY_READ):
-                    pass
-            except FileNotFoundError:
-                already_saved = False
+        mentés) elmentjük a registrybe, hogy leállításkor, kilépéskor vagy a program
+        legközelebbi indításakor (_restore_power_after_stress) visszaállíthassuk őket.
 
-            if not already_saved:
+        2026-12-24 óta a séma azonosítója is a mentésben van: az 1 kattintásos fix közben
+        sémát vált, és a régi kód a mentett értékeket az ÉPPEN aktív (másik) sémába írta
+        vissza, az eredeti pedig örökre „soha” maradt. Amit nem tudtunk kiolvasni, azt nem
+        is nullázzuk, mert nem lenne mit visszaállítani."""
+        try:
+            scheme = read_active_scheme(self._run)[0] or 'SCHEME_CURRENT'
+            saved = self._read_power_backup()
+            if saved is not None and saved.get('SCHEME', scheme) != scheme:
+                logging.info(f"[STRESS_POWER] A mentés egy másik energiasémáé ({saved.get('SCHEME')}), az aktív {scheme}: "
+                             f"előbb visszaállítjuk, utána az újat mentjük.")
+                self._restore_power_after_stress()
+                saved = self._read_power_backup()
+            if saved is None:
+                saved = {'SCHEME': scheme}
+                for subgroup, setting in STRESS_POWER_SETTINGS:
+                    ac, dc = self._query_power_setting(subgroup, setting, scheme)
+                    if ac is not None and dc is not None:
+                        saved[f'{subgroup}_{setting}_AC'], saved[f'{subgroup}_{setting}_DC'] = ac, dc
                 with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, STRESS_POWER_REG_KEY, 0, winreg.KEY_WRITE) as key:
-                    for subgroup, setting in STRESS_POWER_SETTINGS:
-                        ac, dc = self._query_power_setting(subgroup, setting)
-                        if ac is not None:
-                            winreg.SetValueEx(key, f'{subgroup}_{setting}_AC', 0, winreg.REG_DWORD, ac)
-                        if dc is not None:
-                            winreg.SetValueEx(key, f'{subgroup}_{setting}_DC', 0, winreg.REG_DWORD, dc)
-                logging.info("[STRESS_POWER] Eredeti energiagazdálkodási beállítások elmentve.")
+                    for name, value in saved.items():
+                        winreg.SetValueEx(key, name, 0, winreg.REG_SZ if name == 'SCHEME' else winreg.REG_DWORD, value)
+                logging.info(f"[STRESS_POWER] Eredeti energiagazdálkodási beállítások elmentve: {saved}")
 
             for subgroup, setting in STRESS_POWER_SETTINGS:
-                self._set_power_setting(subgroup, setting, 0, 0)
+                if f'{subgroup}_{setting}_AC' in saved and f'{subgroup}_{setting}_DC' in saved:
+                    self._set_power_setting(subgroup, setting, 0, 0, scheme)
+                else:
+                    logging.warning(f"[STRESS_POWER] {subgroup}/{setting}: az eredeti értéke nem ismert, ezért nem nyúlunk hozzá.")
             self._run(['powercfg', '/setactive', 'SCHEME_CURRENT'])
             logging.info("[STRESS_POWER] Képernyő-kikapcsolás és alvó mód letiltva a stressz teszt idejére.")
         except Exception as e:
             logging.warning(f"[STRESS_POWER] Letiltási hiba: {e}")
 
     def _restore_power_after_stress(self):
-        """A program indulásakor hívva: ha egy korábbi Stabilitás Teszt futás során
-        elmentettük az eredeti energiagazdálkodási értékeket, itt visszaállítjuk őket, majd
-        töröljük a mentést, hogy egy következő stressz teszt friss eredeti állapotot
+        """Leállításkor, kilépéskor és a program indulásakor hívva: ha elmentettük az eredeti
+        energiagazdálkodási értékeket, visszaállítjuk őket ABBA a sémába, amelyikből jöttek,
+        majd töröljük a mentést, hogy egy következő stressz teszt friss eredeti állapotot
         mentsen el (ne egy már egyszer nullázott értéket)."""
         try:
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, STRESS_POWER_REG_KEY, 0, winreg.KEY_READ) as key:
-                    values = {}
-                    i = 0
-                    while True:
-                        try:
-                            name, value, _ = winreg.EnumValue(key, i)
-                            values[name] = value
-                            i += 1
-                        except OSError:
-                            break
-            except FileNotFoundError:
+            values = self._read_power_backup()
+            if values is None:
                 return
-
+            scheme = values.get('SCHEME', 'SCHEME_CURRENT')   # 2026-12-24 előtti mentésben nincs
             restored_any = False
             for subgroup, setting in STRESS_POWER_SETTINGS:
                 ac = values.get(f'{subgroup}_{setting}_AC')
@@ -134,7 +155,7 @@ class GuiStressMixin:
                                     f"(Energiagazdálkodási beállítások).")
                     continue
                 if ac is not None and dc is not None:
-                    self._set_power_setting(subgroup, setting, ac, dc)
+                    self._set_power_setting(subgroup, setting, ac, dc, scheme)
                     restored_any = True
             if restored_any:
                 self._run(['powercfg', '/setactive', 'SCHEME_CURRENT'])
@@ -146,6 +167,66 @@ class GuiStressMixin:
                 logging.debug(f"[STRESS_POWER] Mentett powercfg-kulcs törlése kihagyva (nem is létezett?): {e}")
         except Exception as e:
             logging.warning(f"[STRESS_POWER] Visszaállítási hiba: {e}")
+
+    def _running_stress_tools(self, keys):
+        """Az általunk indított, a `keys`-ben lévő programok közül amelyik még fut. Amiről nem
+        tudjuk (nincs PID-je, vagy nem kérdezhető le), az futónak számít."""
+        return [k for k, pid in self._stress_pids.items()
+                if k in keys and pid and (pid < 0 or process_running(pid) is not False)]
+
+    def _restore_power_if_idle(self):
+        """Energia-zár feloldása, ha már egyetlen olyan program sem fut, ami miatt kellett."""
+        running = self._running_stress_tools(STRESS_POWER_LOCK_KEYS)
+        if running:
+            logging.info(f"[STRESS_POWER] A zár marad, még fut: {', '.join(running)}")
+        else:
+            self._restore_power_after_stress()
+
+    # ================================================================
+    # Futó tesztprogramok: PID-ek tartása, keresése, leállítása
+    # ================================================================
+    def _hold_process(self, pid, obj):
+        """Nyitva tartja a folyamat handle-jét (Popen / HeldProcess), hogy a Windows ne adja ki újra
+        a PID-et: egy későbbi `taskkill /PID` így nem lőhet le idegen programot."""
+        if getattr(self, '_stress_held', None) is None:
+            self._stress_held = {}
+        self._stress_held[pid] = obj
+
+    def _release_process(self, pid):
+        (getattr(self, '_stress_held', None) or {}).pop(pid, None)
+
+    def _heavy_test_blocked(self, task):
+        """True + látható hiba a `task` folyamatablakában, ha más feladat vagy a benchmark fut (egy
+        toasttól a már megnyitott ablak örökre várna)."""
+        busy = getattr(self, '_task_busy', None)
+        if not busy and getattr(self, '_bench_auto_running', False):
+            busy = 'benchmark'
+        if not busy:
+            return False
+        logging.warning(f"[STRESSTOOLS] {task} elutasítva: már fut: {busy}")
+        self.emit('task_error', {'task': task, 'error': f'Már fut egy másik művelet ({busy}), várd meg, amíg befejeződik!'})
+        return True
+
+    def _find_running_tools(self, patterns):
+        """A megadott képnevek (`x.exe`, `x*`) futó példányai: [(név, pid)], vagy None, ha a lista nem
+        olvasható ki (ez NEM azt jelenti, hogy semmi nem fut)."""
+        names = [p.lower().removesuffix('.exe') for p in patterns]
+        res = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+                         build_find_bench_tools_ps(names)], timeout=60)
+        parsed = parse_find_bench_tools_output(res.stdout or '', skip_pids=[os.getpid()])
+        if not parsed['ok']:
+            logging.warning(f"[STRESSTOOLS] A futó programok listája nem olvasható (kód: {res.returncode}): "
+                            f"{(res.stdout or '')[-200:]!r}")
+            return None
+        return parsed['found']
+
+    def _kill_running_tools(self, patterns, tag='STRESSTOOLS'):
+        """A minták futó példányainak leállítása PID szerint. Visszaad: a leállítani kért nevek."""
+        found = self._find_running_tools(patterns) or []
+        for name, pid in found:
+            logging.info(f"[{tag}] Már futó program leállítása: {name} (pid={pid})")
+            self._run(['taskkill', '/F', '/T', '/PID', str(pid)], ok_codes=(0, 128))
+        return sorted({name for name, _pid in found})
 
     def _find_stress_tool_exes(self, stress_dir, keys):
         """Megkeresi a kicsomagolt mappában a megadott STRESS_TOOLS kulcsokhoz tartozó
@@ -251,11 +332,11 @@ class GuiStressMixin:
             semmilyen handle-t/PID-et), a kapott hProcess-ből GetProcessId-vel kinyerjük a
             valódi PID-et, ugyanúgy, mint a nem emelt ágon,
           - -1, ha sikerült indítani 'runas'-sal, de a ShellExecuteExW mégsem adott vissza
-            process handle-t (pl. a felhasználó elutasította a UAC-promptot, vagy
-            AppCompat-tükrözés zajlik) - ilyenkor sem az ablak automatikus pozicionálása
-            (lásd _position_stress_windows), sem a console_script/click_sequence
-            automatizálás nem tud lefutni (nincs PID-ünk),
-          - None, ha nem sikerült elindítani.
+            process handle-t (pl. AppCompat-tükrözés zajlik) - ilyenkor sem az ablak
+            automatikus pozicionálása (lásd _position_stress_windows), sem a
+            console_script/click_sequence automatizálás nem tud lefutni (nincs PID-ünk),
+          - None, ha nem sikerült elindítani (az elutasított UAC-prompt is ez).
+        A folyamat handle-je nyitva marad (_hold_process), amíg a teszteket be nem zárják.
         console_script: opcionális (prompt, válasz) párlista (pl. Linpack menüjéhez) - ha
         meg van adva, egy háttérszálon _auto_answer_console navigálja végig a program
         konzolos menüjét (lásd ott, miért SendInput-tal, nem stdin-átirányítással).
@@ -296,6 +377,7 @@ class GuiStressMixin:
         cmd = [exe] + list(args or [])
         try:
             proc = subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=os.path.dirname(exe), env=env)
+            self._hold_process(proc.pid, proc)
             logging.info(f"[STRESSTOOLS] Elindítva: {display_name} ({subprocess.list2cmdline(cmd)}), pid={proc.pid}")
             auto_thread = None
             if console_script:
@@ -334,12 +416,15 @@ class GuiStressMixin:
                     sei.hInstApp = None
 
                     ok = ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei))
-                    if not ok or not sei.hProcess:
-                        logging.warning(f"[STRESSTOOLS] Elindítva (Admin): {display_name} ({exe}) - ShellExecuteExW nem adott vissza process handle-t (pl. a felhasználó elutasította a UAC-promptot vagy AppCompat-tükrözés zajlik), automatizálás kimarad.")
+                    if not ok:
+                        logging.error(f"[STRESSTOOLS] Indítási hiba (Admin) - {display_name} ({exe}): a ShellExecuteExW nem indította el (pl. elutasított UAC-prompt).")
+                        return None
+                    if not sei.hProcess:
+                        logging.warning(f"[STRESSTOOLS] Elindítva (Admin): {display_name} ({exe}) - ShellExecuteExW nem adott vissza process handle-t (pl. AppCompat-tükrözés zajlik), automatizálás kimarad.")
                         return -1
 
                     real_pid = ctypes.windll.kernel32.GetProcessId(sei.hProcess)
-                    ctypes.windll.kernel32.CloseHandle(sei.hProcess)
+                    self._hold_process(real_pid, HeldProcess(sei.hProcess))
                     logging.info(f"[STRESSTOOLS] Elindítva (Admin): {display_name} ({exe}), pid={real_pid}")
 
                     auto_thread = None
@@ -538,30 +623,50 @@ class GuiStressMixin:
         shutil.copytree(src, dst, dirs_exist_ok=True)
         return os.path.join(dst, os.path.basename(exe))
 
+    def _stress_problem(self, key, pid):
+        """Miért nem fut a már elindított teszt: rövid szöveg, vagy '' (fut, illetve nem eldönthető)."""
+        if pid > 0 and process_running(pid) is False:
+            return 'időközben kilépett'
+        if key == 'linpack' and pid > 0:
+            screen = (self._read_console_screen(pid) or '').lower()
+            for marker, reason in LINPACK_STOPPED_MARKERS:
+                if marker in screen:
+                    return reason
+        return ''
+
     def start_stress_tests(self):
         logging.info("[API] start_stress_tests()")
+        if self._heavy_test_blocked('stress'):
+            return
+        self._stress_stop_requested = False
 
         def worker():
+            pid_map = {}
             try:
                 self.emit('task_start', {'task': 'stress', 'title': 'CPU + Memória + GPU teszt'})
                 self._lock_power_for_stress()
-                self.emit('task_progress', {'task': 'stress', 'log': '🌐 Tesztprogramok (ZIP) letöltése a háttérben...', 'indeterminate': True})
+                self.emit('task_progress', {'task': 'stress', 'log': '🌐 Tesztprogramok ellenőrzése, a hiányzók letöltése...', 'indeterminate': True})
 
                 stress_dir = self._download_stresstools(progress=self._task_dl_progress('stress'), keys=STRESS_TOOLS_BULK)
                 if not stress_dir:
-                    raise Exception("Hiba a ZIP letöltésekor vagy kicsomagolásakor (Helytelen ZIP / Nincs net).")
+                    raise Exception(f"a tesztprogramok letöltése nem sikerült: {self._toollib_last_error}")
 
-                self.emit('task_progress', {'task': 'stress', 'log': '🔥 Programok rászabadítása a gépre...'})
+                if not self._check_cancel():
+                    closed = self._kill_running_tools(STRESS_PRE_KILL_IMAGES)
+                    if closed:
+                        self.emit('task_progress', {'task': 'stress', 'log': f'🧹 A már futó példányok bezárva, hogy semmi ne fusson duplán: {", ".join(closed)}'})
+                    self.emit('task_progress', {'task': 'stress', 'log': '🔥 Programok rászabadítása a gépre...'})
 
                 # Csak a STRESS_TOOLS_BULK-ban felsorolt (valódi terhelés-generáló) programok -
                 # a HD Sentinel monitor kifejezett kérésre nincs benne a tömeges indításban.
                 found = self._find_stress_tool_exes(stress_dir, STRESS_TOOLS_BULK)
 
                 launched = 0
-                pid_map = {}
                 auto_threads = []
                 auto_results = {}  # kulcs -> végigment-e az automatizálás (a záró összegzéshez)
                 for i, key in enumerate(STRESS_TOOLS_BULK):
+                    if self._check_cancel():
+                        break
                     display_name, _ = STRESS_TOOLS[key]
                     exe = found[key]
                     if exe and os.path.exists(exe):
@@ -587,6 +692,12 @@ class GuiStressMixin:
                             launched += 1
                             pid_map[key] = pid
                             self._stress_pids[key] = pid  # stop_stress_tests innen tudja, mit kell kilőni
+                            if self._stress_stop_requested and pid > 0:
+                                # Az „Összes teszt bezárása” épp ez alatt az indítás alatt jött: a
+                                # leállító erről a PID-ről még nem tudhatott.
+                                logging.info(f"[STRESSTOOLS] {display_name} (pid={pid}) a bezárás kérése közben indult el - leállítjuk.")
+                                self._run(['taskkill', '/PID', str(pid), '/T', '/F'], ok_codes=(0, 128))
+                                break
                             beall = f' ({STRESS_FURMARK_LABEL})' if key == 'furmark' else ''
                             self.emit('task_progress', {'task': 'stress', 'log': f'✅ Elindítva: {display_name}{beall}'})
                             if console_script:
@@ -602,7 +713,10 @@ class GuiStressMixin:
                     # erősen leterhelődhet, és ez akár fél perces késéseket okozhat a dialógusok
                     # megjelenésében (ezt debug logban is megfigyeltük).
                     if i < len(STRESS_TOOLS_BULK) - 1:
-                        time.sleep(3)
+                        for _ in range(3):
+                            if self._check_cancel():
+                                break
+                            time.sleep(1)
 
                 # Az automatizálási háttérszálak (dialógus-nyomkodás, Linpack menü-kitöltés)
                 # VÉGÉT várjuk meg, korábban itt fix 30 mp várakozás volt - az terepen az
@@ -614,7 +728,7 @@ class GuiStressMixin:
                 # szálak pár tíz mp alatt végeznek, egy elakadt lépés pedig a saját
                 # timeoutja után magától feladja.
                 still_running = []
-                if launched > 0:
+                if launched > 0 and not self._check_cancel():
                     self.emit('task_progress', {'task': 'stress', 'log': '\n⏳ Várakozás, amíg az indító dialógusok automatikus végignyomkodása befejeződik...'})
                     join_deadline = time.monotonic() + 600
                     waited = 0
@@ -654,21 +768,45 @@ class GuiStressMixin:
                 # Záró összegzés: az elindult, de végig nem automatizált programokat név
                 # szerint kimutatjuk - korábban a "Minden teszt elindult" csak a process-
                 # indulást nézte, és egy dialógusán ottragadt program is sikernek látszott.
+                if self._check_cancel():
+                    fut = [STRESS_TOOLS[k][0] for k in self._running_stress_tools(pid_map)]
+                    status = '🛑 Megszakítva.'
+                    if self._stress_stop_requested:
+                        status = '🛑 Megszakítva, a tesztprogramok bezárása folyamatban.'
+                    elif fut:
+                        status += f' Még fut: {", ".join(fut)} - az „Összes teszt bezárása” gomb állítja le.'
+                    logging.info(f"[STRESSTOOLS] A tömeges indítás megszakítva; elindult: {list(pid_map)}, még fut: {fut}")
+                    self.emit('task_complete', {'task': 'stress', 'status': status})
+                    if not fut:
+                        self._restore_power_if_idle()
+                    return
+
+                # A tényleges állapot dönt, nem az indítás: egy közben kilépett vagy leállt teszt nem siker.
+                problems = {k: self._stress_problem(k, pid) for k, pid in pid_map.items()}
+                problems = {k: why for k, why in problems.items() if why}
+                for k, why in problems.items():
+                    logging.warning(f"[STRESSTOOLS] {STRESS_TOOLS[k][0]} nem fut: {why} (pid={pid_map[k]})")
+                    self.emit('task_progress', {'task': 'stress', 'log': f'❌ {STRESS_TOOLS[k][0]}: {why}.'})
                 auto_failed = [STRESS_TOOLS[k][0] for k in STRESS_TOOLS_BULK
-                               if k in pid_map and not auto_results.get(k)]
-                if launched == len(STRESS_TOOLS_BULK) and not auto_failed:
+                               if k in pid_map and k not in problems and not auto_results.get(k)]
+                if launched == len(STRESS_TOOLS_BULK) and not auto_failed and not problems:
                      self.emit('task_complete', {'task': 'stress', 'status': '👀 Mind a 4 teszt elindult, az indító beállítások automatikusan kitöltve. Égjen!'})
                 elif launched > 0:
                      status = f'⚠️ {launched}/{len(STRESS_TOOLS_BULK)} program indult el.'
+                     if problems:
+                         status += ' Nem fut: ' + ', '.join(f'{STRESS_TOOLS[k][0]} ({why})' for k, why in problems.items()) + '.'
                      if auto_failed:
                          status += f' Kézi beállítás kellhet: {", ".join(auto_failed)} (az automatikus nyomkodás nem futott végig - részletek a naplóban).'
                      self.emit('task_complete', {'task': 'stress', 'status': status})
                 else:
                      self.emit('task_complete', {'task': 'stress', 'status': '❌ Egyetlen program sem indult el.'})
+                     self._restore_power_if_idle()
 
             except Exception as e:
-                logging.error(f"Stressz teszt hiba: {e}")
+                logging.error(f"[STRESSTOOLS] Stressz teszt hiba: {e}", exc_info=True)
                 self.emit('task_error', {'task': 'stress', 'error': f'Hiba: {str(e)}'})
+                if not pid_map:
+                    self._restore_power_if_idle()
 
         self._safe_thread('stress', worker)
 
@@ -698,6 +836,7 @@ class GuiStressMixin:
         display_name, _ = info
 
         def worker():
+            elindult = False
             try:
                 # Infó-eszközöknél (CPU-Z, GPU-Z...) nem nyúlunk az energiagazdálkodáshoz.
                 if name in STRESS_POWER_LOCK_KEYS:
@@ -763,8 +902,8 @@ class GuiStressMixin:
                     auto_threads, auto_results = [], {}
                     pid = self._launch_stress_exe(exe_path, display_name)
                 if pid:
-                    if pid > 0:
-                        self._stress_pids[name] = pid  # stop_stress_tests innen tudja, mit kell kilőni
+                    elindult = True
+                    self._stress_pids[name] = pid  # stop_stress_tests innen tudja, mit kell kilőni (-1: nincs PID-je)
                     beall = f' ({STRESS_FURMARK_LABEL})' if name == 'furmark' else ''
                     self.emit('toast', {'message': f'✅ {display_name} elindítva{beall}!', 'type': 'success'})
                     for t in auto_threads:
@@ -775,8 +914,13 @@ class GuiStressMixin:
                 else:
                     self.emit('toast', {'message': f'❌ Hiba a(z) {display_name} indításakor!', 'type': 'error'})
             except Exception as e:
-                logging.error(f"[STRESSTOOLS] start_stress_tool hiba ({name}): {e}")
+                logging.error(f"[STRESSTOOLS] start_stress_tool hiba ({name}): {e}", exc_info=True)
                 self.emit('toast', {'message': f'❌ Hiba: {e}', 'type': 'error'})
+            finally:
+                # Terep (Z690, 2026-12-21): a Linpack `WinError 1392`-vel el sem indult, a képernyő
+                # és az alvás mégis letiltva maradt.
+                if not elindult and name in STRESS_POWER_LOCK_KEYS:
+                    self._restore_power_if_idle()
 
         threading.Thread(target=worker, daemon=True, name="stress-tool").start()
 
@@ -789,11 +933,13 @@ class GuiStressMixin:
         példány, ahol nincs PID-ünk). Végül visszaállítja a stressz-teszt által letiltott
         energiagazdálkodási beállításokat (képernyő-kikapcsolás/alvás), hiszen a tesztnek
         vége. Szándékosan nem megy át a _task_busy kapun: egy még futó (pl. ablakrendezésre
-        váró) stressz-task mellett is azonnal működnie kell."""
+        váró) stressz-task mellett is azonnal működnie kell. A verdikt a visszaolvasás: ami
+        3 kör után is fut, azt név szerint kiírjuk."""
         logging.info("[API] stop_stress_tests()")
-        if self._task_busy == 'ramtest':
-            # A RAM TEST láncnak is meg kell állnia, különben a következő lépést indítaná.
-            logging.info("[STRESSTOOLS] Futó RAM TEST: megszakítás kérve a bezárással együtt.")
+        self._stress_stop_requested = True
+        if self._task_busy in ('stress', 'ramtest'):
+            # A futó láncnak is meg kell állnia, különben a következő programot indítaná.
+            logging.info(f"[STRESSTOOLS] Futó feladat ({self._task_busy}): megszakítás kérve a bezárással együtt.")
             self._cancel_flag = True
 
         def worker():
@@ -806,7 +952,7 @@ class GuiStressMixin:
                 for key, pid in list(self._stress_pids.items()):
                     if pid and pid > 0:
                         self._run(['taskkill', '/PID', str(pid), '/T', '/F'], ok_codes=(0, 128))
-                self._stress_pids = {}
+                self._stress_pids, self._stress_held = {}, {}
                 # Egyetlen taskkill hívás az összes ismert programnévre (a taskkill több
                 # /IM kapcsolót is elfogad) - a "nem fut ilyen" esetek várható, ártalmatlan
                 # hibakódot adnak, ezért nem egyenként hívjuk és nem is ellenőrizzük.
@@ -814,14 +960,33 @@ class GuiStressMixin:
                 for image in STRESS_KILL_IMAGES:
                     image_args += ['/IM', image]
                 self._run(['taskkill', '/F', '/T'] + image_args, ok_codes=(0, 128))
+                left = None
+                for kor in range(3):
+                    if kor:
+                        time.sleep(1)   # a leállás eltarthat egy pillanatig, vagy közben indult valami
+                    left = self._find_running_tools(STRESS_KILL_IMAGES)
+                    if not left:
+                        break
+                    for image, pid in left:
+                        logging.info(f"[STRESSTOOLS] Még fut: {image} (pid={pid}) - leállítás ({kor + 1}. kör)")
+                        self._run(['taskkill', '/F', '/T', '/PID', str(pid)], ok_codes=(0, 128))
+                else:
+                    left = self._find_running_tools(STRESS_KILL_IMAGES)
                 try:
                     self._restore_power_after_stress()
                 except Exception as e:
                     logging.warning(f"[STRESSTOOLS] Energiagazdálkodás visszaállítási hiba a leállítás után: {e}")
-                logging.info("[STRESSTOOLS] Minden stressz-teszt program bezárva (stop_stress_tests).")
-                self.emit('toast', {'message': '🛑 Minden stressz-teszt program bezárva.', 'type': 'success'})
+                if left:
+                    names = ', '.join(sorted({image for image, _pid in left}))
+                    logging.warning(f"[STRESSTOOLS] A bezárás után is fut: {left}")
+                    self.emit('toast', {'message': f'⚠️ Nem sikerült bezárni: {names}. Zárd be kézzel.', 'type': 'warning'})
+                elif left is None:
+                    self.emit('toast', {'message': '⚠️ A tesztprogramok leállítása megtörtént, de nem ellenőrizhető, hogy mindegyik bezárult-e.', 'type': 'warning'})
+                else:
+                    logging.info("[STRESSTOOLS] Minden stressz-teszt program bezárva (stop_stress_tests, visszaolvasva).")
+                    self.emit('toast', {'message': '🛑 Minden stressz-teszt program bezárva.', 'type': 'success'})
             except Exception as e:
-                logging.error(f"[STRESSTOOLS] stop_stress_tests hiba: {e}")
+                logging.error(f"[STRESSTOOLS] stop_stress_tests hiba: {e}", exc_info=True)
                 self.emit('toast', {'message': f'❌ Hiba a tesztek bezárásakor: {e}', 'type': 'error'})
 
         threading.Thread(target=worker, daemon=True, name="stress-stop").start()

@@ -17,7 +17,7 @@ import threading
 import time
 import logging
 
-BUILD_NUMBER = 478
+BUILD_NUMBER = 479
 
 from app import common
 common.BUILD_NUMBER = BUILD_NUMBER
@@ -724,6 +724,9 @@ if __name__ == "__main__":
             logging.info(f"[MAIN] A felület ablaka bezárult - kilépés ({gui_open_sec:.0f} mp után; futó feladat: "
                          f"{getattr(api, '_task_busy', None) or 'nincs'}; "
                          f"élő szálak: {[t.name for t in threading.enumerate() if not t.daemon or t.name.startswith(('task-', 'hw-'))]}).")
+            # A kilépés a saját folyamatfánkat lövi ki, az elindított teszteket is: a miattuk letiltott
+            # képernyő-kikapcsolásnak és alvásnak itt a vége (2026-12-24-ig a következő indulásig bent maradt).
+            api._restore_power_after_stress()
     except Exception as e:
         gui_failed = True
         logging.error(f"[MAIN] WebView indítási hiba: {e}", exc_info=True)

@@ -999,6 +999,9 @@ _CALL_LOG_EXCLUDE = {
     '_send_unicode_char', '_send_vk', '_window_title', '_find_child_by_text',
     '_find_window_for_pid', '_read_console_screen', '_normalize_ctrl_text',
     '_text_alternatives',
+    # A konzol-olvasás két segédje (2026-12-24, terepi naplóból): 0,5-2 mp-enként 4 sor, egy
+    # y-cruncher-lépésnél több ezer. A hibáikat maguk írják ki. A késői ablak keresője is 0,5 mp-enként fut.
+    '_own_console_keeper_pid', '_reattach_own_console', '_press_late_popup',
     # Katalógus-sor pontozó: eszközönként MINDEN sorra (25-100 db) meghívódik, és
     # bejegyzésenként 2 sort írna (belépés + visszatérés). Terepen (Build 228) egyetlen
     # 2 eszközös katalógus-kör több SZÁZ sornyi zajt termelt, ami az 5 MB-os rotáló

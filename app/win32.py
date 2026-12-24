@@ -153,6 +153,39 @@ def enter_per_monitor_dpi(user32):
         return None
 
 
+def process_running(pid):
+    """Fut-e még a folyamat: True / False / None (nem eldönthető, pl. nincs jogunk hozzá).
+    Subprocess nélkül, ezért sűrűn is hívható."""
+    SYNCHRONIZE, QUERY_LIMITED, INVALID_PARAMETER, WAIT_TIMEOUT = 0x00100000, 0x1000, 87, 258
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.wintypes.DWORD]
+    k32.WaitForSingleObject.restype = ctypes.wintypes.DWORD
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k32.OpenProcess(SYNCHRONIZE | QUERY_LIMITED, False, int(pid))
+    if not h:
+        return False if ctypes.get_last_error() == INVALID_PARAMETER else None
+    try:
+        return {0: False, WAIT_TIMEOUT: True}.get(k32.WaitForSingleObject(h, 0))
+    finally:
+        k32.CloseHandle(h)
+
+
+class HeldProcess:
+    """Nyitva tartott folyamat-handle (ShellExecuteExW után; a Popen magától ilyen). Amíg él, a
+    Windows nem adja ki újra a PID-et, így egy későbbi `taskkill /PID` nem lőhet le idegen programot."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __del__(self):
+        try:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.handle))
+        except Exception:   # az értelmező leállása közben: a Windows úgyis bezárja
+            pass
+
+
 def get_work_area():
     """Az elsődleges monitor munkaterületének mérete FIZIKAI képpontban: (szélesség, magasság),
     vagy None, ha a lekérdezés nem sikerült (a hívó ilyenkor "nem tudjuk"-ként kezeli,

@@ -17,6 +17,7 @@ from app.ramtest_core import STEP_NAMES
 from app.ramtest_core import TM5_CONFIG_NAME
 from app.ramtest_core import TM5_CONFIG_SOURCE
 from app.ramtest_core import TM5_MAX_HOURS_PER_CYCLE
+from app.ramtest_core import TM5_START_MAX_SECONDS
 from app.ramtest_core import YC_GRACE_SECONDS
 from app.ramtest_core import describe_exit_code
 from app.ramtest_core import hci_alloc_failed
@@ -29,9 +30,11 @@ from app.ramtest_core import parse_whea_output
 from app.ramtest_core import parse_ycruncher_output
 from app.ramtest_core import ramtest_verdict
 from app.ramtest_core import tm5_config_text
+from app.ramtest_core import tm5_testing
 from app.ramtest_core import whea_query_ps
 from app.ramtest_core import whea_summary
 from app.ramtest_core import ycruncher_args
+from app.stress_defs import RAMTEST_PRE_KILL_IMAGES
 from app.win32 import BM_CLICK
 # === /AUTO-IMPORTS ===
 
@@ -54,7 +57,7 @@ class GuiRamTestMixin:
     """RAM TEST: három memóriateszt egymás után + WHEA-figyelés. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
     def get_ramtest_modes(self):
-        """A felület és a CLI ebből írja ki a két módot (egy forrás: RAMTEST_MODES)."""
+        """A felület és a CLI ebből írja ki a módokat (egy forrás: RAMTEST_MODES)."""
         return {k: {'label': v['label'], 'desc': v['desc']} for k, v in RAMTEST_MODES.items()}
 
     # ------------------------------------------------------------------
@@ -133,8 +136,10 @@ class GuiRamTestMixin:
             if now - last_whea >= RAMTEST_WHEA_POLL_SECONDS:
                 last_whea = now
                 events = self._ramtest_whea(since)
-                if events and len(events) > whea_seen['n']:
-                    for ev in events[whea_seen['n']:]:
+                uj = len(events or []) - whea_seen['n']
+                if uj > 0:
+                    # A Get-WinEvent a LEGÚJABBAL kezdi: az új bejegyzések a lista elején vannak.
+                    for ev in reversed(events[:uj]):
                         self._ramtest_log(f"  ⚠️ WHEA {ev['id']} ({ev['time']}): {ev['message']}")
                     whea_seen['n'] = len(events)
             time.sleep(2)
@@ -168,13 +173,20 @@ class GuiRamTestMixin:
         self._stress_pids['tm5'] = proc.pid
         logging.info(f"[RAMTEST] TM5 elindítva: {cmd}, pid={proc.pid}")
         t0 = time.monotonic()
-        state = {'last': {}}
+        state = {'last': {}, 'text': '', 'read_error': ''}
 
         def check():
-            text = ''
-            if os.path.exists(log_path):
-                with open(log_path, 'r', encoding='latin-1', errors='replace') as f:
-                    text = f.read()
+            try:
+                if os.path.exists(log_path):
+                    with open(log_path, 'r', encoding='latin-1', errors='replace') as f:
+                        state['text'] = f.read()
+                    state['read_error'] = ''
+            except OSError as e:
+                # A TM5 épp írja a naplót: egy pillanatnyi zárolás nem állíthat le egy órák óta futó tesztet.
+                if not state['read_error']:
+                    logging.warning(f"[RAMTEST] A TM5 naplója most nem olvasható, a következő körben újra: {e}")
+                state['read_error'] = str(e)
+            text = state['text']
             parsed = parse_tm5_log(text)
             if parsed != state['last']:
                 logging.info(f"[RAMTEST] TM5 napló: {parsed}")
@@ -195,7 +207,22 @@ class GuiRamTestMixin:
                                 f"napló: {text[-500:]!r}")
                 return {'state': 'tool_error', 'detail': f'a TM5 eredmény nélkül kilépett ({parsed["detail"] or "üres napló"}, '
                                                          f'kód: {describe_exit_code(proc.returncode)})'}
+            if not tm5_testing(text) and time.monotonic() - t0 > TM5_START_MAX_SECONDS:
+                return not_started()
             return None
+
+        def not_started():
+            logging.warning(f"[RAMTEST] A TM5 nem kezdte el a tesztet, napló: {state['text'][-500:]!r}, "
+                            f"olvasási hiba: {state['read_error'] or 'nincs'}")
+            self._debug_dump_pid_windows(proc.pid, 'TM5 nem kezdte el a tesztet')
+            return {'state': 'tool_error', 'detail': f"a TM5 nem kezdte el a memória tesztelését "
+                                                     f"({state['last'].get('detail') or 'üres napló'})"}
+
+        def box_result():
+            if not tm5_testing(state['text']):
+                return not_started()
+            return {'state': 'ok', 'detail': f"{box // 60} perc hibamentesen (időkeretes gyorsteszt, "
+                                             f"nem teljes kör; {state['last'].get('detail') or '-'})"}
 
         def progress():
             mins = int((time.monotonic() - t0) / 60)
@@ -204,13 +231,13 @@ class GuiRamTestMixin:
 
         deadline = t0 + mode['tm5_cycles'] * TM5_MAX_HOURS_PER_CYCLE * 3600
         box = mode.get('box_seconds')
-        result = self._ramtest_wait(
-            check, deadline, since, whea_seen, progress,
-            box_end=t0 + box if box else None,
-            box_result=lambda: {'state': 'ok', 'detail': f"{box // 60} perc hibamentesen (időkeretes gyorsteszt, "
-                                                          f"nem teljes kör; {state['last'].get('detail') or '-'})"})
-        self._ramtest_kill([proc.pid], ['TM5.exe'])
-        self._stress_pids.pop('tm5', None)
+        try:
+            result = self._ramtest_wait(check, deadline, since, whea_seen, progress,
+                                        box_end=t0 + box if box else None, box_result=box_result)
+        finally:
+            # Kivételnél is: egy bent maradt TM5 a RAM ~90%-át elvinné a következő lépések elől.
+            self._ramtest_kill([proc.pid], ['TM5.exe'])
+            self._stress_pids.pop('tm5', None)
         result['minutes'] = int((time.monotonic() - t0) / 60)
         return result
 
@@ -272,6 +299,7 @@ class GuiRamTestMixin:
         Visszaad: (pid, főablak hwnd) vagy (pid, None), ha nem sikerült elindítani a tesztet."""
         user32 = self._stress_user32()
         proc = subprocess.Popen([exe], cwd=os.path.dirname(exe))
+        self._hold_process(proc.pid, proc)
         # Az üdvözlő ablak OK-ja ("Welcome, New MemTest User") - minden indításkor jön.
         hwnd, ok_btn = self._find_pid_window_with_child_text(proc.pid, 'OK', timeout=30, exact=True)
         if ok_btn:
@@ -432,17 +460,25 @@ class GuiRamTestMixin:
                 self.emit('task_progress', {'task': 'ramtest', 'current': min(last['cov'], target), 'total': target, 'unit': 'percent',
                                             'status': f"🧪 HCI MemTest - {last['cov']:.1f}% / {target}% ({mins} perc)"})
 
+            def box_result():
+                # last['cov'] a LEGLASSABB példányé: 0-nál legalább egy példány semmit nem tesztelt.
+                if last['cov'] <= 0:
+                    logging.warning(f"[RAMTEST] HCI a keret végén, 0%-os példánnyal: {' | '.join(last['rows'])}")
+                    return {'state': 'tool_error', 'detail': f'{box // 60} perc alatt legalább egy HCI-példány semmit nem '
+                                                             f'tesztelt (0% lefedettség)'}
+                return {'state': 'ok', 'detail': f"{box // 60} perc hibamentesen, {n} példány, "
+                                                 f"{last['cov']:.1f}% lefedettség (időkeretes gyorsteszt)"}
+
             deadline = t0 + HCI_MAX_HOURS_PER_100 * 3600 * target / 100
             box = mode.get('box_seconds')
             return self._ramtest_wait(
                 check, deadline, since, whea_seen, progress,
-                box_end=t0 + box if box else None,
-                box_result=lambda: {'state': 'ok', 'detail': f"{box // 60} perc hibamentesen, {n} példány, "
-                                                              f"{last['cov']:.1f}% lefedettség (időkeretes gyorsteszt)"})
+                box_end=t0 + box if box else None, box_result=box_result)
         finally:
             self._ramtest_kill([pid for pid, _ in instances])
             for i in range(len(instances)):
                 self._stress_pids.pop(f'hci{i}', None)
+                self._release_process(instances[i][0])
 
     # ------------------------------------------------------------------
     # a lánc
@@ -453,6 +489,8 @@ class GuiRamTestMixin:
             self.emit('toast', {'message': f'❌ Ismeretlen RAM TEST mód: {mode}', 'type': 'error'})
             return
         cfg = RAMTEST_MODES[mode]
+        if self._heavy_test_blocked('ramtest'):
+            return
 
         def worker():
             self.emit('task_start', {'task': 'ramtest', 'title': f"RAM TEST ({cfg['label']})"})
@@ -474,8 +512,11 @@ class GuiRamTestMixin:
                 self.emit('task_progress', {'task': 'ramtest', 'indeterminate': True, 'status': '🌐 Tesztprogramok (csomag) letöltése...'})
                 stress_dir = self._download_stresstools(progress=self._task_dl_progress('ramtest'), keys=list(RAMTEST_TOOLS))
                 if not stress_dir:
-                    raise Exception('Hiba a programcsomag letöltésekor vagy kicsomagolásakor (nincs net / hibás ZIP).')
+                    raise Exception(f'a tesztprogramok letöltése nem sikerült: {self._toollib_last_error}')
                 found = self._find_stress_tool_exes(stress_dir, list(RAMTEST_TOOLS))
+                closed = [] if self._check_cancel() else self._kill_running_tools(RAMTEST_PRE_KILL_IMAGES, 'RAMTEST')
+                if closed:
+                    self._ramtest_log(f"🧹 Már futó tesztprogram bezárva (a memóriát vagy a CPU-t foglalta): {', '.join(closed)}")
 
                 whea_seen = {'n': 0}
                 results = {}
@@ -491,7 +532,7 @@ class GuiRamTestMixin:
                         continue
                     exe = found.get(key)
                     if not exe:
-                        results[key] = {'state': 'tool_error', 'detail': 'nincs a programcsomagban (stresstools.zip)'}
+                        results[key] = {'state': 'tool_error', 'detail': 'nincs a letöltött csomagban'}
                         self._ramtest_log(f'⚠️ {idx}/3 {name}: nincs a programcsomagban - kihagyva.')
                         continue
                     self.emit('task_progress', {'task': 'ramtest', 'phase': f'{idx}/3 · {name}'})

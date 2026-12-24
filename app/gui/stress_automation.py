@@ -10,6 +10,9 @@ from app.stress_defs import CONSOLE_PROMPT_MAX_WAIT
 from app.stress_defs import CONSOLE_UNBLOCK_AFTER
 from app.stress_defs import CONSOLE_UNBLOCK_MARKERS
 from app.stress_defs import CONSOLE_UNBLOCK_MAX
+from app.stress_defs import HWINFO_POPUP_LABELS
+from app.stress_defs import HWINFO_UPDATE_LABELS
+from app.stress_defs import HWINFO_UPDATE_TITLES
 from app.stress_defs import STRESS_MAIN_WINDOW_WAIT
 from app.stress_defs import STRESS_SPLASH_TITLE_MARKERS
 from app.stress_defs import STRESS_STEP_TIMEOUT
@@ -26,6 +29,7 @@ from app.win32 import _InputUnion
 from app.win32 import _KeyBdInput
 from app.win32 import _MONITORINFO
 from app.win32 import enter_per_monitor_dpi
+from app.win32 import process_running
 # === /AUTO-IMPORTS ===
 
 
@@ -271,6 +275,19 @@ class GuiStressAutomationMixin:
             finally:
                 self._reattach_own_console(kernel32, keeper_pid)
 
+    def _bring_to_front(self, user32, hwnd, wait_secs=3):
+        """Előtérbe hozza az ablakot, és megvárja, hogy tényleg ott legyen (a SendInput az előtérben
+        lévő ablakba gépel, és egy épp induló másik tesztprogram elveheti a fókuszt). True, ha ott van."""
+        deadline = time.monotonic() + wait_secs
+        while True:
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(0.15)
+            if user32.GetForegroundWindow() == hwnd:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+
     @staticmethod
     def _console_screen_is_progressing(old_screen, new_screen):
         """Változott-e a konzol képernyője az előző olvasás óta? Ha igen, a program DOLGOZIK
@@ -349,7 +366,7 @@ class GuiStressAutomationMixin:
         while time.monotonic() < deadline:
             attempt += 1
             hwnd = self._find_console_window_for_pid(pid)
-            if hwnd:
+            if hwnd or process_running(pid) is False:
                 break
             if attempt % 10 == 0:  # kb. 5 mp-enként egy "még mindig keresem" jelzés
                 logging.info(f"[STRESSTOOLS-DEBUG] Konzolablak keresése folyamatban (pid={pid}), {attempt}. próba, még nincs meg...")
@@ -411,8 +428,7 @@ class GuiStressAutomationMixin:
                                 and self._console_is_blocked_on_keypress(screen, prompt)):
                             unblocks += 1
                             logging.info(f"[STRESSTOOLS] A konzol egy billentyűre vár (nem a most keresett '{prompt}' promptra), és {CONSOLE_UNBLOCK_AFTER} mp-e mozdulatlan - Enter küldése a folytatáshoz (pid={pid}, {unblocks}/{CONSOLE_UNBLOCK_MAX}).")
-                            user32.SetForegroundWindow(top)
-                            time.sleep(0.15)
+                            self._bring_to_front(user32, top)
                             self._send_vk(user32, VK_RETURN)
                             last_change = time.monotonic()
                             prompt_deadline = time.monotonic() + STRESS_STEP_TIMEOUT
@@ -450,12 +466,10 @@ class GuiStressAutomationMixin:
                             break
                         logging.warning(f"[STRESSTOOLS] Bevitel-újrapróbálás ('{line}', pid={pid}): {type_attempt}/3. kör, fókusz visszaállítása és újragépelés...")
 
-                    fg_ok = user32.SetForegroundWindow(top)
-                    time.sleep(0.15)
-                    actual_fg = user32.GetForegroundWindow()
-                    if actual_fg != top:
-                        logging.warning(f"[STRESSTOOLS-DEBUG] SetForegroundWindow (hwnd={top}) NEM állította előtérbe a konzolablakot a(z) '{line}' sor előtt! "
-                                         f"SetForegroundWindow visszatérési értéke={bool(fg_ok)}, a TÉNYLEGES előtérben lévő ablak most: hwnd={actual_fg} title='{self._window_title(actual_fg)}'. "
+                    if not self._bring_to_front(user32, top):
+                        actual_fg = user32.GetForegroundWindow()
+                        logging.warning(f"[STRESSTOOLS-DEBUG] A konzolablak (hwnd={top}) nem került előtérbe a(z) '{line}' sor előtt! "
+                                         f"A TÉNYLEGES előtérben lévő ablak most: hwnd={actual_fg} title='{self._window_title(actual_fg)}'. "
                                          f"A bevitel valószínűleg nem ér célba - a hatás-ellenőrzés dönti el.")
                     else:
                         logging.debug(f"[STRESSTOOLS-DEBUG] SetForegroundWindow sikeres, hwnd={top} tényleg előtérben van a(z) '{line}' sor előtt.")
@@ -596,8 +610,44 @@ class GuiStressAutomationMixin:
             if attempt % 10 == 0:  # kb. 3 mp-enként egy állapotjelzés
                 titles = [f"'{t}'" for _, t in windows_seen] or ['(egy sem)']
                 logging.info(f"[STRESSTOOLS-DEBUG] Még keresem (pid={pid}, {attempt}. próba): jelenleg látható ablakai ehhez a PID-hez: {', '.join(titles)} - egyikben sincs '{text_or_alts}' feliratú vezérlő.")
+            if process_running(pid) is False:
+                logging.warning(f"[STRESSTOOLS] A program (pid={pid}) kilépett, a(z) '{text_or_alts}' gombra már nem várunk.")
+                break
             time.sleep(0.3)
         return None, None
+
+    def _press_late_popup(self, pid, main_hwnd=None):
+        """A HWiNFO KÉSŐN feldobott ablakának (frissítés-értesítő, figyelmeztetés) megnyomása, egy
+        körben. A kattintás-sorozat opcionális lépése csak 20 mp-ig vár, a szenzor-felderítés viszont
+        egy lassabb gépen egy percig is tart, és az ablak csak utána jön. True, ha megnyomtunk egyet.
+        main_hwnd: a már megtalált szenzor-ablak, ahhoz nem nyúlunk (lásd még HWINFO_UPDATE_LABELS)."""
+        user32 = self._stress_user32()
+        found = {}
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+        def _callback(hwnd, _lparam):
+            owner = ctypes.wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value != pid or hwnd == main_hwnd or not user32.IsWindowVisible(hwnd):
+                return True
+            title = (self._window_title(hwnd) or '').lower()
+            labels = HWINFO_POPUP_LABELS + (HWINFO_UPDATE_LABELS if any(m in title for m in HWINFO_UPDATE_TITLES) else [])
+            btn = self._find_child_by_text(hwnd, labels, exact=True)
+            if btn:
+                found.update(hwnd=hwnd, btn=btn)
+                return False
+            return True
+
+        try:
+            user32.EnumWindows(WNDENUMPROC(_callback), 0)
+        except Exception as e:
+            logging.warning(f"[STRESSTOOLS] EnumWindows hiba a késői ablak keresésekor (pid={pid}): {e}")
+        if not found:
+            return False
+        posted = bool(user32.PostMessageW(found['btn'], BM_CLICK, 0, 0))
+        logging.info(f"[STRESSTOOLS] Későn feljött ablak megnyomva (pid={pid}): ablak='{self._window_title(found['hwnd'])}', "
+                     f"gomb='{self._window_title(found['btn'])}', PostMessageW eredmény={posted}")
+        return posted
 
     def _auto_click_sequence(self, pid, steps, task_id=None):
         """Egy GUI program egymás után megjelenő ablakait/dialógusait navigálja végig:
@@ -904,7 +954,7 @@ class GuiStressAutomationMixin:
             logging.debug(f"[STRESSTOOLS-DEBUG] _find_window_for_pid(pid={pid}) -> nincs látható, feliratos felső szintű ablak.")
         return result['hwnd']
 
-    def _find_main_window_for_pid(self, pid, timeout=STRESS_MAIN_WINDOW_WAIT):
+    def _find_main_window_for_pid(self, pid, timeout=STRESS_MAIN_WINDOW_WAIT, popups=False):
         """Mint a _find_window_for_pid, de MEGVÁRJA a valódi főablakot: amíg csak egy
         betöltő/elemző splash van kint (STRESS_SPLASH_TITLE_MARKERS), vagy egyáltalán nincs
         látható ablak, tovább pollozunk.
@@ -914,12 +964,20 @@ class GuiStressAutomationMixin:
         még nem létezik. Az elrendezés emiatt az egyik futásnál semmit nem talált, a
         másiknál a pici "Elemzés..." dobozt tette a negyedbe a szenzor-ablak helyett.
 
+        popups=True (HWiNFO): közben a későn feljövő ablakait is megnyomjuk (_press_late_popup),
+        különben egy frissítés-értesítő kerülne a negyedbe a szenzor-ablak helyett.
+
         Időtúllépéskor a legutóbb talált ablakkal térünk vissza (jobb egy splash, mint a
         semmi), ha az sem volt, None-nal - a hívó ilyenkor a szokásos figyelmeztetést adja."""
         deadline = time.monotonic() + timeout
         last = None
         waited_logged = False
+        presses = 0   # egy be nem záródó ablakot nem nyomkodunk a végtelenségig
         while True:
+            if popups and presses < 5 and self._press_late_popup(pid):
+                presses += 1
+                time.sleep(1)
+                continue
             hwnd = self._find_window_for_pid(pid)
             if hwnd:
                 last = hwnd
@@ -929,6 +987,9 @@ class GuiStressAutomationMixin:
                 if not waited_logged:
                     logging.info(f"[STRESSTOOLS-DEBUG] A pid={pid} még csak a betöltő képernyőjét mutatja ('{title}') - várunk a valódi főablakra (max {timeout} mp).")
                     waited_logged = True
+            if process_running(pid) is False:
+                logging.warning(f"[STRESSTOOLS] A program (pid={pid}) kilépett, a főablakára már nem várunk.")
+                return None
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
@@ -1002,7 +1063,11 @@ class GuiStressAutomationMixin:
 
         placed = []  # (név, hwnd, x, y, w, h, hátra, az első körben a helyére került-e)
         found_hwnds = []  # a megtalált ablakok is: a tálcára tevés ezeket sem érintheti
+        hwinfo_hwnd = None
         for key, x, y, ww, hh, send_back in layout:
+            if self._check_cancel():
+                logging.info("[STRESSTOOLS] Ablak-elrendezés megszakítva.")
+                return
             pid = pid_map.get(key)
             display_name = STRESS_TOOLS[key][0]
             if not pid or pid <= 0:
@@ -1012,7 +1077,12 @@ class GuiStressAutomationMixin:
             # AttachConsole-lal (_find_console_window_for_pid) keressük meg. A többinél a
             # _find_main_window_for_pid vár a valódi főablakra (a HWiNFO percekig csak az
             # "Elemzés..." splash-t mutatja - lásd ott).
-            hwnd = self._find_console_window_for_pid(pid) if key == 'linpack' else self._find_main_window_for_pid(pid)
+            if key == 'linpack':
+                hwnd = self._find_console_window_for_pid(pid)
+            elif key == 'hwinfo':
+                hwnd = hwinfo_hwnd = self._find_main_window_for_pid(pid, popups=True)
+            else:
+                hwnd = self._find_main_window_for_pid(pid)
             if not hwnd:
                 logging.warning(f"[STRESSTOOLS] Nem található ablak a pozicionáláshoz: {display_name} (pid={pid})")
                 self.emit('task_progress', {'task': task_id, 'log': f'⚠️ {display_name}: nem található ablak a pozicionáláshoz.'})
@@ -1051,6 +1121,8 @@ class GuiStressAutomationMixin:
             if self._check_cancel():
                 return
             time.sleep(1)
+        if hwinfo_hwnd:
+            self._press_late_popup(pid_map['hwinfo'], hwinfo_hwnd)
         for display_name, hwnd, x, y, ww, hh, send_back, first_ok in placed:
             if not user32.IsWindow(hwnd):
                 logging.warning(f"[STRESSTOOLS] {display_name}: az ablak az elrendezés után bezárult (hwnd={hwnd}).")

@@ -3903,8 +3903,8 @@ window.handlePyEvent = function(payload) {
     case 'task_start':
       currentTask = data.task;
       showProgressModal(data.title || data.task, data.phase || '');
-      // RAM TEST: a futó tesztprogramok bezárása végig elérhető (a lánc is leáll tőle).
-      if (data.task === 'ramtest') document.getElementById('mp-stop-stress-btn').style.display = 'inline-flex';
+      // A futó tesztprogramok bezárása végig elérhető (a folyamatban lévő indítás / lánc is leáll tőle).
+      if (data.task === 'stress' || data.task === 'ramtest') document.getElementById('mp-stop-stress-btn').style.display = 'inline-flex';
       break;
     case 'task_progress':
       updateProgressModal(data);
@@ -8158,7 +8158,7 @@ async function startRamTest() {
     return;
   }
   const pending = showConfirm3('🧪 RAM TEST',
-    'TestMem5 → y-cruncher → HCI MemTest egymás után, felügyelet nélkül, mindegyik a teljes szabad RAM-on. Közben és a végén a WHEA-hibanaplót is figyeli, a végén kiírja a verdiktet a teendőkkel, és feltölti a naplót.\n\n' +
+    'TestMem5 → y-cruncher → HCI MemTest egymás után, felügyelet nélkül, mindegyik a szabad RAM nagy részén. Közben és a végén a WHEA-hibanaplót is figyeli, a végén kiírja a verdiktet a teendőkkel, és feltölti a naplót.\n\n' +
     '• ' + modes.gyors.label + ': ' + modes.gyors.desc + '\n' +
     '• ' + modes.normal.label + ': ' + modes.normal.desc + '\n' +
     '• ' + modes.ejszakas.label + ': ' + modes.ejszakas.desc + '\n\n' +

@@ -245,7 +245,8 @@ class SuiteTest(FurmarkCase):
         b._kill_running_bench_tools = lambda: []
         b._ensure_bench_exe = lambda name: self.exe
         b._run_cinebench_capture = lambda exe: 4158.0
-        b._lock_power_for_stress = b._restore_power_after_stress = lambda: None
+        b._lock_power_for_stress = b._restore_power_if_idle = lambda: None
+        b._task_busy = None
 
         class Szal:
             def __init__(self, target=None, **k):

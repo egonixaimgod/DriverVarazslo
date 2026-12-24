@@ -129,7 +129,8 @@ class ArrangeOwnedWindowTest(unittest.TestCase):
         f.emit = lambda *a: None
         f._check_cancel = lambda: False
         f._primary_work_area = lambda user32: (0, 0, 1920, 1040)
-        f._find_main_window_for_pid = lambda pid: 41
+        f._find_main_window_for_pid = lambda pid, **k: 41
+        f._press_late_popup = lambda *a: False
         f._find_console_window_for_pid = lambda pid: 31
         moved, kept = [], []
         f._place_window = lambda user32, h, *a: (moved.append(h), (True, 1, (0, 0, 1, 1)))[1]

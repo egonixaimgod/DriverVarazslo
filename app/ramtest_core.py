@@ -17,6 +17,8 @@ Ami ÉLŐBEN mérve van (2026-10-26, Ryzen 5 5600, 64 GB, a szervizes saját gé
 NINCS mérve (nincs hibás RAM a kézben): a TM5, az y-cruncher és a HCI HIBÁS sorának pontos
 alakja. Az értelmezők ezért a binárisokból kiolvasott hibaszövegekre ("Error in test",
 "error(s)", "crashed") és általános "error/fail" mintára építenek, a "0/no errors" kivételével.
+A TM5 hibás futása 2026-12-05 óta megvan (tests/test_stress_1224.py): "0:08:18  Error in test 1",
+utána "Testing stopped" - az első hibánál magától leáll, és a naplót azonnal kiírja.
 """
 
 import math
@@ -35,7 +37,7 @@ RAMTEST_TOOLS = {
 TM5_CONFIG_SOURCE = 'Extreme @ anta777.cfg'
 TM5_CONFIG_NAME = 'DriverVarazslo @ anta777.cfg'
 
-# A két mód (explicit user decision, 2026-10-26: "Választható a gombnál"). A felület és a
+# A módok (explicit user decision, 2026-10-26: "Választható a gombnál"). A felület és a
 # CLI is innen olvassa a feliratot és a leírást.
 # 2026-10-27: három mód (explicit user decision). A Gyors IDŐKERETES ('box_seconds'): a TM5 és a
 # HCI a keret végén hibamentesen leáll (a lefoglalt RAM ettől NEM kevesebb - az is explicit
@@ -43,7 +45,7 @@ TM5_CONFIG_NAME = 'DriverVarazslo @ anta777.cfg'
 RAMTEST_MODES = {
     'gyors': {
         'label': 'Gyors (30 perc)',
-        'desc': 'TM5 9 perc + y-cruncher 9 perc + HCI 9 perc, a teljes szabad RAM-on. A durva hibákat megfogja, '
+        'desc': 'TM5 9 perc + y-cruncher 9 perc + HCI 9 perc, a szabad RAM nagy részén. A durva hibákat megfogja, '
                 'a ritkákat nem. Kb. 30 perc.',
         'tm5_cycles': 1, 'yc_seconds': 9 * 60, 'hci_coverage': 100, 'box_seconds': 9 * 60,
     },
@@ -62,6 +64,9 @@ RAMTEST_MODES = {
 
 # Felső korlátok (csak végszükség-fék egy beragadt programra; normál esetben a teszt maga ér véget).
 TM5_MAX_HOURS_PER_CYCLE = 4
+# Ennyi idő alatt a TM5-nek el kell kezdenie a tesztet ("Testing … MB" a naplóban; terepen 2 mp). Egy
+# hibaablakkal álló TM5-re a Normál/éjszakás mód különben a fenti órákat várta volna ki.
+TM5_START_MAX_SECONDS = 600
 HCI_MAX_HOURS_PER_100 = 6
 YC_GRACE_SECONDS = 600
 
@@ -108,6 +113,14 @@ def parse_tm5_log(text):
     if 'testing stopped' in low:
         return {'state': 'stopped', 'errors': 0, 'detail': last}
     return {'state': 'running', 'errors': 0, 'detail': last}
+
+
+def tm5_testing(text):
+    """Elkezdte-e a TM5 a memória tesztelését (a legutolsó futás "Testing 4880 MB x 12 …" sora).
+    Enélkül egy időkeret letelte nem jelent hibátlan tesztet: a program lehet, hogy egy
+    hibaablakkal áll (Build 395-396)."""
+    last = re.split(r'^-{4,}\s*TestMem5.*$', text or '', flags=re.M)[-1]
+    return bool(re.search(r'\bTesting\s+\d+\s*MB\b', last, re.I))
 
 
 def parse_ycruncher_output(text):

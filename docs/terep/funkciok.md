@@ -836,3 +836,34 @@ Teszt: `tests/test_store_progress_1223.py` (22) + `tests/progress_modal_harness.
 - Ha a frissítés-keresés nem futott le: „fent van (x) - újabb verziót most nem tudtunk keresni”.
 
 Teszt: `tests/test_field_1223_hp.py: StoreRetryTest, SecondTryAfterScanTest`. **Az újrapróba valódi gépen még nem futott**, hogy a második kérés átment volna-e, nem tudjuk.
+
+## 2026-12-24: Piros gomb és RAM TEST átnézése
+
+**Kérés (explicit user decision):** *„a stressz teszt rész … jól működik igazából szóval itt nemtom kéne-e valamit javítani, ha látsz bármit akkor javítsd nyugodtan”*, *„ha vmi pontatlansag van vagy vmi el van baszva javits mindent nezd at!”*
+
+**Terepi naplók (2026. november-december, 33 mappa, egy hónap):** piros gombos futás egy, RAM TEST kettő, mind a felhasználó otthoni gépén (Ryzen 5 5600, 64 GB, 2560x1440).
+- **2026-11-23, Build 420, piros gomb:** 41,8 mp alatt hibátlan. FurMark 18:53:39, Prime95 :42, Linpack :45, HWiNFO :48. A HWiNFO „Start” gombja után 1,8 mp-cel feljött a „HWiNFO® 64 Update” ablak (a `CheckForUpdate=0` ellenére), „Close” gombbal, és megnyomtuk. Mind a 4 ablak az első próbára a helyére került. A Linpack menüje közben a FurMark automatizálása még 20 mp-ig a „GO” gombot kereste (nem jelenik meg, opcionális).
+- **2026-11-26, Build 432, RAM TEST Gyors:** 7 perc után a felhasználó bezárta; a TM5 12 folyamata leállt, a verdikt „NEM ELDÖNTHETŐ”.
+- **2026-12-05, Build 455, RAM TEST: az első terepi TM5-hiba, a napló szó szerint** (ebből készült a teszt bemenete):
+
+```
+-------- TestMem5 0.13.1 2026-12-05 15:21 --------
+0:00:00  Configuration: DriverVarazslo @ anta777
+0:00:00  Testing 4880 MB x 12 (89%) out of 65462 MB
+0:08:18  Error in test 1
+0:08:18  Testing stopped
+```
+
+  A TM5 az első hibánál magától leáll, és a naplót azonnal kiírja; a verdikt helyesen „NEM STABIL” lett, a többi lépés kimaradt. A WHEA közben tiszta volt.
+- **2026-12-21, Build 463 (Z690 AORUS MASTER):** a Linpack és a HWiNFO `WinError 1392`-vel el sem indult, a naplóban mégis minden kísérlet után ott az „Képernyő-kikapcsolás és alvó mód letiltva”, visszaállítás nélkül. Egy másik mentést a program csak a következő indulásakor, 2 órával később állított vissza.
+
+**Kódolvasással talált hibák** (a régi kódon a `tests/test_stress_1224.py` 36 tesztjéből 11 bukott, 28 hibára futott az alesetekkel együtt; a javítás után mind zöld). A terepi naplókban ezek közül csak az energia-zár látszik, a többi ott nem fordult elő:
+- **Energia-zár:** a mentett értékek az éppen aktív sémába kerültek vissza, nem abba, amelyikből jöttek; kiolvashatatlan értéket is „soha”-ra állított; sikertelen indítás és kilépés után bent maradt.
+- **Piros gomb:** a Mégse után tovább indította a hátralévő programokat; második megnyomásra minden duplán futott; a közben kilépett program és a „not enough memory”-val leállt Linpack is „Mind a 4 teszt elindult” lett; elutasított UAC-kérésre „Elindítva” jött; a letöltési hiba oka helyett egy általános mondat.
+- **Bezárás:** a sikert visszaolvasás nélkül írta ki; egy épp induló programról nem tudott; a PID-et handle nélkül tárolta, így egy újra kiadott szám idegen programot jelenthetett.
+- **RAM TEST:** egy hibaablakkal álló TM5 és egy 0%-on álló HCI a 9 perces keret végén „hibamentes” volt (a Build 395-396 konfig-hibája mellett a gyors mód zöld lett volna); a Normál mód erre órákat várt; a TM5 naplójának egy pillanatnyi zárolása az egész láncot leállította; a WHEA élő jelzése új hibánál a legrégebbit írta ki.
+- **Benchmark:** a piros gomb indítása és a RAM TEST közben is elindult, és a mérés előtti takarítás kilőtte a teszt programjait.
+
+**Élőben mérve (saját, ártalmatlan ablakokkal, valódi stresszprogram nélkül):** egy „Sensor Status” és egy 2,5 mp-cel később feljövő, nagyobb „Update” ablak, mindkettőn „Close” gomb: csak az „Update”-et zárta be, és utána a szenzor-ablakot adta vissza főablaknak. Kilépett program gombjára 0,0 mp-et vár (előtte 180 mp-ig várt volna). A futó programok lekérdezése 0,2 mp.
+
+**Ami NINCS mérve:** a teljes piros gombos futás és a RAM TEST az új kóddal, valódi programokkal. A TM5 a fejlesztői gépen tilos (lásd a CLAUDE.md 18. fejezetét).

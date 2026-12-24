@@ -249,6 +249,9 @@ class RamTestLogUploadTest(unittest.TestCase):
             def _ramtest_kill(self, pids=None, images=None): pass
             def _check_cancel(self): return False
             def _task_dl_progress(self, task): return None
+            def _heavy_test_blocked(self, task): return False
+            def _kill_running_tools(self, patterns, tag=''): return []
+            _toollib_last_error = 'x'
             def _download_stresstools(self, progress=None, keys=(), password=''): return 'X:\\st' if download_ok else None
             def _find_stress_tool_exes(self, d, names): return {}
             def upload_run_log(self, task, outcome): self.uploads.append((task, outcome, list(self.events)))

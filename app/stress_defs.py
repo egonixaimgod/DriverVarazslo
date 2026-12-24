@@ -171,6 +171,19 @@ STRESS_KILL_IMAGES = [
 ]
 
 
+# Új indítás ELŐTT bezárt, már futó példányok (2026-12-24). A piros gombnál a saját négy programja:
+# egy második megnyomásnál különben minden duplán futna. A RAM TEST-nél minden, ami a memóriát vagy a
+# CPU-t foglalja: mellettük csak a maradék RAM-ot tesztelné, és a hiba oka sem lenne egyértelmű. A
+# HWiNFO ott maradhat (csak figyel).
+STRESS_PRE_KILL_IMAGES = ['furmark.exe', 'prime95.exe', 'linpack*', 'hwinfo64.exe', 'hwinfo32.exe']
+RAMTEST_PRE_KILL_IMAGES = ['furmark.exe', 'prime95.exe', 'linpack*', 'occt.exe', 'cinebench*', 'heaven*',
+                           'TM5.exe', 'y-cruncher.exe', 'memtest.exe']
+
+# Ami a Linpack konzolján azt jelenti, hogy a teszt nem fut (terepen, 2026-10-30): (szövegrészlet, magyarázat).
+LINPACK_STOPPED_MARKERS = [('not enough memory', 'nem kapott elég memóriát'),
+                           ('hardware failure detected', 'hibát jelzett (Hardware failure detected)')]
+
+
 # Linpack Xtreme RAM-választó menüjének opciói (a program konzolos menüjéből, sorrendben):
 # (menüpont szám, GB). Az automatizálás a rendszer teljes RAM-jához a legnagyobb ide illő
 # (<= a ténylegesen meglévő RAM) opciót választja - lásd _pick_linpack_ram_option().
@@ -222,6 +235,14 @@ STRESS_CLICK_SEQUENCES = {
         {'labels': ['OK', 'Igen', 'Yes', 'Bezárás', 'Close'], 'optional': True, 'timeout': 20, 'exact': True},
     ],
 }
+
+# A HWiNFO KÉSŐN (a fenti 20 mp után, a szenzor-felderítés végén) feldobott ablakai, amiket az
+# elrendezés közben is megnyomunk (_press_late_popup). A „Bezárás/Close” csak a frissítés-értesítőn
+# számít (címe terepen: "HWiNFO® 64 Update", a CheckForUpdate=0 ellenére is feljött): a szenzor-ablakon
+# lévő azonos feliratú gomb magát a figyelőt zárná be.
+HWINFO_POPUP_LABELS = ['OK', 'Igen', 'Yes']
+HWINFO_UPDATE_LABELS = ['Bezárás', 'Close']
+HWINFO_UPDATE_TITLES = ('update', 'friss')
 
 # A Linpack Xtreme v1.1.8 indító-batch-e (a Linpack.exe futás közben a %TEMP%-be bontja ki)
 # az elején `wmic os get version`-nel ellenőrzi a WMIC-et, és ha nincs (Win11 24H2+: opcionális

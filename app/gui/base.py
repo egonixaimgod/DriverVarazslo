@@ -43,6 +43,8 @@ class GuiBaseMixin:
         self._stresstools_download_lock = threading.Lock()
         self._console_attach_lock = threading.Lock()
         self._stress_pids = {}  # az általunk indított stressz-programok PID-jei (stop_stress_tests-hez)
+        self._stress_held = {}  # pid -> nyitva tartott folyamat-handle (stress._hold_process)
+        self._stress_stop_requested = False  # „Összes teszt bezárása” indítás közben (stress.py)
         self._last_report_path = None  # a legutóbb generált Rendszer Riport útvonala (print_via_store_printer-hez)
         self.resume_mode = '--resume-autofix' in sys.argv
         self.resume_step1 = '--resume-step1' in sys.argv
