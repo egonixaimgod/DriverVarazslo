@@ -59,7 +59,8 @@ class SiblingBatchTest(unittest.TestCase):
         return hw.WITHDRAWN if guid[0] == 'v' else [HANG.lower()] if guid == 'jo' else ['intelaudio\\func_01&ven_8086&dev_281c']
 
     def test_a_testverek_egyutt_mennek(self):
-        lanc, _p = self.bejar(self.sorok(), self.valasz)
+        # 30 ms: terhelt gépen (párhuzamos tesztfutás) 4 ms alatt nem indult el minden szál.
+        lanc, _p = self.bejar(self.sorok(), self.valasz, keses=0.03)
         self.assertEqual(lanc, ['jo'])
         self.assertGreaterEqual(self.csucs, 8)
         self.assertLessEqual(self.csucs, KERES_SZALAK_MAX)

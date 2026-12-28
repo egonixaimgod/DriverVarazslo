@@ -18,8 +18,14 @@ from app.common import _app_data_dir, resource_path, CMD_TIMEOUT_RETURNCODE
 from app import shoplabel_core as sc
 
 
+# A kiküldött tábla követése a nyomtatási sorban (mp): „Elküldve” után derül ki, ha elakadt.
+QUEUE_WATCH_SEC = 90
+QUEUE_WATCH_STEP = 10
+
+
 class GuiShopLabelMixin:
     """Bolti tábla nyomtatás. A DriverToolApi része (összerakás: app/gui/api.py)."""
+    SHOPLABEL_WATCH = True      # a CLI-ben False: ott a menü a követő szálat is bevárná
 
     def _shoplabel_dir(self):
         d = os.path.join(_app_data_dir(), 'bolti_tabla')
@@ -56,7 +62,10 @@ class GuiShopLabelMixin:
         printers = sc.list_printers(self._run)
         last = self._shoplabel_settings().get('printer') or ''
         names = [p['name'] for p in (printers or [])]
-        if last and last not in names:
+        stuck = sc.stuck_jobs(sc.list_jobs(self._run)) if printers else []
+        for p in printers or []:
+            p['stuck'] = sum(1 for j in stuck if j['printer'] == p['name'])
+        if last and printers is not None and last not in names:
             logging.info(f"[BOLTI-TABLA] A legutóbb használt nyomtató ('{last}') már nincs a gépen.")
             last = ''
         word = sc.word_installed()
@@ -103,6 +112,39 @@ class GuiShopLabelMixin:
         t.start()
         return {'started': True}
 
+    def clear_print_queue(self, printer):
+        """A kiválasztott nyomtató sorában ragadt, KÉSZ feladatok törlése (bármelyik program küldte)."""
+        jobs = sc.list_jobs(self._run)
+        if jobs is None:
+            return {'ok': False, 'left': None, 'message': 'A nyomtatási sor nem kérdezhető le.'}
+        done, left = sc.clear_jobs(self._run, sc.stuck_jobs(jobs, printer))
+        if left is None:
+            return {'ok': False, 'left': None, 'message': 'A törlés lefutott, de a sor utána nem kérdezhető le.'}
+        return {'ok': not left, 'left': left, 'message': f'{done} kész feladat törölve a sorból'
+                + (f', {left} nem törölhető' if left else '')}
+
+    def _shoplabel_watch(self, printer):
+        """A kiküldött tábla sorsa: ha a nyomtató miatt áll a sorban, kiírja. Semmit nem töröl."""
+        try:
+            end = time.monotonic() + QUEUE_WATCH_SEC
+            while time.monotonic() < end:
+                time.sleep(QUEUE_WATCH_STEP)
+                jobs = sc.list_jobs(self._run)
+                if jobs is None:
+                    return
+                own = [j for j in jobs if j['printer'] == printer and sc.OWN_DOC_MARK in j['doc'].lower()]
+                bad = sc.job_problem(own)
+                if bad:
+                    logging.warning(f"[BOLTI-TABLA] A tábla áll a sorban, a(z) '{printer}' {bad}: {own}")
+                    self.emit('shoplabel_queue', {'message': f'A tábla a nyomtatási sorban áll. {printer}: {bad}.'})
+                    return
+                if all(j['mask'] & sc.JOB_DONE for j in own):
+                    logging.info(f"[BOLTI-TABLA] A tábla kiment a(z) '{printer}' nyomtatóra (a sorban: {own}).")
+                    return
+            logging.info(f"[BOLTI-TABLA] {QUEUE_WATCH_SEC} mp után is nyomtatás alatt: '{printer}'")
+        except Exception as e:
+            logging.error(f"[BOLTI-TABLA] A nyomtatási sor követése leállt: {e}", exc_info=True)
+
     def _shoplabel_worker(self, machines, printer):
         res = {'ok': False, 'message': ''}
         try:
@@ -115,6 +157,8 @@ class GuiShopLabelMixin:
             self.emit('shoplabel_result', res)
             self.emit('toast', {'message': ('🖨️ ' if res.get('ok') else '❌ ') + res.get('message', ''),
                                 'type': 'success' if res.get('ok') else 'error'})
+        if res.get('ok') and self.SHOPLABEL_WATCH:
+            threading.Thread(target=self._shoplabel_watch, args=(printer,), name='shoplabel-queue', daemon=True).start()
 
     def _shoplabel_print_sync(self, machines, printer):
         tpl_path = resource_path(sc.TEMPLATE_FILENAME)
@@ -140,21 +184,29 @@ class GuiShopLabelMixin:
                      f"(laponként {sc.PAGES_PER_SHEET[0]} oldal, A4-re méretezve)")
         r = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
                        sc.build_word_print_ps(out, printer, machines=machines)], timeout=sc.WORD_PRINT_TIMEOUT)
+        p = sc.parse_word_print_output(r.stdout)
         if r.returncode == CMD_TIMEOUT_RETURNCODE:
-            logging.error(f"[BOLTI-TABLA] A Word {sc.WORD_PRINT_TIMEOUT} mp alatt sem végzett.")
+            logging.error(f"[BOLTI-TABLA] A Word {sc.WORD_PRINT_TIMEOUT} mp alatt sem végzett: {p}")
+            if p['word_pid']:
+                # A mi rejtett Wordünk a PowerShell leállítása után is ott maradna, és fogná a fájlt.
+                logging.info(f"[BOLTI-TABLA] A beragadt, általunk indított Word leállítása (PID {p['word_pid']}).")
+                self._run(['taskkill', '/F', '/PID', str(p['word_pid']), '/FI', 'IMAGENAME eq WINWORD.EXE'],
+                          ok_codes=(0, 128))
+        if r.returncode == CMD_TIMEOUT_RETURNCODE and not p['ok']:
             return {'ok': False, 'message': (f'A Word {sc.WORD_PRINT_TIMEOUT} másodperc alatt sem válaszolt '
                                              '(esetleg egy Word-ablak kérdez valamit a háttérben). '
                                              'Nézd meg a nyomtatási sort, mielőtt újrapróbálod.')}
-        p = sc.parse_word_print_output(r.stdout)
         logging.info(f"[BOLTI-TABLA] Word eredmény: {p}")
+        note = ''
         if p['default'] and p['default_after'] and p['default'] != p['default_after']:
             logging.warning(f"[BOLTI-TABLA] Az alapértelmezett nyomtató MEGVÁLTOZOTT: "
                             f"'{p['default']}' -> '{p['default_after']}'")
+            note = f"\n⚠️ A Windows alapértelmezett nyomtatója megváltozott: {p['default']} helyett {p['default_after']}."
         if not p['ok']:
             msg = sc.error_text(p, printer) if p['error_stage'] else \
                 f"A Word nem jelzett sikert (kimenet: {(r.stdout or r.stderr or '')[:300]})"
             logging.error(f"[BOLTI-TABLA] Nem sikerült: {msg}")
-            return {'ok': False, 'message': msg, 'long_fields': p['long']}
+            return {'ok': False, 'message': msg + note, 'long_fields': p['long']}
         self._shoplabel_settings({'printer': printer})
         names = ' + '.join(str(m.get('name') or '').strip() for m in machines)
-        return {'ok': True, 'message': f"Elküldve a(z) {printer} nyomtatóra: {names}"}
+        return {'ok': True, 'message': f"Elküldve a(z) {printer} nyomtatóra: {names}{note}"}

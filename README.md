@@ -145,7 +145,7 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 | 💾 **Mentés és visszaállítás** | Driverek mentése, visszaállítása élő vagy **nem induló** Windowsba, WIM/ESD-kinyerés, rendszerindítás-javítás |
 | 🪟 **Operációs rendszer** | Windows Update driverkezelése, Win 11 frissítés javítása, Windows és Office aktiválás, Office teljes eltávolítása, BitLocker, teljesítmény-mód, hálózat-blokkoló |
 | 🖥️ **Kijelző és színkezelés** | HDR, automatikus színkezelés (ACM), ICC-profilok SDR/HDR módra, gamma, panel-adatok, gyári visszaállítás |
-| 🧹 **Rendszer karbantartás** | Ideiglenes fájlok, gyorsítótárak és komponenstár takarítása, előre megmutatott méretekkel |
+| 🧹 **Rendszer karbantartás** | Takarítás előre megmutatott méretekkel, Windows-fájlok javítása, meghajtó ellenőrzése és optimalizálása |
 | 🏷️ **Bolti tábla** | A5-ös árlapok a szerviz Word-sablonjából, akciós árral és Windows-telepítés opcióval |
 | 🔥 **Stresszteszt** | CPU + memória + GPU teszt (FurMark, Prime95 Small FFTs, Linpack, HWiNFO) egy gombbal, automatizált indítással és ablak-elrendezéssel; **RAM TEST** (TestMem5 → y-cruncher → HCI MemTest felügyelet nélkül, WHEA-figyeléssel és verdikttel) |
 | 🧰 **Szervízprogramok könyvtára** | 24 szervizprogram (pl. AIDA64, HD Sentinel, CPU-Z, OCCT, BlueScreenView, Dism++, MiniTool Partition Wizard, Macrium Reflect, TreeSize, TeraCopy, Total Commander) programonként letöltve, portable indítással vagy telepítve; a licences programok a bolt Drive-járól, jelszóval |
@@ -241,7 +241,7 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 
 - **Rendszer riport:** CPU, RAM (a gyártót a modul cikkszámából is felismeri), videokártya valódi VRAM-mérettel, alaplap, háttértárak S.M.A.R.T.-adatokkal. Mindig egy oldalra fér, és egy kattintással a szerviz nyomtatójára küldhető. A teszt-SSD-ről futtatott programnál a rendszerlemez kihagyható.
 - **Bolti tábla:** két gép A5-ös árlapja a szerviz saját Word-sablonjából, előre kitöltött mezőkkel. Ha egy mező túl hosszú a laphoz, a felület megmutatja, melyik, és mennyi fér ki.
-- **Rendszer karbantartás:** ideiglenes fájlok, Windows Update- és kézbesítés-optimalizálási gyorsítótár, hibajelentések, böngésző-gyorsítótárak (csak a gyorsítótár: süti, jelszó, előzmény nem), Lomtár, komponenstár. Alapból a két TEMP mappa, a WU-gyorsítótár és a Lomtár van bepipálva, a többi opcionális. Kategóriánkénti méret előre, a felszabadult hely utólag mérve.
+- **Rendszer karbantartás:** ideiglenes fájlok, Windows Update- és frissítés-megosztási gyorsítótár, Lomtár, előző Windows (`Windows.old`), komponenstár, grafikus gyorsítótár, hibajelentések, dumpok. Alapból a két TEMP mappa, a WU-gyorsítótár és a Lomtár van bepipálva. A böngésző gyorsítótára és sütije soha nincs alapból bepipálva, a mentett jelszavakhoz a program nem nyúl. Emellett: Windows-fájlok javítása (DISM + sfc), meghajtó ellenőrzése (chkdsk) és optimalizálása.
 
 </details>
 

@@ -20,6 +20,7 @@ KÉT DOLGOT ÍR FELÜL:
     művelet be nem fejeződött. (A `_task_busy` jelzőt így is állítjuk: a mixinek
     ellenőrzik.)
 """
+import re
 import time
 import logging
 
@@ -114,12 +115,17 @@ class CliBridgeMixin:
             ui.progress_done()
             status = str(data.get('status') or 'Kész')
             ui.write('')
-            if status.startswith('❌') or 'hiba' in status.lower() or 'sikertelen' in status.lower():
-                ui.err(status)
-            elif status.startswith(('⚠', '❗')):
-                ui.warn(status.lstrip('⚠️❗ ').strip())
+            # A jel dönt; jel nélküli szövegnél a hibaszó - de a „Sikertelen: 0” nem hiba (2026-12-28-ig
+            # egy hibátlan törlés is piros HIBA-ként jelent meg).
+            text = status.lstrip('⚠️❗❌🛑✅ ').strip() or status
+            words = re.sub(r'(sikertelen|hib[aá]\w*)\s*:\s*0\b|\b0\s+(sikertelen|hib[aá])\w*', '', status.lower())
+            if status.startswith(('⚠', '❗')):
+                ui.warn(text)
+            elif status.startswith(('❌', '🛑')) or (not status.startswith('✅')
+                                                   and ('hiba' in words or 'sikertelen' in words)):
+                ui.err(text)
             else:
-                ui.ok(status)
+                ui.ok(text)
             # A záró részletek (mi nem sikerült, kell-e újraindítás): a GUI a naplóba írja; a láncé
             # külön jelentésben jön (2026-12-28-ig a CLI ezt némán eldobta).
             if data.get('log') and data.get('task') != 'autofix':

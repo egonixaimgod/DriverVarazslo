@@ -141,7 +141,7 @@ button:focus-visible,a:focus-visible,input[type="checkbox"]:focus-visible,[tabin
 .sys-banner span{flex:1;min-width:240px}
 .panel.sys-offline{border-color:rgba(255,179,71,0.75);box-shadow:0 0 0 1px rgba(255,179,71,0.35),0 0 24px rgba(255,179,71,0.12)}
 .phr-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-#drv-machine.drv-offline .drv-tools,#drv-machine.drv-offline .mm-map{opacity:.35;filter:grayscale(.7);pointer-events:none}
+#drv-machine.drv-offline .drv-tools,#drv-machine.drv-offline .mm-mapcol{opacity:.35;filter:grayscale(.7);pointer-events:none}
 
 /* Content area */
 .content{flex:1;overflow-y:auto;overflow-x:hidden;padding:20px;scrollbar-width:thin;scrollbar-color:rgba(180,100,255,0.3) transparent}
@@ -230,7 +230,7 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
 .count-badge{background:rgba(180,100,255,0.16);border:1px solid var(--glass-border);color:var(--green);font-size:12px;font-weight:700;padding:6px 14px;border-radius:999px;white-space:nowrap}
 .drv-busy-msg{display:none;align-items:center;gap:10px;margin:8px 0;padding:10px 14px;border-radius:10px;background:rgba(180,100,255,0.12);border:1px solid var(--glass-border);font-weight:700}
 #drv-machine.drv-busy .drv-busy-msg{display:flex}
-#drv-machine.drv-busy #driver-table-wrap,#drv-machine.drv-busy .drv-tabsrow,#drv-machine.drv-busy #btn-delete,#drv-machine.drv-busy #btn-backup-sel,#drv-machine.drv-busy #lbl-hide-printers,#drv-machine.drv-busy .mm-map,#drv-machine.drv-busy .drv-tools{opacity:.35;filter:grayscale(.7);pointer-events:none;transition:opacity .2s}
+#drv-machine.drv-busy #driver-table-wrap,#drv-machine.drv-busy .drv-tabsrow,#drv-machine.drv-busy #btn-delete,#drv-machine.drv-busy #btn-backup-sel,#drv-machine.drv-busy #lbl-hide-printers,#drv-machine.drv-busy .mm-mapcol,#drv-machine.drv-busy .drv-tools{opacity:.35;filter:grayscale(.7);pointer-events:none;transition:opacity .2s}
 
 /* Live search box in toolbars */
 .search-box{position:relative;flex:1;min-width:160px;max-width:260px}
@@ -796,6 +796,8 @@ tr.drv-row.selected td{background:rgba(180,100,255,0.24)!important}
 #driver-table-wrap th,#driver-table-wrap td,#mc-del-list th,#mc-del-list td{padding:4px 8px;vertical-align:middle}
 #driver-table-wrap th,#mc-del-list th{font-size:10px;letter-spacing:.2px;padding-top:7px;padding-bottom:7px}
 #driver-table-wrap th:nth-child(1),#mc-del-list th:nth-child(1){width:34px}
+/* A keskeny pipa-oszlopban a böngésző minden jelölőnégyzet mellé egy levágott "…"-ot rajzolt. */
+#driver-table-wrap td:nth-child(1),#mc-del-list td:nth-child(1){text-overflow:clip}
 #driver-table-wrap th:nth-child(2),#mc-del-list th:nth-child(2){min-width:0;width:27%}
 #driver-table-wrap td:nth-child(2),#mc-del-list td:nth-child(2){max-width:none}
 #driver-table-wrap th:nth-child(3),#mc-del-list th:nth-child(3){width:31%}
@@ -964,6 +966,7 @@ tr.drv-extra .drv-n::before{content:'↳';position:absolute;left:-17px;color:var
 .seg button{background:transparent;border:0;color:var(--text3);padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
 .seg button.on{background:rgba(180,100,255,0.26);color:var(--text)}
 .hw-tab.tab-slot{border-color:#ffe066;color:#ffe9a0;background:rgba(255,224,102,0.12)}
+.dup-note{border:1px solid var(--glass-border);border-left:3px solid var(--yellow);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12px;color:var(--text2)}
 tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-space:normal}
 
 /* 5) ÜRES / HIBA ÁLLAPOT a szken előtt. */
@@ -1221,23 +1224,45 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .tool-groups{display:grid;gap:14px}
 .tool-groups .tool-grid{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
 .bench-tools{grid-template-columns:repeat(3,minmax(0,1fr))}
-.tc-list.tc-list-3{grid-template-columns:repeat(3,minmax(0,1fr))}
-@media (max-width:1300px){.bench-tools,.tc-list.tc-list-3{grid-template-columns:minmax(0,1fr)}}
-/* --- Rendszer karbantartás (2026-09-22): kategória-sor mérettel, összesítő sáv --- */
-/* 2026-11-23: szakaszokban (`.bk-sec`), a sorok két hasábban */
-.tc-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:8px}
-.tc-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 14px;border-radius:10px;
-  border:1px solid rgba(180,100,255,0.16);background:rgba(38,22,66,0.4);transition:border-color var(--t),background var(--t)}
-.tc-row:hover{border-color:var(--glass-border-hover);background:rgba(50,30,85,0.5)}
-.tc-row .toggle{flex:1;min-width:0}
-.tc-size{flex:0 0 auto;font-size:12.5px;font-weight:700;color:#ecd6ff;font-family:var(--mono);white-space:nowrap}
+@media (max-width:1300px){.bench-tools{grid-template-columns:minmax(0,1fr)}}
+/* --- Rendszer karbantartás (2026-12-28, újraépítve): mérleg + kapcsolós sorok --- */
+.tc-gauge{display:grid;grid-template-columns:auto minmax(220px,1fr) auto;align-items:center;gap:12px 28px;padding:16px 18px;margin-bottom:18px;
+  border-radius:var(--r);border:1px solid rgba(102,230,160,0.35);background:rgba(102,230,160,0.07)}
+.tc-gain{display:flex;flex-direction:column}
+.tc-gain-l{font-size:12px;color:var(--text3)}
+.tc-gain-v{font-size:30px;font-weight:900;line-height:1.15;color:#7dffb8;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tc-bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:rgba(255,255,255,0.1)}
+.tc-bar i{display:block;height:100%;transition:width .3s ease}
+.tc-bar .used{background:#7d5bb8}
+.tc-bar .gain{background:#66e6a0}
+.tc-legend{display:flex;gap:6px 18px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--text2);font-variant-numeric:tabular-nums}
+.tc-legend span::before{content:'';display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--c)}
+.tc-note{grid-column:1/-1;font-size:12px;color:var(--text3)}
+.tc-note:empty{display:none}
+.tc-note.bad{color:#ffd98a}
+.tc-sub{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:18px 0 9px;font-size:13.5px;font-weight:800;color:var(--text)}
+.tc-sub span:not(.bk-num){font-size:12px;font-weight:500;color:var(--text3)}
+.tc-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tc-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+/* páratlan számú sor két hasábban: az első (a legfontosabb) teljes széles, nem marad árva kártya */
+.tc-list>.tc-item:first-child:nth-last-child(odd){grid-column:1/-1}
+.toggle.tc-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:3px 12px;padding:11px 14px;border-radius:10px;
+  border:1px solid rgba(180,100,255,0.18);background:rgba(38,22,66,0.45);transition:border-color var(--t),background var(--t)}
+.toggle.tc-item:hover{border-color:var(--glass-border-hover)}
+.toggle.tc-item.on{border-color:rgba(102,230,160,0.5);background:rgba(102,230,160,0.08)}
+.toggle.tc-item.on.danger{border-color:rgba(255,110,100,0.65);background:rgba(255,100,90,0.1)}
+.tc-txt b{display:block;font-size:13.5px;font-weight:700;color:var(--text)}
+.tc-txt small{display:block;margin-top:2px;font-size:12px;line-height:1.45;color:var(--text3)}
+.tc-amount{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tc-size{display:block;font-size:15px;font-weight:800;color:#ecd6ff}
 .tc-size.big{color:#ffc978}
-.tc-size.dim{color:var(--muted);font-weight:500}
-.tc-foot{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
-.tc-sum{display:flex;gap:28px;flex-wrap:wrap}
-.tc-sum>div{display:flex;flex-direction:column}
-.tc-sum-l{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
-.tc-sum-v{font-size:18px;font-weight:800;color:#fff}
+.tc-size.dim{font-size:12px;font-weight:500;color:var(--text3)}
+.tc-cnt{font-size:11.5px;color:var(--text3)}
+.tc-warn{display:none;grid-column:1/-1;margin-top:7px;padding:9px 12px;border-radius:8px;border:1px solid rgba(255,110,100,0.55);
+  background:rgba(255,100,90,0.13);font-size:12.5px;font-weight:600;line-height:1.5;color:#ffb3aa}
+.tc-item.on .tc-warn{display:block}
+@media (min-width:1700px){.tc-list.w3{grid-template-columns:repeat(3,minmax(0,1fr))}.tc-list.w3>.tc-item:first-child:nth-last-child(odd){grid-column:auto}}
+@media (max-width:1000px){.tc-gauge,.tc-list,.tc-tools{grid-template-columns:minmax(0,1fr)}}
 /* =====================================================================
    KIJELZŐ & SZÍNKEZELÉS (2026-09-22-i teljes újraírás, explicit user decision:
    *"legyen professzionális de egyszerű és átlátható, jól strukturált"*).
@@ -1835,6 +1860,8 @@ body.bench-gpu *,body.bench-gpu *::before,body.bench-gpu *::after{animation:none
 .sl-print:hover:not(:disabled){background:linear-gradient(135deg,#5cf0a8,#1ad07a);border-color:transparent;box-shadow:0 0 38px rgba(46,224,138,0.5)}
 .sl-print:disabled{opacity:1;background:rgba(120,120,140,0.14);border-color:rgba(180,160,220,0.25);color:var(--text3);box-shadow:none}
 .sl-note{font-size:12px;color:var(--text3);width:100%}
+.sl-queue{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;padding:10px 14px;border-radius:var(--r);font-size:13px;
+  background:rgba(255,179,71,0.10);border:1px solid rgba(255,179,71,0.45);color:#ffd9a0}
 .sl-result{margin-top:12px;padding:12px 14px;border-radius:var(--r);font-size:13px;line-height:1.55;white-space:pre-wrap}
 .sl-result.ok{background:rgba(46,224,138,0.10);border:1px solid rgba(46,224,138,0.45);color:#9dffcf}
 .sl-result.bad{background:rgba(255,77,94,0.10);border:1px solid rgba(255,77,94,0.45);color:#ffb3ba}
@@ -1845,7 +1872,7 @@ body.bench-gpu *,body.bench-gpu *::before,body.bench-gpu *::after{animation:none
    voltak, és a skillek (frontend-design, hallmark) a generált felület tipikus jelének tartják.
    A logó (.sidebar-title) szándékosan marad (explicit döntés, 2026-09-18). A szöveg maga
    változatlan, csak a megjelenítés. */
-th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm-lib tr.grp td,
+th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm-lib tr.grp td,
 .br-tile .bt-label,.lb-score .lbs-label{text-transform:none;letter-spacing:0}
 /* A piros gombok szövege világosabb: a régi #ff6b5b a saját halvány-piros hátterén 4,17:1 volt
    (mérve), a 4,5:1-es küszöb alatt. */
@@ -2796,97 +2823,128 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
 
       <!-- VIEW: Rendszer karbantartás (az azonosító marad `view-tempclean`) -->
       <div class="view" id="view-tempclean">
+        <!-- 2026-12-28: a lap újraépítve (explicit user decision: „ujra is alkothatod az egesz page-t …
+             atlathatatlan”). A sorok szövege, alapértéke és figyelmeztetése a Python kategória-listájáé
+             (app/tempclean_core.py: categories); az egyezést a tests/test_tempclean_1228.py őrzi. -->
         <div class="view-hero" data-emoji="🧹">
           <div class="vh-text">
-            <!-- A NÉZET NEVE "Rendszer karbantartás" (2026-09-18, explicit user
-                 decision). A `view-tempclean` AZONOSÍTÓ szándékosan a régi: a JS és a
-                 `switchView('tempclean')` hívások arra épülnek, átnevezése nulla haszon
-                 mellett hívási helyek tucatját érintené. A DriverStore-takarítás chip
-                 KIKERÜLT, mert a duplikátum-panel átment a Driverek kezelése nézetbe. -->
             <div class="vh-title">🧹 Rendszer karbantartás</div>
-            <div class="vh-sub">Kitakarítja a Windows ideiglenes fájljait és gyorsítótárait, hogy helyet szabadítson fel a meghajtón. A zárolt (épp használatban lévő) fájlokat automatikusan kihagyja — egyetlen beragadt fájl miatt sem áll le a törlés.</div>
-            <div class="vh-chips">
-              <span class="hero-chip">👤 TEMP mappák</span>
-              <span class="hero-chip">🔄 WU gyorsítótár</span>
-              <span class="hero-chip">🌐 Böngésző-gyorsítótár</span>
-              <span class="hero-chip">📏 Méret előre</span>
-              <span class="hero-chip">🗑️ Lomtár</span>
-            </div>
-          </div>
-        </div>
-        <!-- 2026-09-22: minden kategória mellett a MÉRETE (a Python méri, `scan_temp_sizes`),
-             alul a kiválasztott összeg és a meghajtó szabad helye. A színprofil-kategória
-             kikerült (a Kijelző nézet gyári visszaállítása csinálja tisztábban); új: a
-             böngésző-gyorsítótárak és a komponenstár-takarítás. Az azonosítók (tc-*) a régiek. -->
-        <!-- 2026-11-23: a Mentés nézet `.bk-sec` szakasz-stílusa (explicit user decision);
-             1 = alap (alapból BE, a Lomtár is), 2 = extra (opcionális), 3 = összesítés + indítás. -->
-        <div class="panel glass bk-sec sec-green">
-          <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
-            <div class="bk-sec-t">🧹 Alap takarítás</div>
-            <div class="bk-sec-d">Alapból bepipálva. A TEMP mappák és a WU-gyorsítótár biztonságosan törölhető; <b>a Lomtár ürítése végleges</b> — ha kell belőle valami, vedd ki a pipát.</div></div>
-            <div class="bk-sec-actions"><button class="btn btn-sm" onclick="scanTempSizes()" id="btn-tc-scan">🔄 Méretek frissítése</button></div>
-          </div>
-          <div class="tc-list">
-            <div class="tc-row" title="A jelenlegi felhasználó ideiglenes fájljai (%TEMP% mappa) - böngésző/telepítő/egyéb programok által hátrahagyott törmelék. A zárolt (épp használt) fájlok kimaradnak.">
-              <label class="toggle"><input type="checkbox" id="tc-user-temp" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>👤 Felhasználói TEMP mappa (%TEMP%)</label>
-              <span class="tc-size" id="tcs-user_temp">…</span></div>
-            <div class="tc-row" title="A rendszerszintű C:\Windows\Temp mappa tartalma - telepítők és rendszerfolyamatok ideiglenes fájljai.">
-              <label class="toggle"><input type="checkbox" id="tc-windows-temp" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>🖥️ Rendszer TEMP mappa (Windows\Temp)</label>
-              <span class="tc-size" id="tcs-windows_temp">…</span></div>
-            <div class="tc-row" title="A Windows Update letöltött (de már telepített/felesleges) frissítés-csomagjai. Biztonságos: a Windows Update magától újraépíti, ha kell.">
-              <label class="toggle"><input type="checkbox" id="tc-wu-cache" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>🔄 Windows Update letöltési gyorsítótár</label>
-              <span class="tc-size" id="tcs-wu_cache">…</span></div>
-            <div class="tc-row" title="FIGYELEM: ez véglegesen kiüríti a Lomtárat - a benne lévő fájlok utólag NEM állíthatók vissza!">
-              <label class="toggle"><input type="checkbox" id="tc-recycle-bin" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>🗑️ Lomtár ürítése</label>
-              <span class="tc-size" id="tcs-recycle_bin">…</span></div>
+            <div class="vh-sub">Helyet csinál a rendszermeghajtón, és rendbe teszi a Windowst. Pipáld ki, mi mehet: ami épp használatban van, az magától kimarad.</div>
           </div>
         </div>
 
-        <div class="panel glass bk-sec sec-orange">
-          <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
-            <div class="bk-sec-t">➕ Extra takarítás — opcionális</div>
-            <div class="bk-sec-d">Alapból kikapcsolva, csak ha tudod, hogy kell. A sorok fölé víve az egeret kiírja, mi törlődik pontosan.</div></div></div>
-          <div class="tc-list tc-list-3">
-            <div class="tc-row" title="A Chrome, Edge, Brave és Firefox GYORSÍTÓTÁRA minden profilban (Cache, Code Cache, GPUCache, cache2). Sütik, előzmények, jelszavak, könyvjelzők NEM törlődnek. Ha a böngésző épp fut, a zárolt fájlok kimaradnak - érdemes előtte bezárni.">
-              <label class="toggle"><input type="checkbox" id="tc-browser-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>🌐 Böngésző-gyorsítótárak (Chrome, Edge, Brave, Firefox)</label>
-              <span class="tc-size" id="tcs-browser_cache">…</span></div>
-            <div class="tc-row" title="Fájl-/mappaikonok és előnézeti képek gyorsítótára - a Windows Intéző újra legenerálja. Az épp használt fájlokat az Intéző zárolja, azok kijelentkezés után törölhetők.">
-              <label class="toggle"><input type="checkbox" id="tc-thumbnail-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>🖼️ Miniatűr (thumbnail) gyorsítótár</label>
-              <span class="tc-size" id="tcs-thumbnail_cache">…</span></div>
-            <div class="tc-row" title="A régi, már lecserélt Windows-frissítések maradéka a komponenstárban (DISM /StartComponentCleanup). 5-20 percig is tarthat. A mérete csak futtatáskor derül ki. A már telepített frissítések eltávolíthatósága megmarad (nem /ResetBase).">
-              <label class="toggle"><input type="checkbox" id="tc-component-cleanup" onchange="tcUpdateTotal()"><span class="toggle-track"></span>🧩 Régi Windows-frissítések maradéka (komponenstár)</label>
-              <span class="tc-size" id="tcs-component_cleanup">…</span></div>
-            <div class="tc-row" title="A P2P Windows Update letöltési gyorsítótára (Delivery Optimization). Biztonságos: a szolgáltatás magától újraépíti.">
-              <label class="toggle"><input type="checkbox" id="tc-delivery-opt" onchange="tcUpdateTotal()"><span class="toggle-track"></span>📦 Delivery Optimization gyorsítótár</label>
-              <span class="tc-size" id="tcs-delivery_opt">…</span></div>
-            <div class="tc-row" title="Összegyűlt programösszeomlás-jelentések (Windows Error Reporting) - a gépszintűek és a felhasználóiak is. Diagnosztikai adat.">
-              <label class="toggle"><input type="checkbox" id="tc-wer" onchange="tcUpdateTotal()"><span class="toggle-track"></span>⚠️ Hibajelentések (Windows Error Reporting)</label>
-              <span class="tc-size" id="tcs-wer">…</span></div>
-            <div class="tc-row" title="Videokártya driver által legenerált shader-gyorsítótár - törlés után játékok/appok újra legenerálják (első indításkor kicsit lassabb betöltés jöhet).">
-              <label class="toggle"><input type="checkbox" id="tc-shader-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>🎮 DirectX Shader Cache</label>
-              <span class="tc-size" id="tcs-shader_cache">…</span></div>
-            <div class="tc-row" title="Windows telepítési/frissítési naplófájlok (CBS logok) - csak diagnosztikai adat, hibakereséshez szokott kelleni.">
-              <label class="toggle"><input type="checkbox" id="tc-cbs-logs" onchange="tcUpdateTotal()"><span class="toggle-track"></span>📜 Windows telepítési naplók (CBS logok)</label>
-              <span class="tc-size" id="tcs-cbs_logs">…</span></div>
-            <div class="tc-row" title="Programösszeomláskor keletkezett memória-dump fájlok (%LOCALAPPDATA%\CrashDumps) - hibakereséshez szokott kelleni, egyébként simán törölhető.">
-              <label class="toggle"><input type="checkbox" id="tc-crash-dumps" onchange="tcUpdateTotal()"><span class="toggle-track"></span>💥 Programösszeomlás-dumpok (Crash Dumps)</label>
-              <span class="tc-size" id="tcs-crash_dumps">…</span></div>
-            <div class="tc-row" title="Az Internet Explorer és a régi (nem Chromium-alapú) Edge gyorsítótára - a mai Edge-é a böngésző-kategóriában van.">
-              <label class="toggle"><input type="checkbox" id="tc-inet-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>🌍 Internet Explorer / régi Edge gyorsítótár</label>
-              <span class="tc-size" id="tcs-inet_cache">…</span></div>
+        <div class="panel glass bk-sec sec-green">
+          <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
+            <div class="bk-sec-t">🧹 Takarítás</div>
+            <div class="bk-sec-d">A törlés végleges. Minden sor mellett ott a mérete.</div></div>
+            <div class="bk-sec-actions"><button class="btn btn-sm" onclick="tcReset(false)">↺ Alapbeállítás</button><button class="btn btn-sm" onclick="scanTempSizes()" id="btn-tc-scan">🔄 Méretek frissítése</button></div>
+          </div>
+          <div class="tc-gauge">
+            <div class="tc-gain"><span class="tc-gain-l">A kijelöltekkel felszabadul</span><span class="tc-gain-v" id="tc-total">…</span></div>
+            <div>
+              <div class="tc-bar"><i class="used" id="tc-bar-used" style="width:0"></i><i class="gain" id="tc-bar-gain" style="width:0"></i></div>
+              <div class="tc-legend" id="tc-disk">…</div>
+            </div>
+            <button class="btn btn-big btn-primary" onclick="cleanTempFiles()" id="btn-tempclean">🧹 Takarítás indítása</button>
+            <div class="tc-note" id="tc-note"></div>
+          </div>
+          <div class="tc-sub" style="margin-top:0"><span class="bk-num">A</span> Ajánlott <span>alapból bekapcsolva</span></div>
+          <div class="tc-list">
+            <label class="toggle tc-item on" id="tci-user_temp">
+              <input type="checkbox" id="tc-user-temp" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-user_temp">👤 Ideiglenes fájlok (felhasználó)</b><small>A %TEMP% mappa: programok és telepítők hátrahagyott szemete.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-user_temp">…</span><span class="tc-cnt" id="tcn-user_temp"></span></span>
+            </label>
+            <label class="toggle tc-item on" id="tci-windows_temp">
+              <input type="checkbox" id="tc-windows-temp" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-windows_temp">🖥️ Ideiglenes fájlok (Windows)</b><small>A C:\Windows\Temp mappa.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-windows_temp">…</span><span class="tc-cnt" id="tcn-windows_temp"></span></span>
+            </label>
+            <label class="toggle tc-item on" id="tci-wu_cache">
+              <input type="checkbox" id="tc-wu-cache" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-wu_cache">🔄 Windows Update letöltések</b><small>Már letöltött frissítés-csomagok. Ha kell, a Windows újra letölti.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-wu_cache">…</span><span class="tc-cnt" id="tcn-wu_cache"></span></span>
+            </label>
+            <label class="toggle tc-item on" id="tci-recycle_bin">
+              <input type="checkbox" id="tc-recycle-bin" checked onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-recycle_bin">🗑️ Lomtár</b><small>Minden meghajtó Lomtára. Végleges törlés.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-recycle_bin">…</span><span class="tc-cnt" id="tcn-recycle_bin"></span></span>
+            </label>
+          </div>
+          <div class="tc-sub"><span class="bk-num">B</span> Ha több hely kell <span>alapból kikapcsolva</span></div>
+          <div class="tc-list w3">
+            <label class="toggle tc-item danger" id="tci-windows_old">
+              <input type="checkbox" id="tc-windows-old" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-windows_old">📁 Előző Windows (Windows.old)</b><small>A frissítés vagy újratelepítés előtti rendszer, és a félbemaradt frissítés maradéka. Sokszor 10-30 GB.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-windows_old">…</span><span class="tc-cnt" id="tcn-windows_old"></span></span>
+              <span class="tc-warn" id="tcw-windows_old">⚠️ Utána nem lehet visszaállni az előző Windowsra. Ha a gép formázás nélkül lett újratelepítve, a tulajdonos RÉGI FÁJLJAI is ebben vannak (Windows.old\Users): előbb nézd meg!</span>
+            </label>
+            <label class="toggle tc-item" id="tci-component_cleanup">
+              <input type="checkbox" id="tc-component-cleanup" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-component_cleanup">🧩 Régi frissítések maradéka</b><small>A lecserélt Windows-összetevők törlése (DISM), 5-20 perc.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-component_cleanup">…</span><span class="tc-cnt" id="tcn-component_cleanup"></span></span>
+            </label>
+            <label class="toggle tc-item" id="tci-delivery_opt">
+              <input type="checkbox" id="tc-delivery-opt" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-delivery_opt">📦 Frissítés-megosztás gyorsítótára</b><small>A Windows ebből ad át frissítést más gépeknek (Delivery Optimization).</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-delivery_opt">…</span><span class="tc-cnt" id="tcn-delivery_opt"></span></span>
+            </label>
+            <label class="toggle tc-item" id="tci-shader_cache">
+              <input type="checkbox" id="tc-shader-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-shader_cache">🎮 Grafikus gyorsítótár</b><small>DirectX-, NVIDIA-, AMD- és Intel-shaderek. A játékok első indulása utána lassabb.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-shader_cache">…</span><span class="tc-cnt" id="tcn-shader_cache"></span></span>
+            </label>
+            <label class="toggle tc-item" id="tci-thumbnail_cache">
+              <input type="checkbox" id="tc-thumbnail-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-thumbnail_cache">🖼️ Bélyegképek és ikonok</b><small>A Windows Intéző újra elkészíti. Amit épp használ, az kijelentkezés után törölhető.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-thumbnail_cache">…</span><span class="tc-cnt" id="tcn-thumbnail_cache"></span></span>
+            </label>
+            <label class="toggle tc-item danger" id="tci-inet_cache">
+              <input type="checkbox" id="tc-inet-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-inet_cache">🌍 Internet Explorer és Office webes gyorsítótár</b><small>Az INetCache mappa, benne az Outlookból megnyitott mellékletek ideiglenes példányai.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-inet_cache">…</span><span class="tc-cnt" id="tcn-inet_cache"></span></span>
+              <span class="tc-warn" id="tcw-inet_cache">⚠️ Ha valaki egy Outlookból megnyitott mellékletben dolgozott, és nem mentette máshová, az a módosítása elvész.</span>
+            </label>
+            <label class="toggle tc-item" id="tci-wer">
+              <input type="checkbox" id="tc-wer" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-wer">⚠️ Hibajelentések</b><small>Régi programhiba-jelentések (Windows Error Reporting).</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-wer">…</span><span class="tc-cnt" id="tcn-wer"></span></span>
+            </label>
+            <label class="toggle tc-item" id="tci-crash_dumps">
+              <input type="checkbox" id="tc-crash-dumps" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-crash_dumps">💥 Összeomlás-dumpok (kék halál is)</b><small>Minidump, MEMORY.DMP és a programok dumpjai. Ha kék halált keresel, előbb nézd meg őket.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-crash_dumps">…</span><span class="tc-cnt" id="tcn-crash_dumps"></span></span>
+            </label>
+            <label class="toggle tc-item" id="tci-cbs_logs">
+              <input type="checkbox" id="tc-cbs-logs" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-cbs_logs">📜 Windows telepítési naplók</b><small>A CBS- és a DISM-napló. Csak hibakereséshez kell.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-cbs_logs">…</span><span class="tc-cnt" id="tcn-cbs_logs"></span></span>
+            </label>
+          </div>
+          <div class="tc-sub"><span class="bk-num">C</span> Böngészők <span>🔒 alapból mindig kikapcsolva; a mentett jelszavakat a program soha nem törli</span></div>
+          <div class="tc-list">
+            <label class="toggle tc-item" id="tci-browser_cache">
+              <input type="checkbox" id="tc-browser-cache" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-browser_cache">🌐 Böngésző-gyorsítótár</b><small>Csak az ideiglenes képek és oldalak. Nem jelentkeztet ki sehonnan. A böngészőt előbb zárd be.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-browser_cache">…</span><span class="tc-cnt" id="tcn-browser_cache"></span></span>
+            </label>
+            <label class="toggle tc-item danger" id="tci-browser_cookies">
+              <input type="checkbox" id="tc-browser-cookies" onchange="tcUpdateTotal()"><span class="toggle-track"></span>
+              <span class="tc-txt"><b id="tcl-browser_cookies">🍪 Sütik és bejelentkezések</b><small>A weboldalak sütijei. A böngészőt előbb zárd be, különben nem törölhetők.</small></span>
+              <span class="tc-amount"><span class="tc-size" id="tcs-browser_cookies">…</span><span class="tc-cnt" id="tcn-browser_cookies"></span></span>
+              <span class="tc-warn" id="tcw-browser_cookies">⚠️ MINDENHOVA ÚJRA BE KELL JELENTKEZNI: Gmail, Facebook, bank, webáruházak, minden weboldal, minden böngészőben. A mentett jelszavak megmaradnak.</span>
+            </label>
           </div>
         </div>
 
         <div class="panel glass bk-sec sec-purple">
-          <div class="bk-sec-head"><span class="bk-sec-n">3</span><div>
-            <div class="bk-sec-t">🚀 Takarítás indítása</div>
-            <div class="bk-sec-d">A zárolt (épp használt) fájlokat kihagyja — egyetlen beragadt fájl miatt sem áll le a törlés.</div></div></div>
-          <div class="tc-foot">
-            <div class="tc-sum">
-              <div><span class="tc-sum-l">Kiválasztva</span><span class="tc-sum-v" id="tc-total">…</span></div>
-              <div><span class="tc-sum-l">Szabad hely</span><span class="tc-sum-v" id="tc-disk">…</span></div>
-            </div>
-            <button class="btn btn-big btn-primary" onclick="cleanTempFiles()" id="btn-tempclean">🧹 Kiválasztott Kategóriák Törlése</button>
+          <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
+            <div class="bk-sec-t">🛠️ Javítás és ellenőrzés</div>
+            <div class="bk-sec-d">A Windows saját eszközei egy kattintással. Fájlt nem törölnek.</div></div></div>
+          <div class="tc-tools">
+            <button type="button" class="wu-q q-teal" onclick="repairSystemFiles()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">🩺</span><span class="wu-q-title">Windows-fájlok javítása</span></span><span class="wu-q-desc">Lefagyásnál, hibaüzenetnél, elakadt frissítésnél. DISM, majd sfc: 15-45 perc, internet kell hozzá.</span><span class="wu-q-go">Futtatás →</span></button>
+            <button type="button" class="wu-q q-orange" onclick="checkSystemDisk()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">🔎</span><span class="wu-q-title">Meghajtó ellenőrzése</span></span><span class="wu-q-desc">A rendszermeghajtó fájlrendszerének hibáit keresi (chkdsk). Pár perc, a gép közben használható.</span><span class="wu-q-go">Futtatás →</span></button>
+            <button type="button" class="wu-q q-purple" onclick="optimizeSystemDisk()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⚡</span><span class="wu-q-title">Meghajtó optimalizálása</span></span><span class="wu-q-desc">SSD-nél TRIM, pár másodperc. Merevlemeznél töredezettségmentesítés, ami órákig is tarthat.</span><span class="wu-q-go">Futtatás →</span></button>
           </div>
         </div>
 
@@ -3130,6 +3188,8 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
           <button class="btn btn-sm" onclick="slClearAll()" title="Mindkét gép adatainak törlése a mezőkből">🧹 Mezők ürítése</button>
           <button class="btn sl-print" id="btn-sl-print" onclick="slPrint()">🖨️ Nyomtatás (2 × A5 → A4)</button>
           <div class="sl-note">A lista a Windowsban hozzáadott nyomtatók közül választ. A program <b>nem</b> állítja át az alapértelmezett nyomtatót.</div>
+          <div class="sl-queue" id="sl-queue" style="display:none"><span id="sl-queue-text"></span>
+            <button class="btn btn-sm" id="btn-sl-queue" onclick="slClearQueue()">🧹 Törlés a sorból</button></div>
           <div class="sl-result" id="sl-result" style="display:none"></div>
         </div>
       </div>
@@ -3626,6 +3686,8 @@ let driverBoot = null;
 let driversTarget = '';
 // A betöltött lista melyik DriverStore-állapotról készült (backend: driver_store_gen).
 let driversStoreGen = null;
+// A legutóbbi betöltés hibája: ilyenkor az üres táblázat NEM „nincs driver” (2026-12-28).
+let driversLoadError = '';
 let currentTargetPath = '';
 let drvTab = 'all';
 // A GÉP FELÉPÍTÉSE (2026-09-17). A térkép a használat-felderítéssel EGY hívásból jön
@@ -3897,10 +3959,11 @@ window.handlePyEvent = function(payload) {
       driversStoreGen = (data && data.store_gen != null) ? data.store_gen : null;
       document.getElementById('driver-loading').style.display = 'none';
       drivers = data.drivers || [];
+      driversLoadError = data.error || '';
       selectedDrivers.clear();
       // A friss lista mellé a régi használat-adat már nem érvényes (más gép, más
       // csomagszámozás): a `null` az őszinte állapot, amíg az új felderítés le nem fut.
-      driverUsage = null; driverUsageError = ''; driverUsageOffline = false;
+      driverUsage = null; driverUsageError = ''; driverUsageOffline = false; driverBoot = null;
       driverMachine = null; driverMachineError = ''; mmSlotByKey = {}; drvSlotSel = null; mmPopSel = null;
       renderDriverTable();
       // A két felderítés a lista MEGJELENÍTÉSE UTÁN indul, háttérben: néhány
@@ -3993,6 +4056,9 @@ window.handlePyEvent = function(payload) {
     case 'shoplabel_result':
       onShopLabelResult(data);
       break;
+    case 'shoplabel_queue':
+      onShopLabelQueue(data);
+      break;
     case 'officeact_result':
       onOfficeActResult(data);
       break;
@@ -4051,6 +4117,7 @@ function goHome() {
 let slInfo = null;
 let slState = [slEmpty(), slEmpty()];
 let slBusy = false;
+let slLoadSeq = 0, slLoadErr = false;
 /* TÚL HOSSZÚ SOROK (2026-10-13): ha a Word szerint egy mező két sorba tört (emiatt 3 oldal
    lett), a nyomtatás eredménye megnevezi (long_fields), mi pedig a mezőt pirossal jelöljük,
    alatta élő számlálóval a Wordben mért maximumig. Kulcs: '<gép 0-tól>|<data-sl kulcs>'. */
@@ -4066,25 +4133,30 @@ function slEmpty() {
 }
 
 async function loadShopLabelView(refresh) {
-  slRenderCards();
+  const first = !slInfo, seq = ++slLoadSeq;
+  slLoadErr = false;
+  if (first) slRenderCards();
   const a = api(); if (!a) return;
-  try {
-    slInfo = await a.get_shop_label_info();
-  } catch (e) {
-    slInfo = null;
-    document.getElementById('sl-printer').innerHTML = '<option value="">A nyomtatók lekérdezése nem sikerült</option>';
-    return;
-  }
-  slRenderCards();
+  let info = null;
+  try { info = await a.get_shop_label_info(); } catch (e) { /* lent mondjuk ki */ }
+  if (seq !== slLoadSeq) return;   // közben új lekérdezés indult
+  // Egy elbukott lekérdezés nem üres lista: a korábban betöltött adat marad, és kimondjuk a hibát.
+  slLoadErr = !info;
+  if (info && info.printers_error && !first && !slInfo.printers_error) info.printers = slInfo.printers;
+  if (info) slInfo = info;
+  // A kártyákat csak az első válasz rajzolja: visszalépéskor a kész mezőkben már gépelhetnek.
+  if (first) slRenderCards();
   slRenderPrinters();
   const warn = [];
-  if (!slInfo.word_installed) warn.push('⚠️ A Microsoft Word nincs telepítve ezen a gépen — a bolti tábla a Worddel nyomtat, ezért itt nem nyomtatható. Futtasd a bolti gépről.');
-  if (!slInfo.template_found) warn.push('⚠️ A bolti tábla sablonja hiányzik a programból.');
-  if (slInfo.printers_error) warn.push('⚠️ A nyomtatók listáját nem sikerült lekérdezni — próbáld a ↻ gombbal.');
+  if (slLoadErr) warn.push('⚠️ Az oldal adatait nem sikerült betölteni — próbáld a ↻ gombbal.');
+  const w0 = slInfo || {word_installed: true, template_found: true};
+  if (!w0.word_installed) warn.push('⚠️ A Microsoft Word nincs telepítve ezen a gépen — a bolti tábla a Worddel nyomtat, ezért itt nem nyomtatható. Futtasd a bolti gépről.');
+  if (!w0.template_found) warn.push('⚠️ A bolti tábla sablonja hiányzik a programból.');
+  if (w0.printers_error) warn.push('⚠️ A nyomtatók listáját nem sikerült lekérdezni — próbáld a ↻ gombbal.');
   const w = document.getElementById('sl-warn');
   w.innerHTML = warn.map(esc).join('<br>');
   w.style.display = warn.length ? 'block' : 'none';
-  if (refresh) toast('🖨️ Nyomtató-lista frissítve', 'info');
+  if (refresh && !slLoadErr && !w0.printers_error) toast('🖨️ Nyomtató-lista frissítve', 'info');
 }
 
 function slRenderPrinters() {
@@ -4096,14 +4168,40 @@ function slRenderPrinters() {
   const want = prev || (slInfo && slInfo.last_printer) || '';
   let html = '<option value="">— Válassz nyomtatót —</option>';
   list.forEach(p => {
-    const tag = (p.default ? ' (Windows alapértelmezett)' : '') + (p.offline ? ' (offline)' : '');
+    const tag = (p.default ? ' (Windows alapértelmezett)' : '') + (p.offline ? ' (offline)' : '') + (p.removing ? ' (eltávolítás alatt)' : '');
     html += '<option value="' + esc(p.name) + '"' + (p.name === want ? ' selected' : '') + '>' + esc(p.name + tag) + '</option>';
   });
-  if (!list.length) html = '<option value="">Nincs hozzáadott nyomtató a Windowsban</option>';
+  if (!list.length) html = '<option value="">' + (!slInfo || slInfo.printers_error ? 'A nyomtatók lekérdezése nem sikerült'
+    : 'Nincs hozzáadott nyomtató a Windowsban') + '</option>';
   sel.innerHTML = html;
+  slRenderQueue();
 }
 
-function slPrinterChanged() { document.getElementById('sl-printer').classList.remove('sl-missing'); }
+function slPrinterChanged() { document.getElementById('sl-printer').classList.remove('sl-missing'); slRenderQueue(); }
+
+/* BERAGADT, KÉSZ FELADATOK (2026-12-28): egyes nyomtatóknál (a boltban a WEBSHOP M775, IPP) a Windows a
+   már kinyomtatott feladatot nem veszi ki a sorból. Magától semmit nem törlünk, csak erre a gombra. */
+function slQueuePrinter() {
+  const name = document.getElementById('sl-printer').value;
+  return ((slInfo && slInfo.printers) || []).find(p => p.name === name) || null;
+}
+function slRenderQueue() {
+  const p = slQueuePrinter(), n = (p && p.stuck) || 0;
+  document.getElementById('sl-queue').style.display = n ? 'flex' : 'none';
+  document.getElementById('sl-queue-text').textContent = n
+    ? n + ' kész feladat ragadt ennek a nyomtatónak a sorában (a Windows szerint már kinyomtatva).' : '';
+}
+async function slClearQueue() {
+  const a = api(), p = slQueuePrinter(), b = document.getElementById('btn-sl-queue');
+  if (!a || !p || b.disabled) return;
+  b.disabled = true;
+  let r;
+  try { r = await a.clear_print_queue(p.name); } catch (e) { r = {ok: false, left: null, message: String(e)}; }
+  b.disabled = false;
+  if (r.left !== null && r.left !== undefined) p.stuck = r.left;
+  slRenderQueue();
+  toast((r.ok ? '🧹 ' : '⚠️ ') + r.message, r.ok ? 'success' : 'warning');
+}
 
 function slFieldsFor(kind) {
   const f = (slInfo && slInfo.fields) || [];
@@ -4111,6 +4209,9 @@ function slFieldsFor(kind) {
 }
 
 function slRenderCards() {
+  // Az újrarajzolás a mezőket kicseréli: a kurzor a helyén marad, különben a gépelt betűk elvesznek.
+  const act = document.activeElement, fkey = act && act.getAttribute && act.getAttribute('data-sl');
+  const pos = fkey ? act.selectionStart : 0;
   for (let i = 0; i < 2; i++) {
     const st = slState[i];
     const card = document.getElementById('sl-card-' + i);
@@ -4123,7 +4224,7 @@ function slRenderCards() {
     if (!st.kind) {
       h += '<div class="sl-pick-hint">Válaszd ki, laptop vagy asztali gép — utána jönnek a mezők.</div>';
     } else if (!slInfo) {
-      h += '<div class="sl-pick-hint">Betöltés...</div>';
+      h += '<div class="sl-pick-hint">' + (slLoadErr ? 'A mezőket nem sikerült betölteni — próbáld a ↻ gombbal.' : 'Betöltés...') + '</div>';
     } else {
       h += slRow(i, 'name', 'Gép neve', (slInfo.name_example || ''), st.name, true);
       h += '<div class="sl-sep"></div>';
@@ -4157,6 +4258,8 @@ function slRenderCards() {
     }
     card.innerHTML = h;
   }
+  const el = fkey && document.querySelector('#view-shoplabel [data-sl="' + fkey + '"]');
+  if (el && !el.disabled) { el.focus(); slSetCaret(el, pos); }
 }
 
 function slRow(i, key, label, example, value, big, field) {
@@ -4267,7 +4370,7 @@ function slInput(el) {
 /* AKCIÓS ÁR: ugyanazok a szabályok, mint a Pythonban (shoplabel_core.price_number /
    sale_percent / format_price) - az előnézet ne mutasson mást, mint ami a táblára kerül. */
 function slPriceNum(v) {
-  const m = String(v || '').trim().match(/^([\d\s.]+?)\s*(?:ft|huf|,-)?\.?$/i);
+  const m = String(v || '').trim().match(/^([\d\s.]+?)\s*(?:ft|huf)?\s*(?:[.,]?-)?\.?$/i);
   if (!m) return null;
   const d = m[1].replace(/\D/g, '');
   return d ? parseInt(d, 10) : null;
@@ -4334,7 +4437,7 @@ function slSetKind(i, kind) {
 }
 
 function slClearAll() {
-  if (slBusy) return;
+  if (slBusy) { toast('⏳ Épp nyomtatok, utána ürítheted a mezőket.', 'info'); return; }
   slState = [slEmpty(), slEmpty()];
   slLong = {};
   slRenderCards();
@@ -4366,6 +4469,7 @@ function slMissing() {
 async function slPrint() {
   if (slBusy) return;
   const a = api(); if (!a) return;
+  document.getElementById('sl-result').style.display = 'none';   // az előző nyomtatás „✅”-ja ne ide szóljon
   const miss = slMissing();
   const printer = document.getElementById('sl-printer').value;
   if (miss.length) {
@@ -4412,13 +4516,20 @@ function slShowResult(ok, msg) {
   r.style.display = 'block';
 }
 
+function onShopLabelQueue(d) {
+  const r = document.getElementById('sl-result'), msg = '⚠️ ' + ((d && d.message) || '');
+  if (!slBusy && r.style.display !== 'none') r.textContent += '\n' + msg;
+  toast(msg, 'warning');
+}
+
 function onShopLabelResult(d) {
   slSetBusy(false);
+  const had = Object.keys(slLong).length;
   slLong = {};
   ((d && d.long_fields) || []).forEach(x => {
     slLong[(x.machine - 1) + '|' + (x.key === 'name' ? 'name' : 'v:' + x.key)] = x.max;
   });
-  slRenderCards();
+  if (had || Object.keys(slLong).length) slRenderCards();
   slShowResult(!!(d && d.ok), (d && d.message) || '');
 }
 
@@ -4450,7 +4561,7 @@ function switchView(name) {
   if (name === 'drivers') syncStickyHead('driver-table-wrap');
   if (name === 'benchmark') loadBenchmarkView();
   if (name === 'display') loadDisplayView();
-  if (name === 'tempclean') scanTempSizes();
+  if (name === 'tempclean') loadTempClean();
   if (name === 'shoplabel') loadShopLabelView();
   if (name === 'backup') loadBackupView();
   // A KEZDŐLAP a naplók-kártyát is tartalmazza (2026-09-18), ezért itt fut a letöltési
@@ -5216,6 +5327,7 @@ async function drvSysPick(other) {
   }
   api()?.js_log?.('INFO', '[UI] Driverek nézet: ' + (drvSys ? 'másik Windows ' + drvSys.root + ' (' + drvSys.label + ')' : 'ez a gép'));
   currentTargetPath = drvSys ? drvSys.root : '';
+  drvTab = 'all';      // másik Windowsnál nincs használat-adat, a kiválasztott fül magyarázat nélkül szűrne
   renderDrvSys();
   loadDrivers();
 }
@@ -5255,12 +5367,17 @@ function setDriversBusy(on, target) {
    ha igen, újratöltünk. */
 async function refreshDriversIfStale(task) {
   try {
-    if (driversStoreGen === null) return;   // még nincs (élő) lista, nincs mit frissíteni
+    // Törlés és visszaállítás után MINDIG újratöltünk, de csak itt, egyszer: 2026-12-28-ig ez a hely és
+    // az onTaskComplete is töltött, másik lemeznél két DISM futott egyszerre ugyanazon a lemezképen.
+    const force = task === 'delete' || task === 'restore';
+    if (!force && driversStoreGen === null) return;   // még nincs (élő) lista, nincs mit frissíteni
     const g = await api().driver_store_gen();
-    if (g === driversStoreGen) return;
+    if (!force && g === driversStoreGen) return;
     api()?.js_log?.('INFO', '[UI] A driver-lista elavult (DriverStore #' + driversStoreGen + ' -> #' + g
       + ', feladat: ' + (task || '?') + ') - újratöltés.');
     driversStoreGen = null;
+    // A duplikátum-panel találatai is a régi állapotot mutatnák (a saját törlése után magától újrakeres).
+    if (task !== 'dupclean') clearDupResults();
     loadDrivers();
   } catch (e) {
     api()?.js_log?.('WARN', '[UI] A driver-lista frissességének ellenőrzése nem sikerült: ' + e);
@@ -5273,6 +5390,7 @@ async function loadDrivers() {
     await api().load_drivers(currentTargetPath || null);   // a nézet választója dönt (drvSys)
   } catch (e) {
     setDriversBusy(false);
+    updateDeleteBtn();
     document.getElementById('driver-loading').style.display = 'none';
     document.getElementById('driver-status').innerHTML = '<span class="status-dot" style="background:var(--red)"></span> ❌ Hiba: ' + esc(String(e));
     toast('Driver lista betöltési hiba: ' + e, 'error');
@@ -5381,12 +5499,21 @@ function filterDrivers() {
 function togglePrinterFilter() {
   // Ha a felderítés még nem futott le (AutoFix-lábon szándékosan kimarad), a kattintás
   // maga kéri el: enélkül a bekapcsolt kapcsoló nem rejtene el semmit, ami néma hazugság.
-  if (printerInfs === null) loadPrinterDriverInfs(true);
-  const visible = new Set(getFilteredDriverIndices());
-  let dropped = 0;
-  selectedDrivers.forEach(i => { if (!visible.has(i)) { selectedDrivers.delete(i); dropped++; } });
+  if (printerInfs === null && document.getElementById('hide-printer-drivers').checked) loadPrinterDriverInfs(true);
+  dropHiddenPrinterSel();
   renderDriverTable();
   updateDeleteBtn();
+}
+/* CSAK a szűrő által elrejtett sorok kijelölése vész el (2026-12-28). Addig a felderítés vége az
+   EGÉSZ kijelölést törölte (a technikus 9-121 mp-nyi pipálása tűnt el), a kapcsoló pedig a másik
+   fülön vagy a keresésen kívül lévő sorokat is „elrejtett nyomtató-driver”-ként dobta el. */
+function dropHiddenPrinterSel() {
+  const hideEl = document.getElementById('hide-printer-drivers');
+  if (!hideEl || !hideEl.checked || !printerInfs || !printerInfs.size) return;
+  let dropped = 0;
+  [...selectedDrivers].forEach(i => {
+    if (printerInfs.has(((drivers[i] || {}).published || '').toLowerCase())) { selectedDrivers.delete(i); dropped++; }
+  });
   if (dropped) toast(dropped + ' elrejtett nyomtató-driver kijelölése törölve', 'info');
 }
 
@@ -5395,9 +5522,11 @@ function togglePrinterFilter() {
    (wu_core._collect_printer_protection + _is_printer_protected) - két külön logika előbb-
    utóbb eltérne, és a technikus itt törölne ki valamit, amit a fix megvédett volna. */
 let printerInfs = null;
+let printerInfsError = '';
 
 async function loadPrinterDriverInfs(force) {
   const lbl = document.getElementById('lbl-hide-printers');
+  printerInfsError = '';
   if (!drivers.length) { printerInfs = new Set(); return; }
   // AUTOFIX-LÁBON KIHAGYVA (hacsak nem a technikus kérte: `force`). A felderítés drága
   // (Get-Printer/Get-PrinterDriver a nyomtatósoron át; terepen 9-121 mp hívásonként), és
@@ -5417,19 +5546,23 @@ async function loadPrinterDriverInfs(force) {
   // lista nyomtató-halmaza az új listán azonos SZÁMÚ, de más csomagokat rejtene el.
   const forList = drivers;
   try {
-    const res = await api().get_printer_driver_infs(drivers);
+    const res = await api().get_printer_driver_infs(drivers, driversTarget || null);
     if (drivers !== forList) return;
+    // Az elbukott felderítés nem „nincs nyomtató-driver”: a catch-ág kimondja (3. elv).
+    if (res && res.error) throw new Error(res.error);
     printerInfs = new Set(((res && res.published) || []).map(p => (p || '').toLowerCase()));
-    // A kijelöléseket eldobjuk: egy elrejtett sor kijelölve maradva bekerülne a törlésbe,
-    // vagyis pont azt törölnénk, amit a szűrő megvédeni hivatott.
-    selectedDrivers.clear();
+    // Egy elrejtett sor kijelölve maradva bekerülne a törlésbe, vagyis pont azt törölnénk,
+    // amit a szűrő megvédeni hivatott.
+    dropHiddenPrinterSel();
     renderDriverTable();
     updateDeleteBtn();
   } catch (e) {
     if (drivers !== forList) return;
     // Fail-safe: nem rejtünk el semmit, és megmondjuk, miért.
     printerInfs = new Set();
-    toast('A nyomtató-driverek felderítése nem sikerült, a szűrő most nem rejt el semmit: ' + e, 'warning');
+    printerInfsError = String((e && e.message) || e);
+    renderDriverTable();
+    toast('A nyomtató-driverek felderítése nem sikerült, a szűrő most nem rejt el semmit: ' + printerInfsError, 'warning');
   } finally {
     if (lbl) lbl.classList.remove('toggle-busy');
   }
@@ -5528,6 +5661,15 @@ function renderDriverTable() {
     if (selectedDrivers.has(i)) tr.classList.add('selected');
     tbody.appendChild(tr);
   });
+  // MI REJT EL SOROKAT - a darabszám-jelvény és az üres táblázat szövege is ebből dolgozik.
+  const why = [];
+  if (drvSlotSel && driverMachine) why.push('a kiválasztott alkatrész');
+  if (driverFilterText) why.push('a keresés');
+  if (drvTab !== 'all' && driverUsage) why.push('a kiválasztott fül');
+  const hideEl = document.getElementById('hide-printer-drivers');
+  const prnHidden = (hideEl && hideEl.checked && printerInfs && printerInfs.size)
+    ? drivers.filter(d => printerInfs.has((d.published || '').toLowerCase())).length : 0;
+  if (prnHidden) why.push('a nyomtató-szűrő (' + prnHidden + ' db)');
   // ÜRES ALKATRÉSZ: egy kártya, amihez nincs harmadik féltől származó csomag (pl. a
   // processzor). Egy üres táblázat hibának látszana - kimondjuk, mivel működik.
   if (!indices.length && drvSlotSel && driverMachine) {
@@ -5542,21 +5684,23 @@ function renderDriverTable() {
       + (drvTab !== 'all' || driverFilterText ? ' ebben a nézetben (a fül vagy a keresés szűr)' : '')
       + '.' + (devs.length ? '<br>A gépben: ' + esc(devs.slice(0, 6).join(' · ')) : '') + '</td>';
     tbody.appendChild(tr);
+  } else if (!indices.length) {
+    // MINDEN MÁS ÜRES TÁBLÁZAT is megmondja, miért üres (2026-12-28).
+    const tr = document.createElement('tr');
+    tr.className = 'drv-empty';
+    tr.innerHTML = '<td colspan="4">' + (driversLoadError ? '❌ A driver-lista nem kérdezhető le: ' + esc(driversLoadError)
+      : !drivers.length ? '✓ Nincs harmadik féltől származó driver ezen a Windowson.'
+      : 'Nincs a szűrésnek megfelelő driver. A többit elrejti: ' + esc(why.join(', ')) + '.'
+        + (driverFilterText || drvTab !== 'all'
+           ? ' <button class="btn btn-sm" onclick="clearDriverFilters()">✕ Keresés és fül törlése</button>' : '')) + '</td>';
+    tbody.appendChild(tr);
   }
   const badge = document.getElementById('driver-count-badge');
   if (badge) {
     // A DARABSZÁM-JELVÉNY MONDJA KI, HA VALAMI ELREJT SOROKAT (2026-10-01 óta ez az egyetlen
     // hely: a használat-összegző sor normál állapotban rejtve). A nyomtató-szűrő is
     // beleszámít - különben "58 driver" állna fölötte, miközben 33 sor látszik.
-    const why = [];
-    if (drvSlotSel && driverMachine) why.push('a kiválasztott alkatrész');
-    if (driverFilterText) why.push('a keresés');
-    if (drvTab !== 'all') why.push('a kiválasztott fül');
-    const hideEl = document.getElementById('hide-printer-drivers');
-    const prnHidden = (hideEl && hideEl.checked && printerInfs && printerInfs.size)
-      ? drivers.filter(d => printerInfs.has((d.published || '').toLowerCase())).length : 0;
-    if (prnHidden) why.push('a nyomtató-szűrő (' + prnHidden + ' db)');
-    badge.textContent = (why.length && indices.length !== drivers.length)
+    badge.textContent = driversLoadError && !drivers.length ? 'nem kérdezhető le' : (why.length && indices.length !== drivers.length)
       ? indices.length + ' / ' + drivers.length + ' csomag'
       : drvCountText(drivers.length, drivers.filter(d => drvIsExtra(drvMachineInfo(d))).length);
     badge.title = why.length ? 'Látható: ' + indices.length + ' / ' + drivers.length + ' — a többit elrejti: ' + why.join(', ') : '';
@@ -5639,7 +5783,8 @@ function renderDriverUsageBar() {
   html += '<div class="hw-tab' + (drvTab === 'all' ? ' active' : '') + '" onclick="setDrvTab(\'all\')">'
     + '📦 Mind <span class="hw-tab-n">' + visible.length + '</span></div>';
   defs.forEach(t => {
-    if (!counts[t.key] && !t.always) return;
+    // A KIVÁLASZTOTT fül 0 elemmel is kint marad: eltűnve egy üres táblázat állna, magyarázat nélkül.
+    if (!counts[t.key] && !t.always && drvTab !== t.key) return;
     const m = USAGE_META[t.key];
     html += '<div class="hw-tab ' + t.cls + (drvTab === t.key ? ' active' : '')
       + '" title="' + esc(m.hint) + '" onclick="setDrvTab(\'' + t.key + '\')">'
@@ -5659,12 +5804,20 @@ function setDrvTab(t) {
   drvTab = t;
   renderDriverTable();
 }
+function clearDriverFilters() {
+  document.getElementById('driver-search').value = '';
+  driverFilterText = '';
+  setDrvTab('all');
+}
 /* Csak azt pipálja ki, amire semmi nem hivatkozik. NEM tiltás: a többi sor továbbra is
    kézzel bármikor kijelölhető - ez csak a leggyakoribb művelet egy gombra téve. */
 function selectUnusedDrivers() {
   if (!driverUsage) { toast('A használat-felderítés még nem végzett.', 'warning'); return; }
-  const idx = getFilteredDriverIndices().filter(i => drvUsageOf(drivers[i]) === 'unused');
+  // A fül ELŐTTI halmazból, mint a gomb láthatósága: a „Használatban” fülön állva a gomb azt
+  // állította, hogy nincs ilyen csomag. A kijelölt soroknak látszaniuk is kell.
+  const idx = getDriverIndicesBeforeTab().filter(i => drvUsageOf(drivers[i]) === 'unused');
   if (!idx.length) { toast('Nincs olyan csomag, amire semmi nem hivatkozik.', 'info'); return; }
+  if (drvTab !== 'all') drvTab = 'unused';
   selectedDrivers.clear();
   idx.forEach(i => selectedDrivers.add(i));
   renderDriverTable();
@@ -6327,7 +6480,8 @@ function updateSelectAllBtn() {
 }
 function updateDeleteBtn() {
   const btn = document.getElementById('btn-delete');
-  btn.disabled = selectedDrivers.size === 0;
+  btn.disabled = selectedDrivers.size === 0
+    || !!document.getElementById('drv-machine')?.classList.contains('drv-busy');   // betöltés alatt nem
   btn.textContent = selectedDrivers.size > 0 ? '🗑 Törlés (' + selectedDrivers.size + ' db)' : '🗑 Kijelöltek Törlése';
   const bks = document.getElementById('btn-backup-sel');
   bks.disabled = btn.disabled;
@@ -6354,23 +6508,45 @@ async function deleteSelected() {
     toast('Nincs érvényes driver kijelölve!', 'error');
     return;
   }
-  let msg = 'Biztosan törlöd a kiválasztott ' + names.length + ' drivert?'
-    + '\n\n💾 Előtte a program elmenti őket, és visszaállítási pontot készít — ha kellene, a '
-    + 'Mentés és Visszaállítás → „Kézi törlés előtt” mentésből visszarakhatod (nem induló gépre is).';
-  if (driversTarget) {
-    msg = '💽 OFFLINE MÓD: a(z) ' + driversTarget + ' meghajtón lévő Windowsból törölsz, NEM a futó gépből!\n\n' + msg;
+  // A név és a lemez együtt: a megerősítés alatt se változhasson meg, honnan törlünk.
+  const target = driversTarget;
+  let msg = 'Biztosan törlöd a kiválasztott ' + names.length + ' drivert?';
+  if (target) {
+    msg = '💽 MÁSIK WINDOWS: a(z) ' + target + ' meghajtóról törölsz, NEM a futó gépből!\n\n' + msg
+      + '\n\n💾 Előtte a program elmenti annak a Windowsnak az ÖSSZES gyári driverét ugyanarra a lemezre — ha kellene, a '
+      + 'Mentés és Visszaállítás → „Kézi törlés előtt” mentésből visszarakhatod. Visszaállítási pont másik Windowsra nem készíthető.';
+  } else {
+    msg += '\n\n💾 Előtte a program elmenti őket, és visszaállítási pontot készít — ha kellene, a '
+      + 'Mentés és Visszaállítás → „Kézi törlés előtt” mentésből visszarakhatod (nem induló gépre is).';
   }
   // HASZNÁLATBAN LÉVŐ CSOMAGOK NEVESÍTVE. Ez NEM tiltás és nem is szűrő (a CLAUDE.md
   // szabálya szerint minden drivert lehessen törölni) - de a technikusnak látnia kell,
   // MIT vesz el a géptől. Pont ez hiányzott a terepi ninja-esetnél: a távoli asztal
   // drivere úgy ment el, hogy semmi nem szólt róla.
   const sel = [...selectedDrivers].map(i => drivers[i]).filter(Boolean);
+  // Másik fülön / keresés előtt kijelölt sorok: a gomb száma tartalmazza őket, a képernyő nem.
+  const seen = new Set(getFilteredDriverIndices());
+  const unseen = [...selectedDrivers].filter(i => !seen.has(i)).map(i => drivers[i]).filter(Boolean);
+  if (unseen.length) {
+    msg += '\n\n👁️ ' + unseen.length + ' kijelölt driver most NEM látszik a listában (a fül, a keresés vagy az alkatrész elrejti):';
+    unseen.slice(0, 8).forEach(d => { msg += '\n   • ' + (d.original || d.published); });
+    if (unseen.length > 8) msg += '\n   • ... és további ' + (unseen.length - 8) + ' db';
+  }
+  // A „még nem tudjuk” nem „rendben” (3. elv).
+  if (!target && !driverUsage) {
+    msg += '\n\n❔ ' + (driverUsageError ? 'A használat-felderítés nem futott le' : 'A használat-felderítés még nem végzett')
+      + ', ezért nem látszik, melyik drivert használja most a gép.';
+  }
+  if (document.getElementById('hide-printer-drivers').checked && (printerInfs === null || printerInfsError)) {
+    msg += '\n\n🖨️ A nyomtató-driverek felismerése ' + (printerInfsError ? 'nem sikerült' : 'még nem végzett')
+      + ', ezért a kijelöltek között nyomtató-driver is lehet.';
+  }
   const act = sel.filter(d => drvUsageOf(d) === 'active');
   const sby = sel.filter(d => drvUsageOf(d) === 'standby');
   const idl = sel.filter(d => drvUsageOf(d) === 'idle');
   const prg = sel.filter(d => drvUsageOf(d) === 'program');
   if (act.length) {
-    msg += '\n\n🔴 EBBŐL ' + act.length + ' OLYAN, AMIT A GÉP MOST IS HASZNÁL:';
+    msg += '\n\n⚠️ EBBŐL ' + act.length + ' OLYAN, AMIT A GÉP MOST IS HASZNÁL:';
     act.slice(0, 8).forEach(d => {
       const e = drvUsageEntry(d);
       msg += '\n   • ' + (d.original || d.published) + (e && e.summary ? '  →  ' + e.summary : '');
@@ -6421,7 +6597,7 @@ async function deleteSelected() {
   if (!ok) return;
   try {
     // A lista lemeze is megy, és a törlés OTT fut (egy oemNN.inf szám lemezenként mást jelent).
-    await api().delete_drivers(names, false, driversTarget);   // (nevek, reboot, a lista lemeze)
+    await api().delete_drivers(names, false, target);   // (nevek, reboot, a lista lemeze)
   } catch (e) {
     toast('Hiba a törlés során: ' + e, 'error');
   }
@@ -6429,6 +6605,16 @@ async function deleteSelected() {
 
 /* ========== DRIVERSTORE DUPLIKÁTUM-TAKARÍTÁS ========== */
 let dupGroups = [];
+/* A régi találatok eltüntetése, ha közben változott a DriverStore: a listában már törölt csomagok
+   is ott állnának kipipálva. Futó keresésnél nem nyúlunk hozzá (az friss eredményt hoz). */
+function clearDupResults() {
+  const res = document.getElementById('dup-results');
+  if (!res || !res.innerHTML || document.getElementById('btn-dup-scan').disabled) return;
+  dupGroups = [];
+  res.innerHTML = '<div class="dup-note">A driverek közben megváltoztak — indíts új keresést.</div>';
+  ['btn-dup-all', 'btn-dup-delete', 'dup-count-badge'].forEach(id => { document.getElementById(id).style.display = 'none'; });
+  scheduleDrvFit();
+}
 async function scanDupDrivers() {
   document.getElementById('dup-loading').style.display = 'block';
   document.getElementById('dup-results').innerHTML = '';
@@ -6455,7 +6641,8 @@ function onDupDriversLoaded(data) {
   const badge = document.getElementById('dup-count-badge');
   if (data && data.error && data.error !== 'offline') toast('Duplikátum-keresés hiba: ' + data.error, 'error');
   if (!dupGroups.length) {
-    res.innerHTML = (data && data.error) ? '' : '<div style="color:var(--green);padding:8px 0">✅ Nincs duplikált driver-verzió a DriverStore-ban.</div>';
+    res.innerHTML = (data && data.error) ? '<div class="dup-note">❌ A keresés nem sikerült: ' + esc(data.error) + '</div>'
+      : '<div style="color:var(--green);padding:8px 0">✅ Nincs duplikált driver-verzió a DriverStore-ban.</div>';
     delBtn.style.display = 'none';
     document.getElementById('btn-dup-all').style.display = 'none';
     badge.style.display = 'none';
@@ -6473,7 +6660,12 @@ function onDupDriversLoaded(data) {
   // volt, hogy ezt SEMMI nem mondta ki: a technikus egy csoportot látott, benne egy
   // lakat-ikont, alatta egy letiltott törlés-gombot - ebből nem derül ki, hogy a program
   // szándékosan véd, nem pedig elromlott. Egy néma letiltott gomb hibának néz ki.
-  if (!(data.deletable || 0)) {
+  const unknown = !!data.active_unknown;
+  if (unknown) {
+    // Nem tudjuk, mi van használatban: azt NEM állíthatjuk, hogy egy eszköz használja őket (3. elv).
+    html += '<div class="dup-note">❔ <b>Most nem állapítható meg, melyik régi verziót használja még egy eszköz</b>, '
+      + 'ezért egyik sem törölhető. Indítsd újra a gépet, és keress újra.</div>';
+  } else if (!(data.deletable || 0)) {
     html += '<div style="border:1px solid var(--glass-border);border-left:3px solid var(--green);'
       + 'border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12px;color:var(--text2)">'
       + '🔒 <b>Nincs most törölhető régi verzió.</b> A lent felsorolt régi verziókat egy-egy '
@@ -6488,7 +6680,7 @@ function onDupDriversLoaded(data) {
       + g.dups.map(d =>
           '<div style="font-size:12px;display:flex;gap:8px;align-items:center;padding:2px 0">'
           + (d.active
-              ? '<span title="Ezt a verziót egy jelenlévő eszköz épp használja - nem törölhető">🔒</span><span style="opacity:.75">' + esc(d.published) + ' — v' + esc(d.version || '?') + ' <span style="color:var(--text3)">(HASZNÁLATBAN — védett, nem jelölhető ki)</span></span>'
+              ? '<span title="' + (unknown ? 'Nem ellenőrizhető, használja-e egy eszköz - most nem törölhető' : 'Ezt a verziót egy jelenlévő eszköz épp használja - nem törölhető') + '">🔒</span><span style="opacity:.75">' + esc(d.published) + ' — v' + esc(d.version || '?') + ' <span style="color:var(--text3)">' + (unknown ? '(nem ellenőrizhető, használja-e valami)' : '(HASZNÁLATBAN — védett, nem jelölhető ki)') + '</span></span>'
               : '<input type="checkbox" class="dup-check" data-pub="' + esc(d.published) + '" checked onchange="updateDupDeleteBtn()"><span>' + esc(d.published) + ' — v' + esc(d.version || '?') + ' <span style="color:var(--text3)">(régi verzió)</span></span>')
           + '</div>').join('')
       + '</div>';
@@ -6526,7 +6718,8 @@ async function deleteDupDrivers() {
   const names = [...document.querySelectorAll('.dup-check:checked')].map(c => c.dataset.pub);
   if (!names.length) return;
   const ok = await showConfirm('Driver-duplikátumok törlése',
-    names.length + ' db régi driver-verzió törlődik a DriverStore-ból.\n\nA legújabb verziók és a használatban lévő driverek megmaradnak. Folytatod?');
+    names.length + ' db régi driver-verzió törlődik a DriverStore-ból.\n\nA legújabb verziók és a használatban lévő driverek megmaradnak. '
+    + 'A törölt régi verziókról mentés nem készül. Folytatod?');
   if (ok !== true) return;
   try {
     await api().delete_duplicate_drivers(names);
@@ -9004,18 +9197,19 @@ async function clearBluetoothDevices() {
   }
 }
 
-/* ========== RENDSZER KARBANTARTÁS (2026-09-22) ==========
-   A kategória-kulcsok és az azonosítók párosítása EGY helyen - a törlés és a méret-kijelzés
-   is ebből dolgozik, így nem csúszhat szét. A kulcsok a Python oldal
-   (tempclean_core._temp_clean_category_defs + SPECIAL_CATEGORIES) kulcsai. */
+/* ========== RENDSZER KARBANTARTÁS (2026-12-28) ==========
+   A kulcsok a Python kategória-listájáé (app/tempclean_core.py: categories); minden sor elemei
+   ebből a kulcsból kapják az azonosítójukat (tc-/tci-/tcl-/tcs-/tcn-/tcw-). */
 const TC_KEYS = [
-  ['user_temp', 'tc-user-temp'], ['windows_temp', 'tc-windows-temp'], ['wu_cache', 'tc-wu-cache'],
-  ['browser_cache', 'tc-browser-cache'], ['thumbnail_cache', 'tc-thumbnail-cache'],
-  ['recycle_bin', 'tc-recycle-bin'], ['component_cleanup', 'tc-component-cleanup'],
-  ['delivery_opt', 'tc-delivery-opt'], ['wer', 'tc-wer'], ['shader_cache', 'tc-shader-cache'],
-  ['cbs_logs', 'tc-cbs-logs'], ['crash_dumps', 'tc-crash-dumps'], ['inet_cache', 'tc-inet-cache'],
+  'user_temp', 'windows_temp', 'wu_cache', 'recycle_bin', 'windows_old',
+  'component_cleanup', 'delivery_opt', 'shader_cache', 'thumbnail_cache', 'inet_cache',
+  'wer', 'crash_dumps', 'cbs_logs', 'browser_cache', 'browser_cookies',
 ];
+// Ezek minden belépéskor és minden takarítás után kikapcsolnak (explicit user decision, 2026-12-28:
+// *„alapbol sose legyne bepipalva"*): egy ottfelejtett pipa ne vihesse el a következő gép belépéseit.
+const TC_RISKY = ['windows_old', 'inet_cache', 'browser_cache', 'browser_cookies'];
 let tcSizes = null;
+const tcEl = (pre, key) => document.getElementById(pre + '-' + (pre === 'tc' ? key.replace(/_/g, '-') : key));
 
 function tcFmt(n) {
   if (n === null || n === undefined) return '—';
@@ -9025,86 +9219,137 @@ function tcFmt(n) {
   return (i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i];
 }
 
-function scanTempSizes() {
-  TC_KEYS.forEach(function (p) {
-    const el = document.getElementById('tcs-' + p[0]);
-    if (el) { el.textContent = '⏳'; el.className = 'tc-size'; }
-  });
+function loadTempClean() {
+  tcReset(true);
+  scanTempSizes();
+}
+
+function tcReset(riskyOnly) {
+  (riskyOnly ? TC_RISKY : TC_KEYS).forEach(k => { const cb = tcEl('tc', k); cb.checked = cb.defaultChecked; });
+  tcUpdateTotal();
+}
+
+async function scanTempSizes() {
   const b = document.getElementById('btn-tc-scan');
-  if (b) b.disabled = true;
-  api().scan_temp_sizes();
+  b.disabled = true;
+  b.textContent = '⏳ Mérés...';
+  try {
+    await api().scan_temp_sizes();       // a válasz a `tempclean_sizes` esemény
+  } catch (e) {
+    renderTempSizes({error: String(e)});
+  }
 }
 
 function renderTempSizes(d) {
-  tcSizes = d || {};
   const b = document.getElementById('btn-tc-scan');
-  if (b) b.disabled = false;
+  b.disabled = false;
+  b.textContent = '🔄 Méretek frissítése';
+  tcSizes = d || {};
   const s = tcSizes.sizes || {};
-  TC_KEYS.forEach(function (p) {
-    const el = document.getElementById('tcs-' + p[0]);
-    if (!el) return;
-    const v = s[p[0]];
-    if (p[0] === 'component_cleanup') {
-      el.textContent = 'futtatáskor derül ki';
-      el.className = 'tc-size dim';
-    } else if (!v || v.bytes === null || v.bytes === undefined) {
-      el.textContent = 'nem olvasható';
-      el.className = 'tc-size dim';
-    } else {
-      el.textContent = tcFmt(v.bytes) + (v.files ? ' · ' + v.files + (p[0] === 'recycle_bin' ? ' elem' : ' fájl') : '');
-      el.className = 'tc-size' + (v.bytes >= 500 * 1048576 ? ' big' : (v.bytes === 0 ? ' dim' : ''));
+  TC_KEYS.forEach(k => {
+    const el = tcEl('tcs', k), cnt = tcEl('tcn', k), v = s[k];
+    let text, cls = ' dim', sub = '';
+    if (k === 'component_cleanup') text = 'futás közben derül ki';
+    else if (v && v.missing) text = 'nincs ilyen';
+    else if (!v || v.bytes === null || v.bytes === undefined) text = 'nem mérhető';
+    else if (!v.bytes) text = v.partial ? 'nem mérhető' : 'üres';
+    else {
+      text = (v.partial ? 'min. ' : '') + tcFmt(v.bytes);
+      cls = v.bytes >= 1073741824 ? ' big' : '';
+      sub = v.apps && v.apps.length ? v.apps.join(', ')
+        : (v.files || 0).toLocaleString('hu-HU') + (k === 'recycle_bin' ? ' elem' : ' fájl');
     }
+    el.textContent = text;
+    el.className = 'tc-size' + cls;
+    cnt.textContent = sub;
   });
   tcUpdateTotal();
 }
 
 function tcUpdateTotal() {
-  const tot = document.getElementById('tc-total');
-  const dk = document.getElementById('tc-disk');
-  if (!tot || !dk) return;
-  if (!tcSizes || !tcSizes.sizes) { tot.textContent = '…'; dk.textContent = '…'; return; }
-  let sum = 0; let unknown = false;
-  TC_KEYS.forEach(function (p) {
-    const cb = document.getElementById(p[1]);
-    if (!cb || !cb.checked) return;
-    const v = tcSizes.sizes[p[0]];
-    if (!v || v.bytes === null || v.bytes === undefined) unknown = true;
-    else sum += v.bytes;
+  const s = (tcSizes && tcSizes.sizes) || {}, disk = (tcSizes && tcSizes.disk) || {};
+  const note = document.getElementById('tc-note'), extra = [];
+  let sum = 0, picked = 0;
+  TC_KEYS.forEach(k => {
+    const on = tcEl('tc', k).checked, v = s[k];
+    tcEl('tci', k).classList.toggle('on', on);
+    if (!on) return;
+    picked++;
+    if (v && v.bytes) sum += v.bytes;
+    if (tcSizes && !(v && v.missing) && (!v || v.bytes === null || v.bytes === undefined || v.partial)) extra.push(tcName(k));
   });
-  tot.textContent = 'kb. ' + tcFmt(sum) + (unknown ? ' + ismeretlen' : '');
-  const disk = tcSizes.disk || {};
-  dk.textContent = disk.free !== null && disk.free !== undefined
-    ? tcFmt(disk.free) + ' / ' + tcFmt(disk.total) : '—';
+  document.getElementById('tc-total').textContent = !tcSizes ? '…' : (sum ? 'kb. ' : '') + tcFmt(sum);
+  const used = disk.total ? disk.total - disk.free : 0, gain = Math.min(sum, used);
+  const pct = n => (disk.total ? n / disk.total * 100 : 0).toFixed(2) + '%';
+  document.getElementById('tc-bar-used').style.width = pct(used - gain);
+  document.getElementById('tc-bar-gain').style.width = pct(gain);
+  document.getElementById('tc-disk').innerHTML = !tcSizes ? '…' : !disk.total ? 'A szabad hely nem kérdezhető le.'
+    : '<span style="--c:#7d5bb8">foglalt ' + tcFmt(used - gain) + '</span><span style="--c:#66e6a0">felszabadul ' + tcFmt(gain)
+      + '</span><span style="--c:rgba(255,255,255,0.25)">szabad ' + tcFmt(disk.free) + ' / ' + tcFmt(disk.total) + '</span>';
+  const err = tcSizes && tcSizes.error;
+  note.className = 'tc-note' + (err ? ' bad' : '');
+  note.textContent = err ? '⚠️ A méretek nem mérhetők: ' + err + '. A takarítás ettől még működik.'
+    : !picked ? 'Nincs kijelölve semmi.'
+    : extra.length ? 'Ezen felül, amit előre nem lehet pontosan megmérni: ' + extra.join(', ') + '.' : '';
 }
 
+const tcName = k => tcEl('tcl', k).textContent.replace(/^\S+\s/, '');
+
 async function cleanTempFiles() {
-  const options = {};
-  TC_KEYS.forEach(function (p) {
-    const cb = document.getElementById(p[1]);
-    options[p[0]] = !!(cb && cb.checked);
+  const options = {}, picked = [], warns = [];
+  TC_KEYS.forEach(k => {
+    options[k] = !!tcEl('tc', k).checked;
+    if (!options[k]) return;
+    const v = tcSizes && tcSizes.sizes && tcSizes.sizes[k];
+    if (v && v.missing) return;
+    picked.push('• ' + tcName(k) + (v && v.bytes ? ' (' + tcFmt(v.bytes) + ')' : ''));
+    const w = tcEl('tcw', k);
+    if (w) warns.push(tcName(k) + '\n' + w.textContent);
   });
   if (!Object.values(options).some(v => v)) {
-    toast('⚠️ Válassz ki legalább egy kategóriát!', 'warning');
+    toast('⚠️ Válassz ki legalább egy sort!', 'warning');
     return;
   }
-  let msg = 'Biztosan törlöd a kiválasztott kategóriák tartalmát?';
-  if (options.recycle_bin) {
-    msg += '\n\n⚠️ FIGYELEM: a Lomtár ürítése is be van jelölve - az abban lévő fájlok utólag NEM állíthatók vissza!';
+  if (!picked.length) {
+    toast('A kijelöltek közül egyik sincs ezen a gépen.', 'warning');
+    return;
   }
-  if (options.browser_cache) {
-    msg += '\n\n🌐 Böngésző-gyorsítótár: érdemes előtte bezárni a böngészőket (a zárolt fájlok kimaradnak). Sütik, előzmények, jelszavak NEM törlődnek.';
+  const ok = await showConfirm('Takarítás', 'Véglegesen törlöm ezeket:\n\n' + picked.join('\n')
+    + (warns.length ? '\n\n' + warns.join('\n\n') : '') + '\n\nMehet?');
+  if (!ok) return;
+  try {
+    await api().clean_temp_files(options);
+  } catch (e) {
+    toast('Hiba a takarítás indításakor: ' + e, 'error');
   }
-  if (options.component_cleanup) {
-    msg += '\n\n🧩 A komponenstár-takarítás 5-20 percig is tarthat - a folyamat-ablakban látod, hogy dolgozik.';
+}
+
+async function repairSystemFiles() {
+  if (!await showConfirm('Windows-fájlok javítása', 'A Windows megkeresi és kijavítja a saját sérült fájljait (DISM, majd sfc).\n\n'
+    + '15-45 percig tart, internet kell hozzá. A személyes fájlokhoz, programokhoz és driverekhez nem nyúl.\n\nMehet?')) return;
+  sysRepairCall('repair_system_files');
+}
+function checkSystemDisk() { sysRepairCall('check_system_disk'); }
+function optimizeSystemDisk() { sysRepairCall('optimize_system_disk'); }
+async function sysRepairCall(method) {
+  try {
+    await api()[method]();
+  } catch (e) {
+    toast('Nem sikerült elindítani: ' + e, 'error');
   }
-  const ok = await showConfirm('Rendszer karbantartás', msg);
-  if (ok) {
-    try {
-      await api().clean_temp_files(options);
-    } catch (e) {
-      toast('Hiba a törlés során: ' + e, 'error');
-    }
-  }
+}
+
+/* A takarítás a futó program kicsomagolt fájljait is elviheti (a %TEMP%-ben vannak): ilyenkor a kész
+   ablak bezárása újraindítja a programot, mert a hiányzó részekkel később hibára futna. */
+let mpRestart = false;
+async function restartProgram() {
+  toast('🔄 A program újraindul...', 'success');
+  let r = null;
+  try {
+    r = await api().restart_app();
+  } catch (e) { /* a lenti üzenet mondja ki */ }
+  if (r && r.success) setTimeout(() => { api().exit_app(); }, 1500);
+  else toast('❌ Az újraindítás nem sikerült: zárd be a programot, és indítsd el újra.', 'error');
 }
 
 let mpFolder = '';      // a kész feladat eredmény-mappája (mentés), '' = nincs
@@ -9192,16 +9437,17 @@ async function rebindDrivers(skipConfirm = false) {
     'mentetlen munkád van.\n\nIndulhat?');
   if (!ok) return;
   const btn = document.getElementById('btn-rebind');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Újrakötés folyamatban...'; }
-  showProgressModal('Eszközök újrakötése a gyári driverekre', '');
+  if (btn) btn.disabled = true;
+  // A folyamat-ablakot a backend `task_start`-ja nyitja: ha egy másik feladat fut, csak egy
+  // figyelmeztetés jön, és egy előre megnyitott ablak örökre a képernyőn maradna (2026-12-28).
   try {
     /* auto_reboot=true: a hozzájárulás a fenti ablakban megvan, és a kör után a
-       billentyűzet/egér már nem biztos, hogy él - lásd rebind.py: _rebind_finish_reboot. */
+       billentyűzet/egér már nem biztos, hogy él - lásd rebind.py: _rebind_countdown. */
     await api().rescan_and_rebind_drivers(true);
   } catch (e) {
     toast('Újrakötési hiba: ' + e, 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '🔄 Eszközök újrakötése a gyári driverre (ha valami az alapdriveren ragadt)'; }
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -9235,6 +9481,8 @@ function showProgressModal(title, phase) {
   cancelBtn.textContent = '🛑 Folyamat Leállítása';
   document.getElementById('mp-stop-stress-btn').style.display = 'none';
   mpFolder = '';
+  mpRestart = false;
+  closeBtn.textContent = '✓ OK';
   document.getElementById('mp-folder-btn').style.display = 'none';
   
   document.getElementById('modal-progress').classList.add('active');
@@ -9585,6 +9833,9 @@ function onTaskComplete(data) {
   mpFolder = (data && data.folder) || '';
   document.getElementById('mp-folder-btn').style.display = mpFolder ? 'inline-flex' : 'none';
 
+  mpRestart = !!(data && data.restart);
+  if (mpRestart) document.getElementById('mp-close-btn').textContent = '🔄 Program újraindítása';
+  if (data && data.task === 'tempclean') tcReset(true);
   // Show close button, hide cancel button
   document.getElementById('mp-close-btn').style.display = 'inline-flex';
   document.getElementById('mp-cancel-btn').style.display = 'none';
@@ -9600,7 +9851,7 @@ function onTaskComplete(data) {
   
   mpDedup();
   // Refresh relevant views
-  if (data.task === 'delete' || data.task === 'restore') setTimeout(loadDrivers, 500);
+  // (A driver-listát a `task_complete` ága tölti újra: refreshDriversIfStale.)
   // A Mentés nézet méretei és automatikus mentés-listája is elavul (új mentés, törlés előtti mentés).
   if (['backup', 'restore', 'wim', 'delete'].includes(data.task) && currentView === 'backup') setTimeout(loadBackupView, 300);
   if (['disable_wu', 'enable_wu', 'restart_wu', 'disable_pause_wu', 'fix_win11_upgrade', 'pause_wu', 'resume_wu', 'wu_finish'].includes(data.task)) setTimeout(checkWuStatus, 500);
@@ -9645,6 +9896,7 @@ async function cancelTask() {
 function closeProgressModal() {
   document.getElementById('modal-progress').classList.remove('active');
   if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+  if (mpRestart) { mpRestart = false; restartProgram(); }
 }
 
 /* ========== CONFIRM MODAL ========== */

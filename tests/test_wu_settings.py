@@ -423,9 +423,7 @@ class TempCleanDefaultsTest(unittest.TestCase):
     def test_alapbol_bepipalt_kategoriak(self):
         import re
         from app import tempclean_core as tc
-        defs = [(k, d) for k, _l, _p, _s, d in tc._temp_clean_category_defs('C:')] + \
-               [(k, d) for k, _l, d in tc.SPECIAL_CATEGORIES]
-        on = {k for k, d in defs if d}
+        on = {c['key'] for c in tc.categories('C:') if c['default']}
         self.assertEqual(on, {'user_temp', 'windows_temp', 'wu_cache', 'recycle_bin'})
         html = open(os.path.join(os.path.dirname(__file__), '..', 'ui.html'), encoding='utf-8').read()
         checked = set(re.findall(r'<input type="checkbox" id="tc-([a-z-]+)" checked', html))
@@ -449,12 +447,12 @@ class TempCleanLongPathTest(unittest.TestCase):
                 with open('\\\\?\\' + os.path.join(deep, f'f{j}.mui'), 'w') as f:
                     f.write('x')
             self.assertGreater(len(os.path.join(deep, 'f0.mui')), 260)
-            self.assertEqual(tc.folder_size(base), (20, 20))
+            self.assertEqual(tc.folder_size(base), (20, 20, False))
             seen = []
             real = os.remove
             with mock.patch.object(tc.os, 'remove', side_effect=lambda p: (seen.append(p), real(p))[1]):
-                freed, removed, failed = tc._clean_folder_contents(base)
-            self.assertEqual((freed, removed, failed), (20, 20, 0))
+                r = tc.clean_target({'path': base, 'kind': 'contents'})
+            self.assertEqual((r['freed'], r['removed'], r['failed']), (20, 20, 0))
             self.assertTrue(seen and all(p.startswith('\\\\?\\') for p in seen))
             self.assertEqual(os.listdir(base), [])
         finally:
@@ -539,7 +537,8 @@ class Win11UpgradeTest(unittest.TestCase):
         self._make('$WINDOWS.~BT')
         run, cmds = self._leftover_run(deletes=False)
         logs = []
-        problems = wc.remove_upgrade_leftovers(run, logs.append, sys_drive=self.root)
+        with open(os.path.join(self.root, '$WINDOWS.~BT', 'Sources', 'install.esd')):    # zárolt fájl
+            problems = wc.remove_upgrade_leftovers(run, logs.append, sys_drive=self.root)
         self.assertEqual(len(problems), 1)
         self.assertNotIn('✅', ' '.join(logs))
         lists = [c for c in cmds if isinstance(c, list)]

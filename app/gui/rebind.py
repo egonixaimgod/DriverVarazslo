@@ -36,7 +36,7 @@ gyári drivert, mert az osztálya nem volt felsorolva (kimaradt pl. a videokárt
 kártyaolvasó is). Az ár, amit ezért cserébe kezelni kell: a kör az USB-vezérlőt és a
 HID-eszközöket is érinti, tehát a billentyűzet/egér a kör után halott lehet - ezért kéri a
 felület ELŐRE a hozzájárulást, és ezért indul újra a gép magától a végén
-(_rebind_finish_reboot).
+(_rebind_countdown).
 """
 import time
 import json
@@ -86,7 +86,7 @@ REBIND_SETTLE_SECONDS = 5
 # (`_emit_driver_health`) továbbra is felsorolja, ami alapdriveren maradt.
 REBIND_ONLY_WITH_PACKAGE = True
 
-# Visszaszámlálás a kör végi automatikus újraindításig (lásd _rebind_finish_reboot).
+# Visszaszámlálás a kör végi automatikus újraindításig (lásd _rebind_countdown).
 REBIND_REBOOT_GRACE_SECONDS = 10
 
 # MINDEN ÚJRAENUMERÁLHATÓ, KIVÉVE A TÁROLÓT ÉS A FIRMWARE-T (explicit user decision,
@@ -304,12 +304,22 @@ class GuiRebindMixin:
             # engedélyezés páros a megfelelője.
             logging.info(f"[REBIND] A /remove-device nem elérhető (rc={getattr(rem, 'returncode', '?')}) "
                          f"- letiltás/engedélyezés jön.")
+            # A verdikt a visszaolvasott állapot: a szkript 0-val végzett akkor is, ha a letiltás
+            # meg sem történt, vagy az eszköz LETILTVA maradt (2026-12-28).
             ps = (f"$id='{_ps_quote(pnp)}'; "
-                  "Disable-PnpDevice -InstanceId $id -Confirm:$false -EA SilentlyContinue; "
+                  "try { Disable-PnpDevice -InstanceId $id -Confirm:$false -EA Stop } catch { 'DVFAIL'; exit }; "
                   "Start-Sleep -Seconds 3; "
-                  "Enable-PnpDevice -InstanceId $id -Confirm:$false -EA SilentlyContinue")
+                  "foreach ($i in 1..2) { Enable-PnpDevice -InstanceId $id -Confirm:$false -EA SilentlyContinue; "
+                  "Start-Sleep -Seconds 1; "
+                  "$p = \"$((Get-PnpDevice -InstanceId $id -EA SilentlyContinue).Problem)\"; "
+                  "if ($p -notmatch 'DISABLED|^22$') { 'DVOK'; exit } }; 'DVOFF'")
             r2 = self._run(["powershell", "-NoProfile", "-Command", ps], timeout=300)
-            removed = getattr(r2, 'returncode', 1) == 0
+            r2_out = getattr(r2, 'stdout', '') or ''
+            removed = 'DVOK' in r2_out
+            if 'DVOFF' in r2_out:
+                logging.error(f"[REBIND] {dev_name} LETILTVA maradt [{pnp}].")
+                self.emit('task_progress', {'task': task_id, 'log':
+                          f'   ❌ {dev_name} LETILTVA maradt - engedélyezd az Eszközkezelőben (jobb klikk → Eszköz engedélyezése).'})
         if not verify:
             # KÖTEGELT MÓD: a felderítés + ellenőrzés a KÖR VÉGÉN, egyszer fut le mindenkire
             # (lásd `_rebind_sweep`). Itt csak annyit mondunk, hogy a csomópont eltűnt-e.
@@ -679,14 +689,17 @@ class GuiRebindMixin:
             try:
                 fixed, failed, pending = self._rebind_sweep(task)
                 if not fixed and not failed and not pending:
-                    self.emit('task_progress', {'task': task, 'log': 'Ha valamelyik eszköz mégis rosszul működik, ahhoz a gépen NINCS gyári driver - a "Driver Keresés és Telepítés" menüben kerestethetsz hozzá.'})
-                    self.emit('task_complete', {'task': task, 'status': 'Nincs javítanivaló'})
+                    if self._cancel_flag:
+                        self.emit('task_complete', {'task': task, 'status': '❗ Megszakítva - egy eszközhöz sem nyúltunk'})
+                        return
+                    self.emit('task_progress', {'task': task, 'log': 'Ha valamelyik eszköz mégis rosszul működik, ahhoz a gépen NINCS gyári driver - a "Driver Keresés és Telepítés" menüben kereshetsz hozzá.'})
+                    self.emit('task_complete', {'task': task, 'status': '✅ Nincs javítanivaló'})
                     return
 
                 self.emit('task_progress', {'task': task, 'log': f'\n📊 Kész: {fixed} eszköz azonnal visszakötve.'})
                 if failed:
                     self.emit('task_progress', {'task': task, 'log': f'⚠️ {len(failed)} eszközt nem sikerült: {", ".join(failed[:6])}'})
-                    self.emit('task_progress', {'task': task, 'log': '👉 Ezekhez a gyártó letöltőoldaláról telepíts drivert kézzel.'})
+                    self.emit('task_progress', {'task': task, 'log': '👉 Ezek a Windows alapdriverén maradnak, működnek tovább. Ha valamelyik rosszul megy, keress hozzá drivert a "Driver Keresés és Telepítés" menüben.'})
                 if pending:
                     # EZT KI KELL MONDANI ÉS FEL KELL AJÁNLANI: a csomópontok már NINCSENEK
                     # meg, tehát ezek az eszközök AZ ÚJRAINDÍTÁSIG nem működnek. Enélkül a
@@ -694,20 +707,32 @@ class GuiRebindMixin:
                     # Build 273-as futásban megtörtént.
                     self.emit('task_progress', {'task': task, 'log': f'\n🔄 {len(pending)} eszköz ÚJRAINDÍTÁST igényel: {", ".join(pending[:6])}'})
                     self.emit('task_progress', {'task': task, 'log': '❗ FONTOS: ezek az eszközök az újraindításig NEM működnek - a Windows ekkor deríti fel őket újra, és ekkor kapják meg a gyári drivert. Pontosan ez történik akkor is, amikor kihúzod és visszadugod a lemezt.'})
-                self.emit('task_complete', {'task': task,
-                                            'status': f'✅ {fixed} azonnal javítva' + (f', {len(pending)} újraindítás után' if pending else ''),
-                                            'need_reboot': bool(pending)})
-                if pending:
-                    time.sleep(1)
-                    self._rebind_finish_reboot(task, auto_reboot)
+                parts = [f'{n} {k}' for n, k in ((fixed, 'azonnal javítva'), (len(pending), 'újraindítás után kész'),
+                                                 (len(failed), 'nem sikerült')) if n]
+                head = ('❗ Megszakítva' if self._cancel_flag else '❌ Nem sikerült' if not fixed and not pending
+                        else '⚠️ Részben kész' if failed else '✅ Kész')
+                # A VISSZASZÁMLÁLÁS A LEZÁRÁS ELŐTT fut (2026-12-28): a `task_complete` után a
+                # felületen nincs Mégse gomb, tehát az újraindítást nem lehetett megállítani, és a
+                # „lista elavult” ellenőrzés a leállás közben indított volna egy DISM-et.
+                reboot = bool(pending) and auto_reboot and self._rebind_countdown(task)
+                if pending and not reboot:
+                    head = '❗ ÚJRAINDÍTÁS KELL'
+                self.emit('task_complete', {'task': task, 'status': f"{head}: {', '.join(parts)}"
+                                            + (' - a gép most újraindul' if reboot else ''),
+                                            'success': fixed, 'fail': len(failed),
+                                            'need_reboot': bool(pending), 'reboot': reboot})
+                if reboot:
+                    self._rebind_reboot(task)
+                elif pending and not auto_reboot:
+                    self.emit('ask_reboot', None)
             except Exception as e:
                 logging.error(f"[REBIND] Hiba a kézi újrakötésben: {e}", exc_info=True)
                 self.emit('task_error', {'task': task, 'error': str(e)})
 
         self._safe_thread('rebind', worker)
 
-    def _rebind_finish_reboot(self, task, auto_reboot):
-        """A sweep utáni újraindítás.
+    def _rebind_countdown(self, task):
+        """A sweep utáni újraindítás visszaszámlálása. Igaz = mehet, hamis = megszakították.
 
         MIÉRT NEM ELÉG ITT A "Szeretnéd újraindítani?" KÉRDÉS (2026-08-25): amióta a kör
         minden alapdriveres eszközre kiterjed, a jelöltek közt ott van az USB-állomásvezérlő
@@ -715,11 +740,7 @@ class GuiRebindMixin:
         HALOTT az újraindításig. A régi folyamat pont ekkor kérdezett rá egy gombos ablakkal,
         amire a technikus már nem tudott volna kattintani. A hozzájárulást ezért a felület
         ELŐRE kéri (lásd ui.html: rebindDrivers), itt már csak visszaszámolunk és megyünk.
-
-        Ha a hívó mégis interaktív módot kért (auto_reboot=False), marad a régi kérdés."""
-        if not auto_reboot:
-            self.emit('ask_reboot', None)
-            return
+        Interaktív módban (auto_reboot=False) a hívó a régi kérdést teszi fel."""
         logging.warning("[REBIND] Automatikus újraindítás: a kör beviteli eszközöket is "
                         "érinthetett, kézi megerősítésre nem lehet számítani.")
         self.emit('task_progress', {'task': task, 'log': f'\n🔄 A gép {REBIND_REBOOT_GRACE_SECONDS} másodperc múlva ÚJRAINDUL, hogy a Windows felderítse az eszközöket.'})
@@ -727,9 +748,22 @@ class GuiRebindMixin:
             if self._cancel_flag:
                 self.emit('task_progress', {'task': task, 'log': '⏹️ Megszakítva - az újraindítás elmarad. FONTOS: az érintett eszközök addig NEM működnek, amíg kézzel újra nem indítod a gépet!'})
                 logging.warning("[REBIND] Az automatikus újraindítást a felhasználó megszakította.")
-                return
+                return False
             if left % 5 == 0 or left <= 3:
                 self.emit('task_progress', {'task': task, 'log': f'   {left}...'})
-            time.sleep(1)
+            try:
+                time.sleep(1)
+            except KeyboardInterrupt:        # CLI: a Ctrl+C is Mégse, és a figyelmeztetés kell
+                self._cancel_flag = True
+        return True
+
+    def _rebind_reboot(self, task):
         logging.warning("[REBIND] Újraindítás: shutdown /r /t 0 /f")
-        self._run(['shutdown', '/r', '/t', '0', '/f'])
+        res = self._run(['shutdown', '/r', '/t', '0', '/f'], ok_codes=(0, 1115, 1190))
+        if getattr(res, 'returncode', 0) not in (0, 1115, 1190):
+            # Az eszközök az újraindításig nem működnek - ezt nem szabad elhallgatni.
+            logging.error(f"[REBIND] A gép NEM indult újra (shutdown kód: {res.returncode}).")
+            self.emit('task_progress', {'task': task, 'log':
+                      f'❌ A gép NEM indult újra (kód: {res.returncode}). Indítsd újra KÉZZEL, addig az eltávolított eszközök nem működnek!'})
+            self.emit('toast', {'type': 'error', 'message':
+                      '❌ Az automatikus újraindítás nem sikerült - indítsd újra a gépet kézzel!'})

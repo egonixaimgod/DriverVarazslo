@@ -3081,7 +3081,7 @@ def _collect_printer_protection(run_fn, drivers=None, node_fn=None):
     return protected_infs, printing_vendors
 
 
-def collect_printer_packages(run_fn, drivers):
+def collect_printer_packages(run_fn, drivers, target_os_path=None):
     """MELYIK CSOMAG NYOMTATÓ-DRIVER EZEN A GÉPEN -> a published nevek kisbetűs halmaza.
 
     EZ AZ EGYETLEN FORRÁS, ÉS EZ A LÉNYEGE (2026-09-17, explicit user decision: *"az 1
@@ -3108,8 +3108,13 @@ def collect_printer_packages(run_fn, drivers):
     ugyanabban a pillanatban, ugyanarra a csomaglistára kérdezi (terep, Dell Latitude 7490:
     két párhuzamos, egyenként 55-67 mp-es felderítés). Az azonos futtatóval és azonos
     csomaglistával érkező hívás megvárja az elsőt, és PRINTER_MEMO_TTL mp-ig annak
-    eredményét kapja. A fix törlő lába külön folyamat, mindig frissen kérdez."""
-    key = (run_fn, tuple(sorted(((d.get('published') or '').strip().lower(),
+    eredményét kapja. A fix törlő lába külön folyamat, mindig frissen kérdez.
+
+    `target_os_path` (2026-12-28): egy MÁSIK, nem futó Windows lemeze. Az `oemNN.inf` szám
+    lemezenként mást jelent, ezért ott annak a Windowsnak az INF-jeit olvassuk, és a futó gép
+    nyomtatói nem számítanak (addig a futó gép INF-jeiből dőlt el, mi tűnik el a másik lemez
+    listájáról - akár az a driver is, amit épp törölni kellett volna)."""
+    key = (run_fn, (target_os_path or '').lower(), tuple(sorted(((d.get('published') or '').strip().lower(),
                                  (d.get('original') or '').strip().lower(), d.get('class', ''))
                                 for d in drivers or [])))
     with _PRINTER_MEMO_LOCK:
@@ -3118,7 +3123,8 @@ def collect_printer_packages(run_fn, drivers):
             logging.info(f"[PRINTER] {len(hit[1])} nyomtató-csomag (az előző, {time.monotonic() - hit[0]:.0f} mp-es "
                          f"felderítés eredménye, ugyanarra a {len(drivers or [])} csomagra).")
             return set(hit[1])
-        out = _collect_printer_packages_uncached(run_fn, drivers)
+        out = (_offline_printer_packages(drivers, target_os_path) if target_os_path
+               else _collect_printer_packages_uncached(run_fn, drivers))
         _PRINTER_MEMO.clear()
         _PRINTER_MEMO[key] = (time.monotonic(), frozenset(out))
         return out
@@ -3127,6 +3133,19 @@ def collect_printer_packages(run_fn, drivers):
 PRINTER_MEMO_TTL = 120
 _PRINTER_MEMO = {}
 _PRINTER_MEMO_LOCK = threading.Lock()
+
+
+def _offline_printer_packages(drivers, target_os_path):
+    """Egy másik lemezen lévő Windows nyomtató-csomagjai: a DISM osztálya + a SAJÁT INF-jei."""
+    inf_dir = os.path.join(target_os_path, 'Windows', 'INF')
+    if not os.path.isdir(inf_dir):
+        raise OSError(f'a(z) {inf_dir} mappa nem olvasható')
+    out = {(d.get('published') or '').strip().lower() for d in drivers or []
+           if d.get('class', '') in AUTOFIX_PRINTER_SKIP_CLASSES}
+    out |= set(identify_printer_packages(drivers, inf_dir=inf_dir))
+    out.discard('')
+    logging.info(f"[PRINTER] {len(out)} nyomtató-csomag a(z) {len(drivers or [])} csomagból ({target_os_path}).")
+    return out
 
 
 def _collect_printer_packages_uncached(run_fn, drivers):

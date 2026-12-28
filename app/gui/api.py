@@ -21,6 +21,7 @@ from app.gui.bcd import GuiBcdMixin
 from app.gui.ghost import GuiGhostMixin
 from app.gui.bluetooth import GuiBluetoothMixin
 from app.gui.tempclean import GuiTempCleanMixin
+from app.gui.sysrepair import GuiSysRepairMixin
 from app.gui.hwscan import GuiHwScanMixin
 from app.gui.wu import GuiWuMixin
 from app.gui.autofix import GuiAutofixMixin
@@ -43,7 +44,8 @@ from app.gui.powerplan import GuiPowerPlanMixin
 class DriverToolApi(GuiBaseMixin, GuiUpdaterMixin, GuiStressMixin,
                     GuiStressAutomationMixin, GuiRamTestMixin, GuiToolsInstallMixin,
                     GuiDriversMixin, GuiDupDriversMixin,
-                    GuiBcdMixin, GuiGhostMixin, GuiBluetoothMixin, GuiTempCleanMixin, GuiHwScanMixin,
+                    GuiBcdMixin, GuiGhostMixin, GuiBluetoothMixin, GuiTempCleanMixin, GuiSysRepairMixin,
+                    GuiHwScanMixin,
                     GuiWuMixin, GuiAutofixMixin, GuiBackupMixin, GuiBitlockerMixin,
                     GuiReportMixin, GuiStorePrintMixin, GuiBlockScriptMixin,
                     GuiLogsMixin, GuiWinActMixin, GuiCliModeMixin,

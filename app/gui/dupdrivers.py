@@ -14,12 +14,20 @@ class GuiDupDriversMixin:
     def list_duplicate_drivers(self):
         """Duplikátum-csoportok összegyűjtése háttérszálon; eredmény a
         'dup_drivers_loaded' eventben (a csoportosítás és a biztonsági szabályok:
-        dupdrivers_core.build_duplicate_groups)."""
-        logging.info("[API] list_duplicate_drivers()")
+        dupdrivers_core.build_duplicate_groups). Csak a LEGUTÓBBI kérés eredménye megy ki:
+        egy törlés utáni frissítés és egy kézi keresés egyszerre is futhat (2026-12-28)."""
+        self._dup_gen = gen = getattr(self, '_dup_gen', 0) + 1
+        logging.info(f"[API] list_duplicate_drivers() - #{gen}")
         if self.target_os_path:
             self.emit('toast', {'message': '❌ A duplikátum-takarítás csak Élő rendszeren működik!', 'type': 'error'})
             self.emit('dup_drivers_loaded', {'groups': [], 'error': 'offline'})
             return
+
+        def send(payload):
+            if gen == self._dup_gen:
+                self.emit('dup_drivers_loaded', payload)
+            else:
+                logging.info(f"[DUPDRV] A #{gen} keresés elavult (azóta: #{self._dup_gen}) - nem jelenik meg.")
 
         def worker():
             try:
@@ -27,8 +35,7 @@ class GuiDupDriversMixin:
                 drivers = self._get_third_party_drivers(why)
                 if why and not drivers:
                     # Egy elbukott lista nem "nincs duplikátum" (3. elv).
-                    self.emit('dup_drivers_loaded', {'groups': [], 'error':
-                              f'A driver-lista nem kérdezhető le: {why[0]}'})
+                    send({'groups': [], 'error': f'A driver-lista nem kérdezhető le: {why[0]}'})
                     return
                 active_infs = dupdrivers_core.get_active_published_infs(self._run)
                 result, deletable = dupdrivers_core.build_duplicate_groups(drivers, active_infs)
@@ -36,11 +43,14 @@ class GuiDupDriversMixin:
                 # vissza, márpedig a naplóban (és a képernyőn) meg kell nevezni, MI tűnt el
                 # - egy oemNN szám semmitmondó és újratelepítéskor átszámozódik. A listát a
                 # felület úgyis mindig frissíti törlés előtt, tehát nem avulhat el észrevétlen.
-                self._dup_last_groups = result
-                self.emit('dup_drivers_loaded', {'groups': result, 'deletable': deletable})
+                if gen == self._dup_gen:
+                    self._dup_last_groups = result
+                # `active_unknown`: nem tudjuk, mi van használatban, ezért minden zárolt. A
+                # képernyő ilyenkor nem állíthatja, hogy egy eszköz használja őket (3. elv).
+                send({'groups': result, 'deletable': deletable, 'active_unknown': active_infs is None})
             except Exception as e:
                 logging.error(f"[DUPDRV] Listázási hiba: {e}", exc_info=True)
-                self.emit('dup_drivers_loaded', {'groups': [], 'error': str(e)})
+                send({'groups': [], 'error': str(e)})
 
         # Read-only listázás - a load_drivers mintájára nem foglalja a _task_busy-t.
         threading.Thread(target=worker, daemon=True, name="dup-list").start()
@@ -72,8 +82,13 @@ class GuiDupDriversMixin:
                 details=dupdrivers_core.duplicate_delete_details(
                     getattr(self, '_dup_last_groups', None)),
                 keeps=dupdrivers_core.duplicate_keeps(getattr(self, '_dup_last_groups', None)))
-            msg = f'Kész! Törölve: {ok}, Sikertelen: {fail}' + (f', Kihagyva: {skipped}' if skipped else '')
-            self.emit('task_complete', {'task': 'dupclean', 'status': msg})
+            left = len(names) - ok - fail - skipped
+            parts = [f'törölve: {ok}'] + [f'{n} {k}' for n, k in (
+                (fail, 'sikertelen'), (skipped, 'kihagyva (használatban)'), (left, 'nem került sorra')) if n]
+            head = '❗ Megszakítva' if self._check_cancel() else '⚠️ Nem ment minden' if fail else '✅ Kész'
+            logging.info(f"[DUPDRV] Kézi takarítás vége: {head} - {', '.join(parts)}")
+            self.emit('task_complete', {'task': 'dupclean', 'status': f"{head} - {', '.join(parts)}",
+                                        'success': ok, 'fail': fail})
             # Friss listák: a duplikátum-nézet és a fő driver-lista is változott.
             self.list_duplicate_drivers()
 

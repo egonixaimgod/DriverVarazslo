@@ -338,3 +338,25 @@ A `read_inf_facts` egy nem olvasható publikált INF-re üres tényeket adott, a
 **2. A régi verzió útja:** 15:47 a fix törölte az `intcdaud.inf` 2018-as és 2023-as csomagját is. 16:03:17 a katalógus-kör újra feltette a 10.26.0.4-et (2018-11-20; `INTELAUDIO\FUNC_01&VEN_8086&DEV_2815…` és ugyanaz a kodek a `HDAUDIO\` buszon), 16:04:16 az Intel grafika csomagja hozta a 11.2.0.12-t (2023-05-18). A záráskor az eszköz már nem volt jelen („Nincs bedugva: oem65.inf”), a takarítás `/force`-szal is 3758096957-et kapott („Legalább egy olyan eszköz van telepítve jelenleg, amely a megadott INF fájlt használja”). A szellemeszköz-törlés a fix elején fut (15:44), ez pedig közben keletkezett, ezért maradt meg két egymás utáni fix után is.
 
 **Amit nem tudunk:** hogy a 11.2-es INF mindkét azonosítót megnevezi-e. A telepítő-szűkítés szerint a gépre illett (7/13 INF között volt), de magát az INF-et nem láttuk, a Dell pedig már nincs meg. Ha nem nevezi meg, a régi csomag ezután is bent marad, és a képernyő ezt az okot írja ki. Ez szándékos: az eszköz visszatérésekor (pl. HDMI-csatlakozás) csak a régi driver lenne jó hozzá.
+
+## 2026-12-28: a Driverek kezelése nézet átnézése (Build 481 után)
+
+Explicit user decision: *„akkor nezzuk at a driverek kezelése menüpontot is ugyanigy”*, *„ugyan ezek ervenyesek mint az elozonel”* (szabad kéz a hibákhoz, kis ráncfelvarrás mehet). Terepi napló ehhez nem volt: a hibák kódolvasásból jönnek, mindegyikhez teszt van, ami a régi kódon elbukik (`tests/test_drivers_1228.py`: 35-ből 34 bukik a Build 481-en; `tests/drivers_view_harness.js`: 20 hiba).
+
+**A súlyosabbak:**
+- **Másik Windows listája, rossz gép nyomtatói.** A „Nyomtató-driverek elrejtése” a `C:\Windows\INF\oemNN.inf` fájlokból és a FUTÓ gép spoolerjéből döntött akkor is, ha a lista a `D:\` Windowsáé volt. Az `oemNN` szám ott más drivert jelent: elrejthetett egy hálókártyát, és kint hagyhatott egy nyomtatót. Most annak a lemeznek az INF-jei döntenek; ha a mappa nem olvasható, a képernyő kimondja, és semmit nem rejt el.
+- **CLI-duplikátumok: soha nem ajánlott fel semmit.** A `_dupdrivers_flow` olyan kulcsokat olvasott (`deletable` a csoportban), amiket a mag nem ad. Mindig „nincs mit törölni” jött, hiba nélkül.
+- **A törlés „Kész!”-t írt bukott törlésre is**, és a CLI a „Sikertelen: 0” szövegre pirosat mutatott. Most a záró sor csak a nem nulla számokat sorolja (törölve / nem sikerült / használatban maradt / nem került sorra), a fejléc ezekből jön.
+- **A siker nem volt visszaolvasva.** Ha a pnputil sikert jelent, de az `INF\oemNN.inf` megmarad (és nem 3010), a program lekéri a csomaglistát, és ami benne van, az bukás. A 3010 külön szám: „az újraindításkor fejeződik be”.
+- **`0xC0000142` (a Windows nem indít új folyamatot):** a Build 218 óta ismert csapda, a kézi törlésből kimaradt. Most megáll és kimondja.
+- **Bukott mentés is elvitte a legrégebbi mentést** (`prune_manual_backups` a mentés előtt futott). Most csak sikeres mentés után.
+- **Az újrakötés visszaszámlálása alatt a Mégse nem működött:** a `task_complete` a visszaszámlálás ELŐTT jött, a feladat a felület szerint már véget ért. Most a visszaszámlálás a feladaton belül fut (`_rebind_countdown`), és ha a `shutdown` nem indul el, azt kiírja. A Windows 10 1903 előtti Disable/Enable tartalék 0 kóddal akkor is „siker” volt, ha az eszköz letiltva maradt: most visszaolvassa.
+- **Szellemeszközök:** a bukott darabok nem látszottak („✅ befejeződött”), a Mégse egy beragadt eszköznél 60 mp-ig nem hatott, és a driver-lista használat-oszlopa a törlés után régi maradt.
+- **DISM időkorlát nélkül:** egy beragadt DISM mellett a lista örökre „betöltés” maradt. Most 600 mp (másik Windowsnál 900), és az ok a képernyőn van. Hibakóddal, de részleges listával érkező válasz a naplóban WARNING.
+- **Gép-térkép:** a hibás eszközök száma csak az alkatrész első 8 eszközéből jött, a kilencedik hibája eltűnt.
+
+**A nézet JS-e:** az alkatrész-doboz szürkítése nem létező osztályra (`.mm-map`) szólt; törlés után kétszer töltött újra; a „Kijelöltek mentése” (`/export-driver`, csak olvas) is elavulttá tette a listát, és elvitte a kijelölést; a duplikátum-panel törlés után a régi eredményt mutatta, és két gyors keresésnél a régebbi felülírhatta az újat; a kiválasztott fül 0 találatnál eltűnt, a szűrő viszont maradt; üres táblázat ok nélkül (most kiírja, mi rejti el a sorokat, egy „Keresés és fül törlése” gombbal); a megerősítő nem szólt a kijelölt, de épp nem látszó sorokról; a pipa mellett minden sorban egy levágott „…” állt (keskeny oszlop + `text-overflow`).
+
+**A törlés köre NEM változott:** semmilyen új szűrő, zár vagy kihagyás nincs (1. elv). Három egymás utáni beragadásnál a program szól, hogy újraindítás után gyorsabb, de a törlés megy tovább.
+
+**Ami NINCS mérve:** valódi törlés 3010-zel, offline DISM-törlés visszaolvasása, a szellemeszköz-szkript megszakítása és az újrakötés visszaszámlálása valódi gépen, WinPE.

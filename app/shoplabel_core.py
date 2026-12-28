@@ -41,6 +41,7 @@ Ez a modul nem hív subprocesst magától; a Word/nyomtató-lekérdezés a hív�
 import io
 import re
 import json
+import time
 import zipfile
 import logging
 from app.common import _ps_quote
@@ -141,7 +142,9 @@ _TR_RE = re.compile(r'<w:tr[ >].*?</w:tr>', re.S)
 _TC_RE = re.compile(r'<w:tc>.*?</w:tc>', re.S)
 # XML 1.0-ban tiltott vezérlőkarakterek (a TAB/LF/CR kivételével) - egy bemásolt szövegben
 # előfordulhatnak, és egyetlen ilyen karakter olvashatatlanná tenné a docx-et a Word számára.
-_XML_BAD = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]')
+_XML_BAD = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+# Tisztán számból álló ár: `140000`, `140 000 Ft`, `140.000,-`, `140 000 Ft.-` (JS-párja: slPriceNum).
+_PRICE_RE = re.compile(r'([\d\s. ]+?)\s*(?:ft|huf)?\s*(?:[.,]?-)?\.?', re.I)
 
 
 def fields_for(kind):
@@ -202,7 +205,7 @@ def format_price(value):
     Ha a beírt szöveg nem tisztán szám (pl. "Érdeklődjön!"), VÁLTOZATLANUL hagyjuk -
     a technikus szándékát nem írjuk felül."""
     s = str(value or '').strip()
-    m = re.fullmatch(r'([\d\s. ]+?)\s*(?:ft|huf|,-)?\.?', s, re.I)
+    m = _PRICE_RE.fullmatch(s)
     if not m:
         return s
     digits = re.sub(r'\D', '', m.group(1))
@@ -214,7 +217,7 @@ def format_price(value):
 def price_number(value):
     """A beírt ár számként (`140 000 Ft` -> 140000), vagy None, ha nem tisztán szám."""
     s = str(value or '').strip()
-    m = re.fullmatch(r'([\d\s. ]+?)\s*(?:ft|huf|,-)?\.?', s, re.I)
+    m = _PRICE_RE.fullmatch(s)
     if not m:
         return None
     digits = re.sub(r'\D', '', m.group(1))
@@ -227,7 +230,9 @@ def sale_percent(old, new):
     o, n = price_number(old), price_number(new)
     if not o or n is None or n >= o:
         return None
-    return int(round((o - n) * 100.0 / o))
+    # Fél felfelé, ahogy az előnézet (JS Math.round) számol: a Python `round` a 12,5-öt 12-re
+    # kerekítette, a képernyőn 13% állt, a papíron 12% (2026-12-28).
+    return int((o - n) * 100.0 / o + 0.5)
 
 
 # AKCIÓS ÁR (2026-10-08, explicit user decision: *"az ár alatt legyen egy pipa ... ha
@@ -687,10 +692,14 @@ def validate_machines(machines):
 
 
 # ---------------------------------------------------------------- nyomtatók
+# Az elbukott lekérdezés `ERR|` sort ad: némán elnyelve üres kimenet + 0-s kód jött, és a felület
+# „Nincs hozzáadott nyomtató”-t írt (2026-12-28, mérve egy nem létező osztállyal).
 PRINTERS_PS = (
-    "$ErrorActionPreference='SilentlyContinue'; "
-    "@(Get-CimInstance Win32_Printer | Select-Object Name,Default,WorkOffline) | ConvertTo-Json -Compress"
+    "try { $ErrorActionPreference='Stop'; "
+    "@(Get-CimInstance Win32_Printer | Select-Object Name,Default,WorkOffline,PrinterState) | ConvertTo-Json -Compress "
+    "} catch { 'ERR|' + $_.Exception.Message }"
 )
+PRINTER_STATE_REMOVING = 0x4      # PRINTER_STATUS_PENDING_DELETION
 
 
 def list_printers(run):
@@ -700,6 +709,9 @@ def list_printers(run):
     res = run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', PRINTERS_PS],
               timeout=60)
     out = (getattr(res, 'stdout', '') or '').strip()
+    if out.startswith('ERR|'):
+        logging.warning(f"[BOLTI-TABLA] A nyomtatók lekérdezése elbukott: {out[4:300]}")
+        return None
     try:
         data = json.loads(out) if out else []
     except ValueError:
@@ -708,14 +720,94 @@ def list_printers(run):
     if isinstance(data, dict):
         data = [data]
     printers = [{'name': str(p.get('Name') or ''), 'default': bool(p.get('Default')),
-                 'offline': bool(p.get('WorkOffline'))} for p in data if p and p.get('Name')]
+                 'offline': bool(p.get('WorkOffline')),
+                 'removing': bool(int(p.get('PrinterState') or 0) & PRINTER_STATE_REMOVING)}
+                for p in data if p and p.get('Name')]
     if not printers and getattr(res, 'returncode', 0) != 0:
         return None
     printers.sort(key=lambda p: p['name'].lower())
     logging.info(f"[BOLTI-TABLA] Hozzáadott nyomtatók ({len(printers)}): "
                  + '; '.join(p['name'] + (' [alapért.]' if p['default'] else '')
-                             + (' [offline]' if p['offline'] else '') for p in printers))
+                             + (' [offline]' if p['offline'] else '')
+                             + (' [eltávolítás alatt]' if p['removing'] else '') for p in printers))
     return printers
+
+
+# ---------------------------------------------------------------- nyomtatási sor
+# A KÉSZ, DE A SORBAN RAGADT FELADAT (2026-12-28, a bolt gépén mérve): a „WEBSHOP” M775-ös
+# (Microsoft IPP Class Driver) MINDEN feladata bent marad `Complete` állapotban, bármelyik
+# program küldi, miközben a PrintService-napló mindet kinyomtatottnak írja (307-es esemény). A
+# többi nyomtatónál egy sem ragad be. Nem mi okozzuk, de a sort ki tudjuk takarítani.
+JOB_DONE = 0x80 | 0x1000                    # PRINTED | COMPLETE
+JOB_ALIVE = 0x4 | 0x8 | 0x10 | 0x100        # DELETING | SPOOLING | PRINTING | DELETED
+JOB_RETAINED = 0x2000                       # „nyomtatott dokumentumok megőrzése”: szándékos beállítás
+JOB_PROBLEMS = [(0x40, 'kifogyott a papír'), (0x400, 'beavatkozást kér'), (0x20, 'nem érhető el'),
+                (0x200, 'elakadt a sora'), (0x2, 'hibát jelez'), (0x1, 'szüneteltetve van')]
+# Ennyi ideig egy „kész” feladat nem számít beragadtnak. Magától a program EGYET SEM töröl: a
+# „kész” csak annyit jelent, hogy a Windows átadta, és a törlés a nyomtatón is visszavonhatja
+# (papírhiánynál a lap elveszne). A takarítás mindig a technikus gombnyomása.
+STUCK_AFTER_SEC = 180
+OWN_DOC_MARK = 'bolti_tabla_'
+JOBS_PS = (
+    "try { $ErrorActionPreference='Stop'; $n=Get-Date; "
+    "@(Get-CimInstance Win32_PrintJob | ForEach-Object { [pscustomobject]@{"
+    "printer=$_.Name.Substring(0,$_.Name.LastIndexOf(',')); id=[int]$_.JobId; doc=[string]$_.Document; "
+    "mask=[int64]$_.StatusMask; age=[int64]($n-$_.TimeSubmitted).TotalSeconds} }) | ConvertTo-Json -Compress "
+    "} catch { 'ERR|' + $_.Exception.Message }"
+)
+
+
+def list_jobs(run):
+    """A nyomtatási sorok feladatai: [{printer, id, doc, mask, age}], vagy None, ha nem kérdezhető le."""
+    res = run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', JOBS_PS], timeout=60)
+    out = (getattr(res, 'stdout', '') or '').strip()
+    try:
+        if out.startswith('ERR|') or (not out and getattr(res, 'returncode', 0) != 0):
+            raise ValueError(out[4:300] or f"kód: {getattr(res, 'returncode', '?')}")
+        data = json.loads(out) if out else []
+        return [{'printer': str(j['printer']), 'id': int(j['id']), 'doc': str(j.get('doc') or ''),
+                 'mask': int(j.get('mask') or 0), 'age': int(j.get('age') or 0)}
+                for j in ([data] if isinstance(data, dict) else data)]
+    except (ValueError, KeyError, TypeError) as e:
+        logging.warning(f"[BOLTI-TABLA] A nyomtatási sor nem kérdezhető le: {e}")
+        return None
+
+
+def stuck_jobs(jobs, printer=None):
+    """A kész, mégis a sorban ragadt feladatok (bármelyik program küldte)."""
+    bad = JOB_ALIVE | JOB_RETAINED | sum(b for b, _t in JOB_PROBLEMS)
+    return [j for j in (jobs or []) if j['mask'] & JOB_DONE and not j['mask'] & bad and j['age'] >= STUCK_AFTER_SEC
+            and (printer is None or j['printer'] == printer)]
+
+
+def job_problem(jobs):
+    """A feladatok első ismert hibája szövegként, vagy ''."""
+    return next((t for b, t in JOB_PROBLEMS if any(j['mask'] & b for j in jobs or [])), '')
+
+
+def clear_jobs(run, jobs):
+    """A megadott feladatok törlése a sorból -> (törölt db, bent maradt db; None = nem ellenőrizhető)."""
+    if not jobs:
+        return 0, 0
+    for j in jobs:
+        logging.info(f"[BOLTI-TABLA] Kész feladat törlése a sorból: '{j['printer']}' #{j['id']} '{j['doc']}' "
+                     f"(állapot: 0x{j['mask']:x}, {j['age']} mp)")
+    items = '; '.join(f"try {{ Remove-PrintJob -PrinterName '{_ps_quote(j['printer'])}' -ID {int(j['id'])} -ErrorAction Stop }} "
+                      f"catch {{ '{int(j['id'])}: ' + $_.Exception.Message }}" for j in jobs)
+    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', items], timeout=120)
+    for n in range(3):              # a törlés a spoolerben pár mp-ig „törlés alatt” áll
+        if n:
+            time.sleep(2)
+        now = list_jobs(run)
+        if now is None:
+            return 0, None
+        there = {(j['printer'], j['id'], j['doc']) for j in now}
+        left = sum(1 for j in jobs if (j['printer'], j['id'], j['doc']) in there)
+        if not left:
+            break
+    logging.log(logging.WARNING if left else logging.INFO,
+                f"[BOLTI-TABLA] Sor takarítva: {len(jobs) - left} törölve, {left} bent maradt.")
+    return len(jobs) - left, left
 
 
 def word_installed():
@@ -740,7 +832,7 @@ def _long_probes_ps(machines):
 
 def build_word_print_ps(docx_path, printer, copies=1, machines=()):
     """A Word COM-os nyomtató szkript. Sor-protokoll a kimeneten:
-    `PAGES|n`, `PRINTER|<ActivePrinter>`, `DEFAULT|<rendszer alapért.>`, `OK`,
+    `WORDPID|n`, `PAGES|n`, `PRINTER|<ActivePrinter>`, `DEFAULT|<rendszer alapért.>`, `OK`,
     vagy `ERR|<szakasz>|<üzenet>`.
 
     Ha nem 2 oldal lett, előtte minden két sorba tört mezőre `LONG|<gép>|<kulcs>|<hossz>|<max>`
@@ -750,7 +842,8 @@ def build_word_print_ps(docx_path, printer, copies=1, machines=()):
 
     Három védőháló van benne, mindegyik a 4. elvből (néma hamis siker > minden más hiba):
       - oldalszám != 2 -> nem nyomtat (a tartalom átlógott egy harmadik oldalra);
-      - a beállított nyomtató visszaolvasva nem a kért -> nem nyomtat;
+      - a beállított nyomtató visszaolvasva nem a kért -> nem nyomtat (a "HP M775" kérésre a
+        "HP M775 UPD" sem jó: egy név a másik eleje is lehet);
       - `Background=$false`: a PrintOut megvárja, amíg a feladat a spoolerbe kerül, csak
         utána zárjuk be a Wordöt (háttér-nyomtatásnál a Quit megszakítaná).
     A Wordöt csak akkor zárjuk be, ha MI indítottuk üresen - ha egy már futó példányhoz
@@ -762,9 +855,14 @@ $ErrorActionPreference = 'Stop'
 $path = '{_ps_quote(docx_path)}'
 $printer = '{_ps_quote(printer)}'
 $word = $null; $doc = $null; $pre = 0; $stage = 'word'
+try {{ Add-Type -AssemblyName System.Drawing }} catch {{}}
+function Read-DefaultPrinter {{ try {{ (New-Object System.Drawing.Printing.PrinterSettings).PrinterName }} catch {{ '' }} }}
 try {{
-  "DEFAULT|$((Get-CimInstance Win32_Printer -Filter 'Default=TRUE' -ErrorAction SilentlyContinue).Name)"
+  "DEFAULT|$(Read-DefaultPrinter)"
+  $old = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Id }})
   $word = New-Object -ComObject Word.Application
+  $mine = @(Get-Process WINWORD -ErrorAction SilentlyContinue | Where-Object {{ $old -notcontains $_.Id }} | ForEach-Object {{ $_.Id }})
+  if ($mine.Count -eq 1) {{ "WORDPID|$($mine[0])" }}
   $pre = $word.Documents.Count
   if ($pre -eq 0) {{ $word.Visible = $false }}
   $word.DisplayAlerts = 0
@@ -805,7 +903,9 @@ try {{
   [void][System.__ComObject].InvokeMember('FilePrintSetup', [Reflection.BindingFlags]::InvokeMethod, $null, $word.WordBasic, @($printer, 1), $null, $null, [string[]]@('Printer', 'DoNotSetAsSysDefault'))
   $ap = [string]$word.ActivePrinter
   "PRINTER|$ap"
-  if (-not ($ap -eq $printer -or $ap.StartsWith("$printer "))) {{ "ERR|printer|$ap"; return }}
+  $names = @(); try {{ $names = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters) }} catch {{}}
+  $longer = @($names | Where-Object {{ $_.StartsWith("$printer ") -and ($ap -eq $_ -or $ap.StartsWith("$_ ")) }})
+  if ($longer.Count -or -not ($ap -eq $printer -or $ap.StartsWith("$printer "))) {{ "ERR|printer|$ap"; return }}
   $stage = 'print'
   [void][System.__ComObject].InvokeMember('PrintOut', [Reflection.BindingFlags]::InvokeMethod, $null, $doc, @($false, {int(copies)}, {zc}, {zr}, {pw}, {ph}), $null, $null, [string[]]@('Background', 'Copies', 'PrintZoomColumn', 'PrintZoomRow', 'PrintZoomPaperWidth', 'PrintZoomPaperHeight'))
   "OK"
@@ -817,7 +917,7 @@ try {{
     try {{ if ($pre -eq 0 -and $word.Documents.Count -eq 0) {{ $word.Quit(0) }} }} catch {{}}
     try {{ [void][Runtime.InteropServices.Marshal]::ReleaseComObject($word) }} catch {{}}
   }}
-  "DEFAULT_AFTER|$((Get-CimInstance Win32_Printer -Filter 'Default=TRUE' -ErrorAction SilentlyContinue).Name)"
+  "DEFAULT_AFTER|$(Read-DefaultPrinter)"
 }}
 """
 
@@ -826,7 +926,7 @@ def parse_word_print_output(text):
     """A szkript kimenete -> {ok, pages, printer, error_stage, error, default, default_after,
     long: [{machine, key, length, max}]}."""
     r = {'ok': False, 'pages': None, 'printer': None, 'error_stage': None, 'error': None,
-         'default': None, 'default_after': None, 'long': []}
+         'default': None, 'default_after': None, 'long': [], 'word_pid': None}
     for line in (text or '').splitlines():
         line = line.strip()
         if line.startswith('LONG|'):
@@ -840,6 +940,8 @@ def parse_word_print_output(text):
             logging.warning(f"[BOLTI-TABLA] Egy sor hosszát nem sikerült megmérni: {line}")
         elif line == 'OK':
             r['ok'] = True
+        elif line.startswith('WORDPID|') and line[8:].isdigit():
+            r['word_pid'] = int(line[8:])
         elif line.startswith('PAGES|'):
             try:
                 r['pages'] = int(line.split('|', 1)[1])

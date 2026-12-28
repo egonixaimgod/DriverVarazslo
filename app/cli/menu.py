@@ -199,7 +199,7 @@ def _machine_what(machine, d):
 # A három állapot CLI-jele. A GUI-val azonos jelentés, csak szűkebb helyen; ASCII
 # tartalékkal, mert a magyar OEM kódlapon a szín-emojik nincsenek meg.
 _USAGE_MARK = {
-    'active':  (ui.RED, '🔴 HASZNÁLJA', '[!] HASZNALJA'),
+    'active':  (ui.GREEN, '🟢 használatban', '[+] hasznalatban'),
     'standby': (ui.YELLOW, '🟡 nincs bedugva', '[~] nincs bedugva'),
     'idle':    (ui.YELLOW, '🟡 nem fut', '[~] nem fut'),
     'program': (ui.YELLOW, '🟡 programé', '[~] programe'),
@@ -255,7 +255,7 @@ def _drivers_usage_screen(api):
     if machine:
         _machine_screen(machine, drivers, usage)
         return
-    groups = [('active', 'HASZNÁLATBAN — a gép MOST használja', ui.RED),
+    groups = [('active', 'HASZNÁLATBAN — a gép MOST használja', ui.GREEN),
               ('standby', 'NINCS BEDUGVA — van hozzá eszköz/nyomtató, de most nincs csatlakoztatva', ui.YELLOW),
               ('idle', 'NEM FUT — szoftveres driver, a szolgáltatása le van állítva', ui.YELLOW),
               ('program', 'PROGRAMHOZ TARTOZIK — eszköz nélkül, de egy fent lévő program tette fel', ui.YELLOW),
@@ -367,7 +367,9 @@ def _menu_drivers(api):
         elif c == '3':
             _run_screen(api, 'Hardver újraszkennelés', lambda: _rescan_hw(api))
         elif c == '4':
-            _run_screen(api, 'Szellemeszközök', lambda: api.delete_ghost_devices())
+            if ui.confirm('Minden olyan eszköz bejegyzése törlődik, ami most nincs a gépben (amit újra '
+                          'csatlakoztatsz, azt a Windows újra felismeri). Indulhat?', default=False):
+                _run_screen(api, 'Szellemeszközök', lambda: api.delete_ghost_devices())
         elif c == '5':
             _run_screen(api, 'Driver-duplikátumok', lambda: _dupdrivers_flow(api))
         elif c == '6':
@@ -402,8 +404,11 @@ def _backup_selected_flow(api):
 
 def _rescan_hw(api):
     ui.info('pnputil /scan-devices futtatása...')
-    res = api._run(['pnputil', '/scan-devices'])
-    (ui.ok if res.returncode == 0 else ui.warn)(f"Kész (visszatérési kód: {res.returncode})")
+    res = api._run(['pnputil', '/scan-devices'], timeout=300)
+    if res.returncode in (0, 3010):
+        ui.ok('Kész - a Windows újra felderítette az eszközöket.')
+    else:
+        ui.err(f"Az újraszkennelés nem sikerült (kód: {res.returncode}).")
     if res.stdout:
         ui.dim(res.stdout.strip()[:600])
 
@@ -423,7 +428,11 @@ def _delete_drivers_flow(api):
         ui.info('Nyomtató-driverek felderítése...')
         info = api.get_printer_driver_infs(drivers) or {}
         printer_infs = {p.lower() for p in (info.get('published') or [])}
-        if printer_infs:
+        if info.get('error'):
+            # Az elbukott felderítés nem „nincs nyomtató-driver” (3. elv): a listában OTT lehetnek.
+            ui.warn(f"A nyomtató-driverek felderítése nem sikerült ({info['error']}) - semmi nincs elrejtve, "
+                    'a nyomtató-driverek is a listában vannak. Figyelj, mit jelölsz ki!')
+        elif printer_infs:
             ui.ok(f"{len(printer_infs)} nyomtató-driver elrejtve a listáról.")
         else:
             ui.dim('Nem található nyomtató-driver ezen a gépen.')
@@ -476,6 +485,16 @@ def _delete_drivers_flow(api):
                   for d in act]
                  + ['', 'A törlésükkel a hozzájuk tartozó eszköz vagy program működése megszűnhet.'],
                  color=ui.RED)
+    # Ugyanaz a három figyelmeztetés, mint a grafikus felület törlés-megerősítőjében (2026-12-28).
+    for state, title in (('standby', 'NINCS BEDUGVA - van hozzá eszköz vagy nyomtató, csak most nincs csatlakoztatva'),
+                         ('program', 'PROGRAMHOZ TARTOZIK - egy telepített program tette fel, nélküle elromolhat'),
+                         ('idle', 'NEM FUT - szoftveres driver, a szolgáltatása most le van állítva')):
+        sel = [d for d in to_delete if ((usage.get((d.get('published') or '').lower()) or {}).get('state')) == state]
+        if sel:
+            ui.write('')
+            ui.panel(title, [f"{d.get('original') or d.get('published')}  ->  "
+                             f"{(usage.get((d.get('published') or '').lower()) or {}).get('summary', '')}" for d in sel],
+                     color=ui.YELLOW)
     # A RENDSZERLEMEZ LÁNCÁN LÉVŐ CSOMAGOK (2026-11-04, a GUI törlés-megerősítőjével azonos):
     # nem tiltás (1. elv), csak a kockázat kimondása - ugyanabból a döntésből, mint a fixé.
     boot = (info.get('boot') or {}).get('packages') or {}
@@ -493,8 +512,13 @@ def _delete_drivers_flow(api):
         ui.write('')
         ui.panel('A RENDSZERLEMEZ VEZÉRLŐJE - NYUGODTAN TÖRÖLHETŐ',
                  [f"{d.get('original') or d.get('published')}  ->  {v.get('why')}" for d, v in safe], color=ui.GREEN)
-    ui.dim('Törlés előtt a program elmenti ezeket a csomagokat (DriverVarazslo\\driver_backup_kezi), '
-           'és visszaállítási pontot készít - visszarakni: Mentés és visszaállítás → Driverek visszaállítása.')
+    if api.target_os_path:
+        ui.dim(f'Törlés előtt a program elmenti a(z) {api.target_os_path} meghajtón lévő Windows összes gyári '
+               'driverét ugyanarra a lemezre (visszaállítási pont másik Windowsra nem készíthető) - '
+               'visszarakni: Mentés és visszaállítás → Driverek visszaállítása.')
+    else:
+        ui.dim('Törlés előtt a program elmenti ezeket a csomagokat (DriverVarazslo\\driver_backup_kezi), '
+               'és visszaállítási pontot készít - visszarakni: Mentés és visszaállítás → Driverek visszaállítása.')
     if not ui.confirm(f"Biztosan törlöd ezt a {len(to_delete)} csomagot?", False):
         ui.dim('Megszakítva.')
         return
@@ -515,18 +539,25 @@ def _dupdrivers_flow(api):
     if not groups:
         ui.ok('Nincs eltávolítható duplikátum.')
         return
-    rows, deletable = [], []
-    for g in groups:
-        for d in (g.get('drivers') or []):
-            if d.get('deletable'):
-                deletable.append(d)
-                rows.append([str(len(deletable)), d.get('published') or '', g.get('original') or '',
-                             d.get('version') or '', d.get('date') or ''])
-    if not rows:
-        ui.ok('Minden duplikátum aktív használatban van — nincs mit törölni.')
+    # A mag kulcsai: `dups` (régi verziók, `active` = használatban) és `keep` (a megmaradó). 2026-12-28-ig
+    # itt nem létező kulcsok álltak: a CLI egyetlen duplikátumot sem ajánlott fel törlésre.
+    if data.get('active_unknown'):
+        ui.warn('Nem állapítható meg, melyik régi verziót használja még egy eszköz, ezért most egyik sem '
+                'törölhető. Próbáld újra egy újraindítás után.')
         return
-    idx = ui.pick_indices('Melyik régi csomagokat törlöm?', len(deletable),
-                          labels=[f"{r[2]}  ·  {r[3]}  ·  {r[4]}  ({r[1]})" for r in rows])
+    deletable, labels = [], []
+    for g in groups:
+        keep = g.get('keep') or {}
+        for d in (g.get('dups') or []):
+            if d.get('active'):
+                continue
+            deletable.append(d)
+            labels.append(f"{g.get('original') or '?'}  ·  régi: {d.get('version') or '?'} ({d.get('date') or '?'})  ·  "
+                          f"marad: {keep.get('version') or '?'}  ({d.get('published')})")
+    if not deletable:
+        ui.ok('Minden régi verziót használ még egy eszköz - nincs mit törölni.')
+        return
+    idx = ui.pick_indices('Melyik régi csomagokat törlöm?', len(deletable), labels=labels)
     if idx and ui.confirm(f"Törlöd a kijelölt {len(idx)} régi csomagot?", False):
         api.delete_duplicate_drivers([deletable[i].get('published') for i in idx])
 
@@ -1601,7 +1632,7 @@ def _menu_maintenance(api):
     while True:
         _header(api, 'Karbantartás')
         c = ui.menu([
-            ('1', 'Temp fájlok törlése', 'Lemez felszabadítása, kategóriánként'),
+            ('1', 'Takarítás', 'Hely felszabadítása a rendszermeghajtón, tételenként'),
             ('2', 'Rendszer riport készítése (HTML)', 'S.M.A.R.T. + hardver, nyomtatható'),
             ('3', 'Riport nyomtatása a bolti nyomtatóra', None),
             ('4', 'BitLocker állapot / kikapcsolás', None),
@@ -1613,11 +1644,25 @@ def _menu_maintenance(api):
             ('9', 'Teljesítmény mód (energiaséma)', 'Teljesítménycentrikus séma, a fix végén beállított értékekkel'),
             ('10', 'A gép debug-naplójának törlése', 'A következő futás naplója tisztán olvasható lesz'),
             ('11', 'A gép debug-naplójának feltöltése a Drive-ra', 'Kódot kér'),
+            ('12', 'Windows-fájlok javítása (DISM + sfc)', '15-45 perc, internet kell hozzá'),
+            ('13', 'Meghajtó ellenőrzése (chkdsk)', 'Pár perc, a gép közben használható'),
+            ('14', 'Meghajtó optimalizálása', 'SSD: TRIM, pár mp; merevlemez: töredezettségmentesítés, akár órák'),
         ], back_label='Vissza a főmenübe')
         if c == '0':
             return
         if c == '1':
-            _run_screen(api, 'Temp törlés', lambda: _tempclean_flow(api))
+            api._tempclean_restart = False
+            _run_screen(api, 'Takarítás', lambda: _tempclean_flow(api))
+            if api._tempclean_restart:
+                _tempclean_restart(api)
+                if getattr(api, '_cli_quit', False):
+                    return
+        elif c == '12':
+            _run_screen(api, 'Windows-fájlok javítása', api.repair_system_files)
+        elif c == '13':
+            _run_screen(api, 'Meghajtó ellenőrzése', api.check_system_disk)
+        elif c == '14':
+            _run_screen(api, 'Meghajtó optimalizálása', api.optimize_system_disk)
         elif c == '2':
             # Ugyanaz az alapállapot, mint a GUI-ban: USB-s rendszerlemeznél alapból IGEN.
             usb = bool((api.get_report_defaults() or {}).get('system_disk_usb'))
@@ -1658,7 +1703,29 @@ def _menu_maintenance(api):
                 ui.pause()
 
 
+class _ShopLabelQuit(Exception):
+    """A technikus a mezők kitöltése közben kilépett."""
+
+
+def _shoplabel_need(prompt, default=''):
+    """Kötelező mező. Üres válasznál (Ctrl+C is) ki lehet lépni: régen a kérdés örökké ismétlődött."""
+    while True:
+        v = (ui.ask(prompt, default=default) or '').strip()
+        if v:
+            return v
+        if not ui.confirm('Ez a mező kötelező. Folytatod a kitöltést?', True):
+            raise _ShopLabelQuit()
+
+
 def _shoplabel_flow(api):
+    try:
+        _shoplabel_run(api)
+    except _ShopLabelQuit:
+        ui.dim('Megszakítva, nem nyomtattam semmit.')
+        ui.pause()
+
+
+def _shoplabel_run(api):
     """Bolti tábla: két gép adatai -> a bolti Word-sablon kitöltése -> nyomtatás a
     kiválasztott (NEM feltétlenül az alapértelmezett) nyomtatóra. Ugyanazt a
     `print_shop_labels`-t hívja, mint a GUI, tehát a két felület nem csúszhat szét."""
@@ -1669,9 +1736,14 @@ def _shoplabel_flow(api):
         ui.err('A Microsoft Word nincs telepítve ezen a gépen - a bolti tábla a Worddel nyomtat.')
         ui.pause()
         return
+    if not info.get('template_found'):
+        ui.err('A bolti tábla sablonja hiányzik a programból.')
+        ui.pause()
+        return
     printers = info.get('printers') or []
     if not printers:
-        ui.err('Nincs hozzáadott nyomtató a Windowsban (vagy a lista nem kérdezhető le).')
+        ui.err('A nyomtatók listáját nem sikerült lekérdezni, próbáld újra.' if info.get('printers_error')
+               else 'Nincs hozzáadott nyomtató a Windowsban.')
         ui.pause()
         return
     machines = []
@@ -1682,16 +1754,14 @@ def _shoplabel_flow(api):
         ui.title(f'{i}. gép' + (' (bal oldal)' if i == 1 else ' (jobb oldal)'))
         kind = sc.KIND_LAPTOP if ui.confirm('Laptop? (nem = asztali PC)', True) else sc.KIND_DESKTOP
         m = {'kind': kind, 'values': {}}
-        while not m.get('name'):
-            m['name'] = ui.ask(f'Gép neve (pl. {sc.NAME_EXAMPLE})')
+        m['name'] = _shoplabel_need(f'Gép neve (pl. {sc.NAME_EXAMPLE})')
         for key, label, _ex in sc.fields_for(kind):
             m['values'][key] = _shoplabel_ask_field(sc, key, label)
-        while not m.get('price'):
-            m['price'] = ui.ask(f'Ár Ft-ban (pl. {sc.PRICE_EXAMPLE})')
+        m['price'] = _shoplabel_need(f'Ár Ft-ban (pl. {sc.PRICE_EXAMPLE})')
         # AKCIÓ (2026-10-08): a fenti ár lesz a régi (áthúzva), alá jön az akciós ár.
         m['sale'] = ui.confirm('AKCIÓS? (a fenti ár áthúzva, alatta nagyban az új ár)', False)
         while m['sale'] and not m.get('sale_price'):
-            sp = ui.ask(f'Akciós ár Ft-ban (pl. {sc.SALE_PRICE_EXAMPLE})')
+            sp = _shoplabel_need(f'Akciós ár Ft-ban (pl. {sc.SALE_PRICE_EXAMPLE})')
             o, n = sc.price_number(m['price']), sc.price_number(sp)
             if o is not None and n is not None and n >= o:
                 ui.err(f"Az akciós ár ({sc.format_price(sp)}) nem kisebb a régi árnál ({sc.format_price(m['price'])}).")
@@ -1712,22 +1782,41 @@ def _shoplabel_flow(api):
     ui.write('')
     last = info.get('last_printer') or ''
     labels = [p['name'] + ('  (Windows alapért.)' if p.get('default') else '')
+              + ('  (offline)' if p.get('offline') else '') + ('  (eltávolítás alatt)' if p.get('removing') else '')
+              + (f"  ({p['stuck']} kész feladat ragadt a sorban)" if p.get('stuck') else '')
               + ('  ← legutóbb' if p['name'] == last else '') for p in printers]
-    sel = []
-    while not sel:
+    while True:
         sel = ui.pick_indices('Melyik nyomtatón?', len(printers), labels=labels, single=True)
-        if not sel and not ui.confirm('Nincs nyomtató kiválasztva. Újra?', True):
-            ui.dim('Megszakítva.')
-            ui.pause()
-            return
-    printer = printers[sel[0]]['name']
-    api._cli_reset_events()
-    r = _sync(api, api.print_shop_labels, machines, printer) or {}
-    if not r.get('started'):
-        ui.err(r.get('error') or 'A nyomtatás nem indult el.')
-    # Az eredményt a mixin toast-ja már kiírta (a bridge konzolra fordítja); az adat-
-    # eseményt csak kivesszük, hogy a következő képernyőre ne maradjon ott.
-    api._cli_take('shoplabel_result')
+        if not sel:
+            if not ui.confirm('Nincs nyomtató kiválasztva. Újra?', True):
+                raise _ShopLabelQuit()
+            continue
+        p = printers[sel[0]]
+        if p.get('stuck') and ui.confirm(f"{p['stuck']} kész feladat ragadt ennek a sorában (a Windows szerint már "
+                                         "kinyomtatva). Töröljem őket a sorból?", False):
+            c = api.clear_print_queue(p['name'])
+            (ui.ok if c['ok'] else ui.err)(c['message'])
+            p['stuck'] = 0
+        api._cli_reset_events()
+        r = _sync(api, api.print_shop_labels, machines, p['name']) or {}
+        if not r.get('started'):
+            ui.err(r.get('error') or 'A nyomtatás nem indult el.')
+        # Az eredményt a mixin toast-ja már kiírta (a bridge konzolra fordítja).
+        res = api._cli_take('shoplabel_result') or {}
+        if res.get('ok'):
+            break
+        # Bukás után a két gép adata megmarad: csak a hosszú sorokat kell rövidíteni.
+        for x in res.get('long_fields') or []:
+            m, key = machines[x['machine'] - 1], x['key']
+            old = m['name'] if key == 'name' else m['values'].get(key, '')
+            label = 'Gép neve' if key == 'name' else next((lb for k, lb, *_ in sc.FIELDS if k == key), key)
+            new = _shoplabel_need(f"{x['machine']}. gép - {label} (kb. {x['max']} karakter fér ki)", default=old)
+            if key == 'name':
+                m['name'] = new
+            else:
+                m['values'][key] = new
+        if not ui.confirm('Újrapróbálod ugyanezekkel az adatokkal?', bool(res.get('long_fields'))):
+            break
     ui.pause()
 
 
@@ -1750,31 +1839,57 @@ def _shoplabel_ask_field(sc, key, label):
         v = sc.apply_template(tpl, raw)
         if v and v.strip() not in unfilled:
             return v
+        if not r and not ui.confirm('Ez a sor még nincs kiegészítve. Folytatod a kitöltést?', True):
+            raise _ShopLabelQuit()
 
 
 def _tempclean_flow(api):
-    """A kategóriák UGYANABBÓL a definícióból jönnek, amit a GUI is használ
-    (`tempclean_core._temp_clean_category_defs`), tehát a két felület nem csúszhat szét."""
+    """A kategóriák, a szövegek és a figyelmeztetések UGYANABBÓL a listából jönnek, mint a GUI-ban
+    (`tempclean_core.categories`), tehát a két felület nem csúszhat szét. A törlés előtt itt is
+    kérdez (2026-12-28-ig a CLI kérdés nélkül ürítette a Lomtárat)."""
     from app import tempclean_core as tc
     ui.info('Méretek felmérése...')
     meas = tc.measure_categories(api.sys_drive)
-    sizes = meas.get('sizes', {})
-    items = [(k, l, d) for k, l, _p, _s, d in tc._temp_clean_category_defs(api.sys_drive)] + list(tc.SPECIAL_CATEGORIES)
+    sizes, cats = meas['sizes'], tc.categories(api.sys_drive)
 
-    def sz(k):
-        b = (sizes.get(k) or {}).get('bytes')
-        return 'futáskor derül ki' if b is None else tc._fmt_bytes(b)
-    free = (meas.get('disk') or {}).get('free')
+    def amount(c):
+        v = sizes.get(c['key']) or {}
+        if c['key'] == 'component_cleanup':
+            return 'futás közben derül ki'
+        if v.get('missing'):
+            return 'nincs ilyen'
+        if v.get('bytes') is None or (v.get('partial') and not v['bytes']):
+            return 'nem mérhető'
+        return ('min. ' if v.get('partial') else '') + (tc._fmt_bytes(v['bytes']) if v['bytes'] else 'üres')
+    free = meas['disk'].get('free')
     if free is not None:
-        ui.dim(f'Szabad hely most: {tc._fmt_bytes(free)}. Az előre bepipáltak a biztonságos törzs-tartalom.')
-    sel = ui.pick_indices('Mit töröljön?', len(items),
-                          labels=[f"{label}  ({sz(key)})" for key, label, _d in items],
-                          defaults=[i for i, (_k, _l, d) in enumerate(items) if d])
+        ui.dim(f'Szabad hely most: {tc._fmt_bytes(free)}. Az előre bepipáltak az ajánlottak; '
+               'a mentett jelszavakat a program soha nem törli.')
+    sel = ui.pick_indices('Mit töröljön?', len(cats), labels=[f"{c['label']}  ({amount(c)})" for c in cats],
+                          defaults=[i for i, c in enumerate(cats) if c['default']])
     if not sel:
         ui.dim('Nincs kijelölve semmi.')
         return
-    opts = {key: (i in sel) for i, (key, _l, _d) in enumerate(items)}
-    api.clean_temp_files(opts)
+    chosen = [c for i, c in enumerate(cats) if i in sel]
+    ui.write('')
+    ui.warn('Véglegesen törlöm: ' + ', '.join(c['label'].split(' ', 1)[1] for c in chosen))
+    for c in chosen:
+        if c['warn']:
+            ui.warn(f"{c['label'].split(' ', 1)[1]}: {c['warn']}")
+    if not ui.confirm('Mehet?', default=False):
+        ui.dim('Nem töröltem semmit.')
+        return
+    api.clean_temp_files({c['key']: c in chosen for c in cats})
+
+
+def _tempclean_restart(api):
+    """A takarítás a futó program saját fájljait is elvitte: új CLI-ablak indul, ez kilép."""
+    if api.restart_app(cli=True).get('success'):
+        ui.ok('A program új ablakban újraindul...')
+        api._cli_quit = True
+    else:
+        ui.err('Az újraindítás nem sikerült: zárd be a programot, és indítsd el újra.')
+        ui.pause()
 
 
 def _bitlocker_flow(api):
@@ -1895,3 +2010,7 @@ def run_cli_mode():
             '5': _menu_wu, '6': _menu_winact, '7': _menu_display, '8': _menu_stress,
             '9': _menu_maintenance, '10': _menu_settings,
         }[c](api)
+        if getattr(api, '_cli_quit', False):
+            logging.info('[CLI] Kilépés: a program új példányban indul újra.')
+            api._restore_power_after_stress()
+            return

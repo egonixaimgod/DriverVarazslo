@@ -5,6 +5,9 @@ paths:
   - "app/machinemap_core.py"
   - "app/dupdrivers_core.py"
   - "app/gui/dupdrivers.py"
+  - "app/gui/ghost.py"
+  - "app/gui/rebind.py"
+  - "app/drivers_core.py"
   - "app/gui/drivers.py"
   - "app/wu_core.py"
   - "tests/test_cleanup_usage.py"
@@ -13,6 +16,8 @@ paths:
   - "tests/test_drvowner.py"
   - "tests/test_field_1223_dell3.py"
   - "tests/driver_groups_harness.js"
+  - "tests/test_drivers_1228.py"
+  - "tests/drivers_view_harness.js"
 ---
 
 *A CLAUDE.md 14. fejezete, 2026-11-13 óta külön fájlban, szó szerint. A Claude Code magától betölti, ha a fenti útvonalak egyikéhez nyúlsz. A CLAUDE.md (elvek, 1–11. és 18. fejezet) itt is érvényes; a bizonyíték: `docs/terep/torles-hasznalat-gepterkep.md`.*
@@ -49,7 +54,20 @@ A **Class oszlop félrevezető** (a `Camera` egy telefon kameramódja volt, a `D
 - **„Szoftveres driverek” = alkalmazáshoz tartozó driver** (erre épül a fix megtartás-kapcsolója, 13. fejezet): ROOT/SWD-eszköz, HWID nélküli INF, szoftver-osztály (`NetService`, `AntiVirus`…), csak ROOT/SWD/GUID-azonosítós INF. **Nem szoftveres:** a ROOT-ként létrehozott touchpad (`ROOT\SYNHIDMINI` → beépített beviteli), a ROOT-os hálózati szkenner (`ROOT\IMAGE` → saját „Nyomtató / szkenner” külső kártya), a gép egészére telepített hang-APO (Voice Clarity → Hang).
 - A nem jelenlévő szoftver-komponens a nem jelenlévő szülője csoportjába kerül (nem „Egyéb”). A Bluetooth-rádió sosem telefon (MediaTek/Qualcomm a `PHONE_USB_VIDS`-ben). A puszta „host controller” nem USB (Serial IO GPIO/I2C = chipset). Az `INTELAUDIO` gyártókódja CSAK a `(SUB|SGPC_)FUNC_01&VEN_` után számít (a DMIC-ben is van `VEN_8086`). A `NODEV_ORDER` minden `package_purpose`-kimenetet tartalmaz (CPU, szenzor, akku). Külső **💡 RGB-világítás** kategória (csak egyértelmű vezérlő-nevekre; az „RGB” szavas billentyűzet beviteli marad), a „Wireless Controller” gamepad beviteli. Név nélküli eszköz: busdesc → „Ismeretlen eszköz (<HWID>)”, sosem a nyers példány-azonosító; a hálózat-kártya címe a fizikai kártya; „Generic Monitor (X)” → X.
 
+### A Driverek nézet műveletei (2026-12-28-i átnézés; bizonyíték: a terep-fájl azonos dátumú szakasza)
+
+- **Kézi törlés, záró sor:** csak a nem nulla számokat sorolja (törölve / nem sikerült / használatban maradt / nem került sorra), a fejléc (`✅ Kész` / `⚠️ Részben kész` / `❌ Nem sikerült` / `❗ Megszakítva`) ezekből jön. A CLI színe a jelből dönt (`bridge.py`), nem a „sikertelen” szóból.
+- **Visszaolvasás:** siker után `drivers_core.published_inf_left` (élő és másik Windowson); ha az INF megmaradt és a kód nem 3010, `_confirm_deleted` a csomaglistából dönt; olvashatatlan lista → „nem ellenőrizhető”, nem bukás. A 3010 külön szám, „az újraindításkor fejeződik be”.
+- **`0xC0000142` → megáll és kimondja.** Három egymás utáni beragadás csak TANÁCS, a törlés megy tovább (1. elv).
+- **A mentés-ritkítás (`prune_manual_backups`) csak SIKERES új mentés után fut**; a mentés közbeni Mégse után nincs visszaállítási pont és törlés.
+- **Másik Windows listájánál a nyomtató-szűrő ANNAK az INF-jeiből dönt** (`collect_printer_packages(…, target_os_path)`), a futó gép spoolerje ott nem tanú.
+- **Megszakítható marad:** a szellemeszköz-szkriptet külön szál lövi le a Mégsére, az újrakötés visszaszámlálása a `task_complete` ELŐTT fut. Egy eszköz eltávolításának verdiktje az eszközfa.
+- A `/export-driver` nem változtat a DriverStore-on: ne kerüljön a `mutates_driver_store` szavai közé (a mentés elvitte a kijelölést).
+- A térkép hibaszáma az alkatrész MINDEN eszközéből jön, a hibásak állnak elöl.
+
 ### Duplikátumok és kiváltott csomagok (`dupdrivers_core`)
+
+- **2026-12-28:** a `dup_drivers_loaded` csoportjai: `keep`, `dups[].active`, az esemény `active_unknown` mezője = nem tudjuk, mi van használatban, minden zárolt. A GUI és a CLI (`_dupdrivers_flow`) ezeket olvassa; két gyors keresésből csak az utolsó ér a képernyőre (`_dup_gen`).
 
 - Csoport = eredeti INF-név, **a legújabb kiadás marad** (dátum, utána verzió). A jelenlévő eszköz által használt INF zárolt (`None` → minden zárolt). Csak `oemNN.inf` törölhető; előbb sima törlés, `/force` csak hiba esetén. **Minden törlendő csomag a törlés ELŐTT név szerint naplózva van**, a megmaradó párjával (`duplicate_delete_details`). A nézet kimondja, ha minden zárolt, és van Mind-kapcsoló.
 - **Szellemeszköz tartotta régi verzió (2026-12-23, explicit user decision; Dell G15, Build 471 és 472):** ha a pnputil „használatban” okkal utasítja vissza a régi verziót (`/force`-szal is), és CSAK nem jelenlévő eszköz tartja, a `_release_ghosts` eltávolítja a szellemeszközt, visszaolvassa a fát, és a törlés újra fut. **Feltétel: a megmaradó újabb verzió INF-je pontos azonosítóval megnevezi az eszközt** (különben a visszadugásakor driver nélkül maradna, 2. elv); nyomtató/szkenner marad; olvashatatlan fa vagy INF → marad. Az ok a képernyőn is látszik. Közös a fix zárásával, a kézi telepítéssel és a kézi panellel (`keeps=duplicate_keeps(...)`). `test_field_1223_dell3.py`. Gépen még nem futott.

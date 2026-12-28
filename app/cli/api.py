@@ -38,6 +38,7 @@ from app.gui.bcd import GuiBcdMixin
 from app.gui.ghost import GuiGhostMixin
 from app.gui.bluetooth import GuiBluetoothMixin
 from app.gui.tempclean import GuiTempCleanMixin
+from app.gui.sysrepair import GuiSysRepairMixin
 from app.gui.hwscan import GuiHwScanMixin
 from app.gui.wu import GuiWuMixin
 from app.gui.autofix import GuiAutofixMixin
@@ -74,7 +75,8 @@ from app.cli.updater import CliUpdaterMixin
 class CliApi(CliBridgeMixin, GuiBaseMixin,
              # GUI feature-mixinek
              GuiDriversMixin, GuiDupDriversMixin, GuiBackupMixin, GuiBcdMixin,
-             GuiGhostMixin, GuiBluetoothMixin, GuiTempCleanMixin, GuiHwScanMixin, GuiWuMixin,
+             GuiGhostMixin, GuiBluetoothMixin, GuiTempCleanMixin, GuiSysRepairMixin,
+             GuiHwScanMixin, GuiWuMixin,
              GuiAutofixMixin, GuiRebindMixin,
              GuiBitlockerMixin, GuiReportMixin, GuiStorePrintMixin,
              GuiBlockScriptMixin,
@@ -86,6 +88,7 @@ class CliApi(CliBridgeMixin, GuiBaseMixin,
              # CLI-specifikus (nem duplikátum): a konzolos frissítés-ellenőrzés
              CliUpdaterMixin):
     """A CLI backend: ugyanaz a funkcionalitás, mint a GUI-é, konzolos kimenettel."""
+    SHOPLABEL_WATCH = False
 
     def __init__(self):
         # A menünek szánt adat-események tárolója - a GuiBaseMixin.__init__ ELŐTT kell

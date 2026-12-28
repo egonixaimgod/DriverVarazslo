@@ -39,7 +39,7 @@ const names = ['drvMachineInfo', 'drvSlotOf', 'drvMachineGrouped', 'drvSortVal',
   'whatCellHtml', 'drvWhatCell', 'delVisibleIndices', 'delMachineInfo', 'renderDeletePreview', 'delGroupKeyOf'];
 const src = `let drivers = [], driverMachine = null, mmSlotByKey = {}, driverUsage = {}, drvTab = 'all', driverSortKey = 'published',
     driverSortDir = 'asc', drvSlotSel = null, driverFilterText = '', printerInfs = null, selectedDrivers = new Set(),
-    driverBoot = null, delPreview = [], delMachine = null, delTab = 'all', delGroupKeys = [], delLoading = false, delBootMode = '';
+    driverBoot = null, driversLoadError = '', delPreview = [], delMachine = null, delTab = 'all', delGroupKeys = [], delLoading = false, delBootMode = '';
   const USAGE_ORDER = {active: 0}, USAGE_META = {unknown: {icon: '', label: '', hint: ''}, active: {icon: '', label: '', hint: ''}};
   const WHAT_KIND = {};
   const esc = s => String(s), classIcon = () => '', bootNoteHtml = () => '', drvBootOf = () => null, drvPrinterTag = () => '',

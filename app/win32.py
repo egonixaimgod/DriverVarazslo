@@ -3,9 +3,11 @@ GlobalMemoryStatusEx, Lomtár) - főleg a Stabilitás Teszt automatizálás és 
 temp-takarítás használja."""
 
 # === AUTO-IMPORTS ===
+import contextlib
 import ctypes
 import ctypes.wintypes
 import logging
+import threading
 # === /AUTO-IMPORTS ===
 
 
@@ -252,6 +254,72 @@ DISPLAY_ADVANCED_COLOR_MODE = {0: 'SDR', 1: 'WCG (széles gamut)', 2: 'HDR'}
 
 class _LUID(ctypes.Structure):
     _fields_ = [("LowPart", ctypes.wintypes.DWORD), ("HighPart", ctypes.c_long)]
+
+
+class _LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", _LUID), ("Attributes", ctypes.wintypes.DWORD)]
+
+
+class _TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", ctypes.wintypes.DWORD), ("Privileges", _LUID_AND_ATTRIBUTES * 1)]
+
+
+_priv_lock = threading.Lock()
+_priv_users = 0
+
+
+def _set_privilege(name, on):
+    """Egy jogosultság be-/kikapcsolása a SAJÁT folyamatunkban. True, ha a hívás után a kért állapot él."""
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST, TOKEN_QUERY = 0x2, 0x20, 0x8
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    adv.LookupPrivilegeValueW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(_LUID)]
+    adv.AdjustTokenPrivileges.argtypes = [ctypes.c_void_p, ctypes.wintypes.BOOL, ctypes.POINTER(_TOKEN_PRIVILEGES),
+                                          ctypes.wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    tok = ctypes.c_void_p()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_ADJUST | TOKEN_QUERY, ctypes.byref(tok)):
+        return False
+    try:
+        tp = _TOKEN_PRIVILEGES()
+        tp.PrivilegeCount = 1
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED if on else 0
+        if not adv.LookupPrivilegeValueW(None, name, ctypes.byref(tp.Privileges[0].Luid)):
+            return False
+        ctypes.set_last_error(0)
+        ok = adv.AdjustTokenPrivileges(tok, False, ctypes.byref(tp), 0, None, None)
+        # A hívás akkor is "sikeres", ha a jog nincs a tokenben (1300) - az utolsó hibakód dönt.
+        return bool(ok) and ctypes.get_last_error() == 0
+    finally:
+        k32.CloseHandle(tok)
+
+
+@contextlib.contextmanager
+def file_privileges():
+    """A `with` idejére a rendszergazda mentési/visszaállítási joga (SeBackup + SeRestore) él: a
+    fájlok listázása és törlése nem áll meg a hozzáférési listán (más tulajdonos, `Windows.old`).
+    A tulajdonjogot és a jogokat NEM írja át, ezért egy mappa-link célját sem érintheti, szemben a
+    `takeown /R` + `icacls /T` párossal, ami átmegy a linken (mérve 2026-12-28: a link MÖGÖTTI fájl
+    jogai változtak meg; a Windows.old-ban a linkek az élő `C:\\Users`-re és `C:\\ProgramData`-ra
+    mutatnak). Azért elég, mert a Windows `DeleteFileW` / `RemoveDirectoryW` / `FindFirstFileExW` hívása
+    FILE_OPEN_FOR_BACKUP_INTENT-tel nyit (a KernelBase kódjából kiolvasva). Nem emelt jogon nincs hatása."""
+    global _priv_users
+    names = ('SeBackupPrivilege', 'SeRestorePrivilege')
+    with _priv_lock:
+        _priv_users += 1
+        if _priv_users == 1:
+            got = {n: _set_privilege(n, True) for n in names}
+            logging.debug(f"[WIN32] Fájl-jogosultságok bekapcsolva: {got}")
+    try:
+        yield
+    finally:
+        with _priv_lock:
+            _priv_users -= 1
+            if _priv_users == 0:
+                for n in names:
+                    _set_privilege(n, False)
 
 
 class _DISPLAYCONFIG_RATIONAL(ctypes.Structure):

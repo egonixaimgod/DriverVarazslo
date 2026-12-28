@@ -4,6 +4,10 @@
 # === AUTO-IMPORTS ===
 import subprocess
 import logging
+import threading
+import time
+from app import drivers_core
+from app import win32
 from app.ghost_core import build_ghost_ps
 from app.ghost_core import parse_ghost_line
 from app.ghost_core import GHOST_REMOVE_TIMEOUT
@@ -45,6 +49,10 @@ class GuiGhostMixin:
             if rc in (0, 3010):
                 logging.info(f"[GHOST] Egyedi szellemeszköz törölve: {name or pnp_id} (rc={rc})")
                 return {'ok': True, 'reboot': rc == 3010}
+            if self._device_gone(pnp_id):
+                # A verdikt a visszaolvasás: a szülőjével együtt már eltűnt eszközre a pnputil hibát ad.
+                logging.info(f"[GHOST] {name or pnp_id}: a pnputil {rc} kódot adott, de az eszköz már nincs meg.")
+                return {'ok': True, 'reboot': False}
             out = ((getattr(res, 'stdout', '') or '') + (getattr(res, 'stderr', '') or '')).strip()
             logging.warning(f"[GHOST] Az egyedi törlés nem sikerült ({name or pnp_id}): "
                             f"rc={rc} {out[:200]}")
@@ -53,9 +61,17 @@ class GuiGhostMixin:
             logging.warning(f"[GHOST] Az egyedi törlés hibára futott ({name or pnp_id}): {e}")
             return {'ok': False, 'error': str(e)}
 
-    # ================================================================
-    # HARDWARE SCAN
-    # ================================================================
+    def _device_gone(self, pnp_id):
+        """Eltűnt-e az eszköz a Windows nyilvántartásából? Olvashatatlan eszközfánál False
+        (nem állítjuk, hogy eltűnt)."""
+        try:
+            nodes = win32.enumerate_device_nodes()
+        except Exception as e:
+            logging.warning(f"[GHOST] Az eszközfa nem olvasható vissza: {e}")
+            return False
+        want = (pnp_id or '').strip().upper()
+        return bool(nodes) and not any((n.get('id') or '').strip().upper() == want for n in nodes)
+
     def delete_ghost_devices(self):
         logging.info("[API] delete_ghost_devices()")
         if self.target_os_path:
@@ -68,20 +84,24 @@ class GuiGhostMixin:
 
             process = subprocess.Popen(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", build_ghost_ps()],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
                 startupinfo=self._si, creationflags=self._nw)
 
-            success = 0
-            total = 0
+            success = failed = total = 0
             finished = False
+            over = threading.Event()
+
+            def watch_cancel():
+                # A Mégse azonnal hat: a szkript egy beragadt eszköznél 60 mp-ig egy sort sem ír.
+                while not over.is_set():
+                    if self._cancel_flag:
+                        logging.warning(f"[GHOST] Megszakítás kérve - a szkript leállítása (PID {process.pid}).")
+                        self._run(['taskkill', '/F', '/T', '/PID', str(process.pid)], ok_codes=(0, 128))
+                        return
+                    time.sleep(0.3)
+            threading.Thread(target=watch_cancel, daemon=True, name='ghost-cancel').start()
 
             for line in process.stdout:
-                if self._check_cancel():
-                    self._run(['taskkill', '/F', '/T', '/PID', str(process.pid)])
-                    process.wait()
-                    self.emit('task_progress', {'task': 'ghost', 'log': '\n❗ Megszakítva!'})
-                    self.emit('task_complete', {'task': 'ghost', 'status': '❗ Megszakítva!', 'success': success, 'fail': total-success})
-                    return
                 parsed = parse_ghost_line(line)
                 if not parsed:
                     continue
@@ -95,8 +115,10 @@ class GuiGhostMixin:
                     success += 1
                     self.emit('task_progress', {'task': 'ghost', 'log': f'  ✅ Sikeresen törölve: {data}', 'current': success, 'counter': f'{success} / {total}'})
                 elif event == 'fail':
+                    failed += 1
                     self.emit('task_progress', {'task': 'ghost', 'log': f'  ❌ Sikertelen (valószínűleg védett eszköz): {data}', 'current': success, 'counter': f'{success} / {total}'})
                 elif event == 'timeout':
+                    failed += 1
                     logging.warning(f"[GHOST] Törlés IDŐTÚLLÉPÉS ({GHOST_REMOVE_TIMEOUT}s), kilőve: {data}")
                     self.emit('task_progress', {'task': 'ghost', 'log': f'  ⏱️ Beragadt, kihagyva {GHOST_REMOVE_TIMEOUT} mp után: {data}', 'current': success, 'counter': f'{success} / {total}'})
                 elif event == 'done':
@@ -106,15 +128,32 @@ class GuiGhostMixin:
                     self.emit('task_progress', {'task': 'ghost', 'log': data})
 
             process.wait()
+            over.set()
+            if success:
+                # Nem a `_run`-on át futott: a driver-lista használat-oszlopa („Nincs bedugva”) elavult.
+                drivers_core.drop_driver_list_cache(self)
             logging.info(f"[GHOST] Szellemeszköz-törlő script vége (returncode={process.returncode}, "
                          f"végigért={finished}, törölve {success}/{total}).")
+            if self._cancel_flag and not finished:
+                self.emit('task_progress', {'task': 'ghost', 'log': f'\n❗ Megszakítva! Törölve: {success} / {total}'})
+                self.emit('task_complete', {'task': 'ghost', 'status': f'❗ Megszakítva! Törölve: {success} / {total}',
+                                            'success': success, 'fail': failed})
+                return
             if not finished:
                 # A szkript a DONE sor előtt leállt (PowerShell-hiba) - ez nem "befejeződött".
                 logging.error("[GHOST] A szellemeszköz-törlő szkript nem ért végig (nincs DONE sor).")
                 self.emit('task_progress', {'task': 'ghost', 'log': f'⚠️ A szellemeszköz-törlés NEM ért végig (a PowerShell-szkript leállt, kód {process.returncode}) - részletek a naplóban.'})
                 self.emit('task_complete', {'task': 'ghost', 'status': f'⚠️ Félbemaradt! Törölve: {success} / {total}'})
                 return
-            self.emit('task_progress', {'task': 'ghost', 'log': '✅ Szellemeszközök törlése befejeződött.'})
-            self.emit('task_complete', {'task': 'ghost', 'status': f'Kész! Törölve: {success} / {total}'})
+            if failed:
+                self.emit('task_progress', {'task': 'ghost', 'log':
+                          f'⚠️ {failed} eszközt a Windows nem engedett eltávolítani - újraindítás után érdemes újra próbálni.'})
+                status = f'⚠️ Törölve: {success} / {total}, {failed} bent maradt'
+            elif total:
+                self.emit('task_progress', {'task': 'ghost', 'log': '✅ Szellemeszközök törlése befejeződött.'})
+                status = f'✅ Kész! Törölve: {success} / {total}'
+            else:
+                status = '✅ Nincs szellemeszköz a gépen'
+            self.emit('task_complete', {'task': 'ghost', 'status': status, 'success': success, 'fail': failed})
 
         self._safe_thread('ghost', worker)

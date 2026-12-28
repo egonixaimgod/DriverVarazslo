@@ -989,14 +989,17 @@ def build_machine_map(nodes, packages, facts, usage=None, identity=None, role=No
 
     def _add(key, section, icon, label, name, hot, members, badge='', extra=None):
         heads = members
-        devs = [_device_entry(m) for m in heads][:8]
+        # A hibás eszköz elöl, és a hibaszám MINDEN eszközből: a 9. eszköz hibája eddig se a
+        # felsorolásban, se a számban nem látszott (2026-12-28).
+        all_devs = sorted((_device_entry(m) for m in heads), key=lambda d: not d['problem'])
+        devs = all_devs[:8]
         pk = slot_pkgs.get(key, [])
         entry = {
             'key': key, 'section': section, 'icon': icon, 'title': label, 'name': name,
             'badge': badge, 'hot': hot, 'devices': devs, 'more_devices': max(0, len(heads) - 8),
             'packages': pk,
-            'inbox_only': bool(devs) and not pk and not any(d['vendor_driver'] for d in devs),
-            'problems': sum(1 for d in devs if d['problem']),
+            'inbox_only': bool(devs) and not pk and not any(d['vendor_driver'] for d in all_devs),
+            'problems': sum(1 for d in all_devs if d['problem']),
             'present': any(m.get('present') for m in members) if members else False,
         }
         if extra:

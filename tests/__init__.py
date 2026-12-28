@@ -77,6 +77,39 @@ _w32.mount_volume = _no_real_mount
 _w32.unmount_volume = _no_real_mount
 
 
+# VÉDŐHÁLÓ (2026-12-28): a takarítás (tempclean_core) a VALÓDI %TEMP%-et, Lomtárat, böngészőt törölné.
+# Teszt csak a saját eldobható mappáján belül törölhet, a Lomtárhoz pedig egyáltalán nem nyúlhat.
+from app import tempclean_core as _tc  # noqa: E402
+
+_TEST_TEMP = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+_real_clean_target = getattr(_tc, 'clean_target', None)
+_real_refuse = getattr(_tc, 'refuse_reason', None)
+
+
+def _only_test_folders(target, *a, **k):
+    p = os.path.normcase(os.path.realpath(target.get('path') or 'C:\\'))
+    if not p.startswith(_TEST_TEMP + os.sep) and not _real_refuse(target.get('path')):
+        raise RuntimeError(f"Teszt NEM törölhet a valódi gépről (tempclean_core.clean_target): {target}")
+    return _real_clean_target(target, *a, **k)
+
+
+def _no_real_recycle_bin(*a, **k):
+    raise RuntimeError("Teszt NEM ürítheti a valódi Lomtárat (tempclean_core.empty_recycle_bin)")
+
+
+REAL_EMPTY_RECYCLE_BIN = getattr(_tc, 'empty_recycle_bin', None)
+if _real_clean_target:
+    _tc.clean_target = _only_test_folders
+    _tc.empty_recycle_bin = _no_real_recycle_bin
+
+
+# A törlés visszaolvasása (2026-12-28) a fejlesztői gép valódi `INF\\oemNN.inf` fájljait nézné.
+from app import drivers_core as _dc  # noqa: E402
+
+REAL_PUBLISHED_INF_LEFT = getattr(_dc, 'published_inf_left', None)
+_dc.published_inf_left = lambda pub, target_os_path=None: False
+
+
 # A színkezelés (2026-12-23): a bejelentkezéskori zárak szkriptje a valódi Program Filesba és a
 # valódi C:\DriverVarazslo-ba kerülne, illetve onnan törlődne.
 from app import colormgmt_core as _cmg  # noqa: E402

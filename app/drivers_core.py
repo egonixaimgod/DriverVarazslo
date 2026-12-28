@@ -39,6 +39,10 @@ DELETE_DRIVER_TIMEOUT = 60
 PNP_REMOVAL_STALL_CODES = (480, 482)
 # ERROR_NOT_AN_INSTALLED_OEM_INF: a megnevezett oemNN.inf nincs (már) fent.
 DELETE_ALREADY_GONE_CODES = (0xE000023C,)
+# A driver-lista (DISM) felső korlátja (mp). Terepen 0,6-90 mp a mért tartomány; egy beragadt
+# DISM-nél a nézet eddig örökre szürke maradt (2026-12-28). Másik lemezen lassabb lehet.
+DISM_LIST_TIMEOUT = 600
+DISM_OFFLINE_LIST_TIMEOUT = 900
 
 
 def _dism_date_to_iso(val):
@@ -285,10 +289,9 @@ def get_third_party_drivers(run, problems=None):
     `problems`: opcionális lista. Ha a DISM hibázott, a felismert OK bekerül ide - így a
     hívó meg tudja különböztetni a "tényleg nincs driver" és a "nem sikerült lekérdezni"
     esetet, ami eddig mindkettő egyformán `0 driver`-ként jelent meg a felületen."""
-    res = _run_dism_list(run, ['dism', '/English', '/Online', '/Get-Drivers'])
+    res = _run_dism_list(run, ['dism', '/English', '/Online', '/Get-Drivers'], timeout=DISM_LIST_TIMEOUT)
     drivers = parse_dism_driver_list(res.stdout)
-    if problems is not None and not drivers:
-        problems.extend(_list_failure(res))
+    _note_list_result(res, drivers, problems)
     return drivers
 
 
@@ -299,11 +302,22 @@ def get_offline_drivers(run, target_os_path, problems=None):
 
     `problems`: lásd get_third_party_drivers - a DISM felismert hibája ide kerül."""
     cmd = ['dism', '/English', f'/Image:{target_os_path}', '/Get-Drivers']
-    res = _run_dism_list(run, cmd)
+    res = _run_dism_list(run, cmd, timeout=DISM_OFFLINE_LIST_TIMEOUT)
     drivers = parse_dism_driver_list(res.stdout)
-    if problems is not None and not drivers:
-        problems.extend(_list_failure(res))
+    _note_list_result(res, drivers, problems)
     return filter_phantom_packages(drivers, target_os_path)
+
+
+def _note_list_result(res, drivers, problems):
+    """Üres listánál a hiba oka a hívóhoz megy; egy hibakóddal véget ért, de nem üres lista
+    lehet hiányos, ezt a napló kimondja."""
+    rc = getattr(res, 'returncode', 0)
+    if not drivers:
+        if problems is not None:
+            problems.extend(_list_failure(res))
+    elif rc != 0:
+        logging.warning(f"[DRIVERS] A DISM {rc} kóddal ért véget, de adott {len(drivers)} csomagot - "
+                        f"a lista hiányos lehet. A kimenet vége: {(res.stdout or '')[-300:]!r}")
 
 
 def _list_failure(res):
@@ -311,6 +325,8 @@ def _list_failure(res):
     A fel nem ismert hiba (időtúllépés, ismeretlen kód) is hiba, nem "nincs driver"."""
     why = dism_failure_reason(res.stdout, getattr(res, 'stderr', ''))
     rc = getattr(res, 'returncode', 0)
+    if not why and rc == CMD_TIMEOUT_RETURNCODE:
+        why = 'a DISM nem válaszolt az időkorláton belül - indítsd újra a gépet, és próbáld újra'
     if not why and rc != 0:
         why = f'a DISM {rc} kóddal tért vissza'
     return [why] if why else []
@@ -404,6 +420,19 @@ def delete_driver_package(run, pub, target_os_path=None, timeout=None):
     return run(['pnputil', '/delete-driver', pub, '/uninstall', '/force'], ok_codes=(0, 3010), timeout=timeout)
 
 
+def published_inf_left(pub, target_os_path=None):
+    """Ott van-e még a csomag publikált INF-je (`Windows\\INF\\oemNN.inf`)? A törlés
+    visszaolvasásához (2026-12-28). True / False / None (az INF-mappa sem olvasható).
+
+    Csak GYANÚ: a kimondott verdikthez a hívó a DISM-listát is megkérdezi, mert offline
+    törlésnél nincs mérve, hogy a DISM a fájlt is azonnal elviszi-e."""
+    root = os.path.join(target_os_path, 'Windows') if target_os_path else os.environ.get('SYSTEMROOT', r'C:\Windows')
+    inf_dir = os.path.join(root, 'INF')
+    if not os.path.isdir(inf_dir):
+        return None
+    return os.path.isfile(os.path.join(inf_dir, os.path.basename(pub or '')))
+
+
 # ============================================================================
 # "A CSOMAGOT HASZNÁLJA EGY TELEPÍTETT ESZKÖZ" - a nyomtató-csomagok esete (2026-09-07)
 # ============================================================================
@@ -490,7 +519,8 @@ def retry_in_use_deletes(run, items, log=None, check_cancel=None, timeout=None,
     esetén csak a napló kap sort. `check_cancel()`: igazra a kör megszakad.
 
     Visszatérés: {'deleted': [dict...], 'still_in_use': ['név (eredeti)'...],
-                  'failed': ['név (eredeti)'...]}.
+                  'failed': ['név (eredeti)'...],
+                  'skipped': ['név (eredeti)'...]}  # megszakítás miatt sorra sem került
 
     EGY MAG, KÉT HÍVÓ (2026-09-18, explicit user decision): eddig csak az AutoFix
     törlési fázisa ismerte ezt a kört, a KÉZI törlés nem - ott a technikus annyit
@@ -513,7 +543,7 @@ def retry_in_use_deletes(run, items, log=None, check_cancel=None, timeout=None,
     Ezért van külön `still_in_use` lista: a hívó ezt nevén nevezheti a technikusnak.
     NEM megoldás a nyomtatósor-eszköz eltávolítása - az az ügyfél nyomtatóját venné ki a
     gépből, amit senki nem kért."""
-    out = {'deleted': [], 'still_in_use': [], 'failed': []}
+    out = {'deleted': [], 'still_in_use': [], 'failed': [], 'skipped': []}
     items = [d for d in (items or []) if (d or {}).get('published')]
     if not items:
         return out
@@ -522,21 +552,27 @@ def retry_in_use_deletes(run, items, log=None, check_cancel=None, timeout=None,
         if log:
             log(msg)
 
-    names = [f"{d.get('published')} ({d.get('original', '')})" for d in items]
+    def _label(d):
+        return d['published'] + (f" ({d['original']})" if d.get('original') else '')
+
+    names = [_label(d) for d in items]
     logging.warning(f"[{log_tag}] {len(items)} csomagot használ egy telepített eszköz - a(z) "
                     f"{PRINT_SPOOLER_SERVICE} leállításával újrapróbáljuk: {names}")
     _say(f'\n🖨️ {len(items)} csomagot még használ egy telepített eszköz (jellemzően a '
          f'nyomtatósor) - a nyomtatósor átmeneti leállításával újrapróbáljuk...')
     spooler_stopped = set_service_state(run, PRINT_SPOOLER_SERVICE, start=False)
     try:
-        for drv in items:
+        for n, drv in enumerate(items):
             if check_cancel and check_cancel():
+                out['skipped'] = names[n:]
+                logging.info(f"[{log_tag}] Megszakítva - sorra sem került: {out['skipped']}")
                 break
             nm = drv.get('published', '')
-            label = f"{nm} ({drv.get('original', '')})"
+            label = names[n]
             res = delete_driver_package(run, nm, target_os_path, timeout=timeout)
             if delete_succeeded(res):
-                out['deleted'].append(drv)
+                # `pending` (3010): a törlés csak az újraindításkor fejeződik be.
+                out['deleted'].append(dict(drv, pending=res.returncode == 3010))
                 logging.info(f"[{log_tag}] Törölve (2. kör): {nm} ({drv.get('original', '')}) - "
                              f"{drv.get('provider', '?')} [{drv.get('class', '?')}]")
                 _say(f'  ✅ {nm} törölve (a nyomtatósor leállítása után)')
@@ -610,12 +646,13 @@ def delete_failure_text(res, limit=140):
 def in_use_explanation(count):
     """A "nyomtatósor-eszköz tartja" kimenetel magyarázata - EGY szöveg, hogy a kézi
     törlés és az AutoFix ugyanazt mondja róla."""
-    return (f'   Ebből {count} db-ot a nyomtatósor ESZKÖZ-csomópontja tart, nem a Spooler '
-            f'szolgáltatás - ezért a leállítása sem segített rajtuk. Ez akkor fordul elő, '
-            f'ha a driverhez telepített nyomtató tartozik: előbb a nyomtatót kell '
+    return (f'   Ebből {count} db-ot egy telepített eszköz bejegyzése tart (jellemzően a '
+            f'nyomtatósoré), nem a Spooler szolgáltatás - ezért a leállítása sem segített rajtuk. '
+            f'Ha a driverhez telepített nyomtató tartozik, előbb a nyomtatót kell '
             f'eltávolítani (Beállítások → Bluetooth és eszközök → Nyomtatók és lapolvasók), '
             f'és utána törölhető a driver. A Windows saját virtuális nyomtatóinál '
-            f'(Print to PDF, XPS Document Writer) ez normális, és nincs is vele teendő.')
+            f'(Print to PDF, XPS Document Writer) ez normális, és nincs is vele teendő. '
+            f'Más drivernél: szellemeszköz-törlés vagy újraindítás után próbáld újra.')
 
 
 # ---------------------------------------------------------------------------
@@ -641,8 +678,10 @@ INSTALL_DRIVER_TIMEOUT = 900
 # összehasonlításnak (pl. verify_failed_installs) - vagyis néma hamis eredményt.
 _DRIVER_STORE_MUTATORS = (
     '/add-driver', '/delete-driver', '/remove-device', '/scan-devices',
-    '/add-package', '/remove-driver', '/export-driver',
+    '/add-package', '/remove-driver',
 )
+# Az `/export-driver` 2026-12-28 óta NINCS itt: csak olvas. Miatta a „Kijelöltek mentése” után a
+# lista elavultnak számított, egy fölösleges DISM-kör indult, és a technikus kijelölése elveszett.
 
 
 def drop_driver_list_cache(api):

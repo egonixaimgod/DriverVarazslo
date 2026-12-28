@@ -16,6 +16,7 @@ import time
 import logging
 import shutil
 import winreg
+from app import tempclean_core
 from datetime import datetime, timezone
 # === /AUTO-IMPORTS ===
 
@@ -653,9 +654,9 @@ def _rd_tree(run, path):
 def remove_upgrade_leftovers(run, log, sys_drive=None):
     """A félbemaradt funkciófrissítés telepítőjének maradéka (a rendszermeghajtó gyökerén
     a `$WINDOWS.~BT` és a `$WINDOWS.~WS`, MÁS NEM) törlése. Ami a sima `rd` után megmaradt
-    (a telepítő más tulajdonossal hagyja), azon a Rendszergazdák csoport átveszi a tulajdont
-    és a jogot, majd újra `rd`. A `takeown` `/D` nélkül fut: a válaszbetű nyelvfüggő, és
-    zárt stdin-nel a kérdésnél nem áll meg (mérve 2026-11-23). A verdikt a visszaolvasás.
+    (a telepítő más tulajdonossal hagyja), azt a közös `tempclean_core.remove_tree` viszi el
+    (2026-12-28 óta: a korábbi közvetlen `takeown /R` + `icacls /T` a mappában lévő linkeken át az
+    élő rendszer jogait is átírhatta). A verdikt a visszaolvasás.
     Visszatérés: a problémák listája (üres = nincs maradék)."""
     root = (sys_drive or os.environ.get('SystemDrive') or 'C:').rstrip('\\/') + '\\'
     problems = []
@@ -668,11 +669,7 @@ def remove_upgrade_leftovers(run, log, sys_drive=None):
         log(f'🧹 {name} törlése (a félbemaradt frissítés telepítőjének maradéka)...')
         _rd_tree(run, path)
         if os.path.exists(path):
-            logging.warning(f"[WU_UPGRADE] {path} a törlés után is megvan - tulajdonjog és jog átvétele, újra.")
-            run(['takeown', '/F', path, '/R', '/A'], timeout=UPGRADE_DELETE_TIMEOUT, ok_codes=(0, 1))
-            run(['icacls', path, '/grant', '*S-1-5-32-544:F', '/T', '/C', '/Q'],
-                timeout=UPGRADE_DELETE_TIMEOUT, ok_codes=(0, 1))
-            _rd_tree(run, path)
+            tempclean_core.remove_tree(run, path)
         if os.path.exists(path):
             msg = (f'a {name} nem törölhető teljesen (zárolva - fut a Windows telepítője?); '
                    f'újraindítás után nyomd meg újra a gombot')

@@ -61,6 +61,14 @@ class GuiCliModeMixin:
             return {'success': False, 'error': 'relaunch failed'}
         return {'success': True}
 
+    def restart_app(self, cli=False):
+        """A program újraindítása ugyanabban a módban, pl. miután a TEMP ürítése a futó exe
+        kicsomagolt fájljait is elvitte (app/tempclean_core.py: own_runtime_missing). A felület
+        siker esetén az `exit_app`-pal zárja be ezt a példányt."""
+        if not relaunch_detached(['--cli'] if cli else [], 'a takarítás a program saját ideiglenes fájljait is törölte'):
+            return {'success': False, 'error': 'relaunch failed'}
+        return {'success': True}
+
     def exit_app(self):
         """A program azonnali lezárása (a CLI-re váltás után hívja a felület).
 

@@ -190,11 +190,13 @@ class GhostTest(unittest.TestCase):
 
 
 class TempServicesTest(unittest.TestCase):
-    def test_running_line_before_stop(self):
+    def test_running_state_is_known_before_stop(self):
         quiet()
         seen = []
-        tempclean_core.stop_services(lambda cmd, **k: seen.append(cmd[-1]) or _res('RUNNING:bits'), ['bits'])
-        self.assertLess(seen[0].index("'RUNNING:'"), seen[0].index('Stop-Service'))
+        got = tempclean_core.stop_services(lambda cmd, **k: seen.append(cmd[-1]) or _res('RUNNING:bits\nASKED'), ['bits'])
+        self.assertEqual(got, ['bits'])
+        self.assertNotIn('Stop-Service', seen[0])      # előbb külön hívás kérdezi le, mi futott
+        self.assertIn('Stop-Service', seen[1])
 
 
 if __name__ == '__main__':

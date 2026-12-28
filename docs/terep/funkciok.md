@@ -282,6 +282,29 @@ Asztali gépen ugyanaz a séma (explicit kérés), a billentyűzet/akku sor nél
 - **Mérve (Word COM, ezen a gépen):** minden mező a sablonban 1 sor, és **egyetlen mező 2 sorba törése már 3 oldalt ad**. A határ pontos: 1. gép neve 27 karakter → 2 oldal, 28 → 3; Tárhely `512GB NVMe SSD Samsung PM98` (27) → 2, 28 → 3; Állapot 37 → 2, 38 → 3. A maximum a konkrét szöveg betűinek szélességétől függ (arányos betűtípus), ezért a felület „kb.”-ot ír.
 - **Ellenőrizve:** 3 új teszt (`LongLineTests`), élő Word-futás 3 esetre, headless kép (piros név + „51 / kb. 27”, a lerövidített Tárhely zöld „most már kifér”), `node --check` + undefined-name scan (737 név, 0 találat).
 
+### Bolti tábla: a teljes kód átnézése (2026-12-28)
+
+**Kérés:** *„nézd át ezt a bolti tábla nyomtatás részt is ugyanúgy mint a többit alaposan”*. A lap kinézetéhez nem nyúltunk: 96 kombinációban (laptop/asztali × akció × Windows × árformák) a kitöltött docx bájtra azonos a Build 481-ével. Egyetlen eltérés szándékos: a fél százalék.
+
+- **Más százalék a képernyőn és a papíron:** 200 000 → 175 000 = 12,5%. A JS `Math.round` 13-at mutatott, a Python `round` (páros felé kerekít) 12-t nyomtatott. Most mindkettő 13.
+- **Elbukott nyomtató-lekérdezés tényként:** a `SilentlyContinue` miatt a hibás CIM-lekérdezés üres kimenet + 0-s kód (mérve egy nem létező osztállyal) → „Nincs hozzáadott nyomtató a Windowsban”, a napló pedig azt írta, hogy a legutóbbi nyomtató „már nincs a gépen”.
+- **Elveszett betűk:** a nézetbe visszalépve a kártyák a válasz megérkezésekor (a CIM itt 3,1 mp) újrarajzolódtak, és a fókusz elveszett. Ugyanez a nyomtatás eredményénél.
+- **A régi „✅ Elküldve” kint maradt** az új nyomtatás alatt és hiányzó mezőnél is.
+- **Név-előtag:** a „HP M775” kérésre a „HP M775 UPD” is átment az ellenőrzésen (`StartsWith`). Megelőzés: a bolt gépén ma nincs olyan nyomtató, amelyiknek a neve egy másik eleje lenne.
+- **240 mp-es időtúllépés:** a rejtett Word ott maradt, és fogta a fájlt. Most a szkript kiírja a saját Wordje PID-jét, és csak azt állítjuk le. Ha az `OK` már kijött, a tábla kiment, az időtúllépés nem bukás.
+- **Az alapértelmezett nyomtató és a nevek** a `System.Drawing.Printing.PrinterSettings`-ből jönnek (mérve: 41 + 11 ms a CIM 3059 + 579 ms-a helyett).
+- **CLI:** a kötelező mezőkből nem lehetett kilépni; bukás után mindkét gépet elölről kellett begépelni.
+- **Élő próba** a PrintOut sora nélkül (Microsoft Print to PDF): 3,5 mp, 2 oldal, a Word bezárult, az alapértelmezett nyomtató maradt. **Valódi nyomtatással és valódi sor-törléssel NEM próbáltuk.**
+
+#### Beragadó nyomtatási sor (2026-12-28, a bolt gépén mérve)
+
+Terepi jelzés: *„a nyomtató que-ba beragadnak azok a nyomtatási szarok, de ettől függetlenül kinyomtatja”*. Csak olvasva mértük:
+- „WEBSHOP HP LaserJet 700 color MFP M775 [A4F3B7]”: **Microsoft IPP Class Driver**, WSD-port, `KeepPrintedJobs=False`. 7 feladat állt benne 12-23 óta, mind `Complete` (StatusMask 4096), és **egyik sem a mi programunké** (Garanciajegy, PDF, Word-irat). A PrintService-napló mindegyiket kinyomtatottnak írja (307-es esemény).
+- 12-23-án erre a nyomtatóra 7 feladat ment, és mind a 7 bent ragadt. A TCP/IP-porton (RAW 9100) lévő „BOLT hp LaserJet 1320” és a Zebra egyetlen feladata sem.
+- **Következtetés:** nem a program, hanem ennek a nyomtatónak az IPP/WSD-kapcsolata nem veszi ki a kész feladatot. Hogy a nyomtató vagy a Windows hibázik-e, azt nem mértük. Valószínű végleges megoldás (nem próbáltuk): a nyomtató Standard TCP/IP porton, HP UPD driverrel.
+- Az „NNG-B1” egy 2024-es tesztoldallal „eltávolítás alatt” áll (0x2012: hiba + megőrzött), ezt a gomb szándékosan nem bántja.
+- **Elvetett első változat:** a saját kész feladatunkat a követő szál 3 perc után magától törölte volna. A „kész” csak a Windows átadását jelenti, a törlés papírhiánynál a nyomtatón is visszavonhatná a lapot, ezért a törlés gombra került.
+
 ### Reports, printing & small features
 
 - **System report generation** (`generate_system_report(self, note=None)` in `app/gui/report.py`): HTML via raw f-string concatenation, called synchronously. WMI/smartctl values must go through the inline `g()` (null-safe) and `e()` (HTML-escape) helpers. **GPU VRAM must not be read from `Win32_VideoController.AdapterRAM`** (32-bit UInt32; NVIDIA returns overflow sentinel ≈4GB for bigger cards — field-confirmed on a 12GB RTX 3060): the PowerShell block cross-references `PNPDeviceID` against `HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-...}\00XX\MatchingDeviceId` and reads 64-bit `HardwareInformation.qwMemorySize` (GPU-Z technique), falling back to AdapterRAM only without a registry match. The report `<style>` sets `-webkit-print-color-adjust: exact`/`print-color-adjust: exact` on `*` — without it print/PDF drops backgrounds. The `note` param renders as one bordered `<div class="note-line">` per line (padded to ≥4 lines by Python; the page-fit script then adds or removes EMPTY lines — see [A riport mindig 1 oldal](#a-riport-mindig-1-oldal-és-kitölti-a-lapot-2026-09-25-mérve)) — **do not** return to a `repeating-linear-gradient` for ruled lines (inconsistent band thickness at fractional print-DPI, field-confirmed). Sets `self._last_report_path` (used by the store printer). **A `g()` helper a string-értékeket trimmeli**: a WMI több mezőt szóközökkel tölt fix hosszúra (`Win32_Processor.Name` = `'AMD Ryzen 5 5600 6-Core Processor              '`) — HTML-ben ez nem látszik, bemásolva/PDF-be mentve igen.
@@ -393,6 +416,8 @@ Vagyis **ezen a gépen EGYETLEN SMBIOS mező sem hordozza a gyártót**; az egye
 - a takarítás a **futó exe `_MEI<pid>` mappáját** is törölni próbálja. A `shutil.rmtree` nem atomikus, és a Windows csak a DLL/pyd fájlokat zárolja — az adatfájlokat (`ui.html`) nem. A 2026-09-22-i futásban nem lett kár (ellenőrizve: 50 fájl, `ui.html` és `base_library.zip` megvan), mert a bejárás előbb ütközött a zárolt `base_library.zip`-be. **Ha valaha egy „takarítás után elszállt/üres lett a felület" bejelentés jön, itt kezdd** — de a válasz akkor sem kivétel-lista, hanem legfeljebb az, hogy a takarítás után a program figyelmeztet/újraindul.
 
 #### RENDSZER KARBANTARTÁS: ÁTDOLGOZVA (2026-09-22, mérve)
+
+> **2026-12-28-án TELJESEN ÚJRAÉPÍTVE** (grep: `2026-12-28: Rendszer karbantartás`). A mérések és a felhasználói döntések innen érvényesek, a függvénynevek (`_temp_clean_category_defs`, `SPECIAL_CATEGORIES`, `_is_reparse`, `clean_thumbnails`) már nem léteznek.
 
 **Explicit user decision:** a felhasználó átnézést kért (*„azt még egy régi gemini modellel csináltam… minden megfelelően működik azon a pagen?"*), majd a jelentés alapján mind a négy javaslatot kérte: hibák javítása, méret kategóriánként + szabad hely, új kategóriák, a színprofil-kategória kivétele. **Az egyszerűség szándékos** (*„tetszik, hogy ilyen faék egyszerű"*) — a nézet továbbra is: pipáld ki → törlés.
 
@@ -898,3 +923,29 @@ Explicit user decision: *„akkor nézd át most nekem a mentés és visszaáll�
 **Felület:** a sorrend A) hova, B) melyik mentésből, C) mit; soronként „fent van” / „hiányzik”, „Csak ami hiányzik” gomb, figyelmeztető sáv, több mentésnél választó, a kész mentésnél „Mappa megnyitása”. A szöveg nem ígéri többé, hogy egy törlés „mindig visszacsinálható”. Headless böngészőben, csonkolt adattal megnézve.
 
 **Ami NINCS mérve:** lásd a `17d-mentes.md` „NEM mérve valódi gépen” sorát.
+
+## 2026-12-28: Rendszer karbantartás, teljes újraépítés
+
+**Kérés (explicit user decision, szó szerint):** *„ott igazából ujra is alkothatod az egesz page-t nagyon haszontalan szarnak erzem az egeszet meg szarul is nez ki atlathatatlan”*; *„a chrome jelszavakat meg ezeket meg veletlen se tudjam törölni alapbol, tehat alapbol ne legyen kipipalva ez a bongeszos cookies meg jelszavas baromsag … ha bepipalom akkor irja oda h mindenbe vissza kell jeentkezni … es alapbol sose legyne bepipalva!”*; *„szabad kezet adok”*.
+
+**A régi kód hibái (kódból, illetve a HEAD-kódon generált mappán lefuttatva):**
+
+| hiba | bizonyíték | most |
+|---|---|---|
+| a Lomtár lekérdezésének hibája „✅ A Lomtár már üres volt” lett | HEAD, hibát adó csonk: ez a sor, utána „✅ Kész!” | `state='unknown'`, ⚠️ |
+| válasz nélküli szolgáltatás-lekérdezés = „egyik sem futott” | HEAD: `Stop-Service` lefutott, `Start-Service` nem, a WU leállítva maradt | `None`: semmit nem állít le, kiírja |
+| a felhasználói TEMP ment elsőként, pedig ott vannak a futó exe fájljai | PyInstaller-próbaexe: futás közben törölhető a `base_library.zip`, `ui.html`, `_ssl.pyd`, `libssl`; utána `import ssl` → `No module named '_ssl'`. Zárolt: `python312.dll`, betöltött pyd-k | utolsó lépés + kimondott újraindítás |
+| `tempfile.gettempdir()` nem írható %TEMP% mellett a `C:\TEMP`-re vagy a munkamappára esik | Python-dokumentáció, kód | a %TEMP%/%TMP%/gyári hely közvetlenül, `refuse_reason` |
+| a WU-telepítő maradékánál `takeown /R` + `icacls /T` | generált junctionnel mérve: mindkettő ÁTMEGY a linken, a mögötte lévő fájl jogát írta át (az `rd /s` nem) | `remove_tree`: csak link nélküli mappán |
+| a frissítés-megosztás gyorsítótárának útvonala elavult | [Microsoft](https://learn.microsoft.com/en-us/windows/deployment/do/delivery-optimization-workflow): `ServiceProfiles\NetworkService\…\DeliveryOptimization\Cache` | mindkét hely |
+| a CLI kérdés nélkül ürítette a Lomtárat; a megszakított kategória is ✅-t kapott; olvashatatlan mappa = „1 zárolt fájl” | kód | kérdés figyelmeztetésekkel; ❗; külön sor |
+
+**Mérések (fejlesztői gép, nem emelt jog):** 20 000 fájl mérete 1,77 → 0,05 mp (a mappalista adataiból), törlése 5,80 → 4,88 mp (`rd` 2,50, de az nem mondja meg, mi maradt ki); 1500 szint mély mappa törlődik; a teljes méret-felmérés 1,86 mp. A böngésző-gyorsítótár 1,15 GB, a sütik 3,1 MB / 6 profil.
+
+**`defrag C: /A` admin nélkül 0x89000024 hibát ír, a kilépési kódja mégis 0.** Az `Optimize-Volume` `$ErrorActionPreference='Stop'` mellett is továbbfutott a hiba után (`DONE` jött): csak a parancsra tett `-ErrorAction Stop` állítja meg. `chkdsk /scan` admin nélkül: 3-as kód. A kódok: [Microsoft](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/chkdsk).
+
+**`file_privileges()`:** a SeBackup/SeRestore jog a listázást és a törlést a jogosultság-listák ellenére engedi, tulajdont és jogot nem ír át (a `KernelBase` `DeleteFileW`/`RemoveDirectoryW`/`FindFirstFileExW` hívásai backup-szándékkal nyitnak: visszafejtett konstansokból). Emelt jogon NEM próbáltam.
+
+**Tesztek:** `test_tempclean_1228.py` (33 eset + `tempclean_view_harness.js`): hamis Chrome-, Edge- és Firefox-profilon minden pipa mellett megmarad a `Login Data`, `Web Data`, `History`, `Bookmarks`, `logins.json`, `key4.db`.
+
+**NEM mérve:** a takarítás emelt jogon, valódi `Windows.old`-dal, élő szolgáltatás-leállítással; a DISM, a chkdsk és az `Optimize-Volume` adminként; a program újraindulása a kész exéből a takarítás után.

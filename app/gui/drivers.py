@@ -12,8 +12,13 @@ from datetime import datetime
 from app import backup_core
 from app import drivers_core
 from app import win32
+from app.common import spawn_failed
 from app.wu_core import export_drivers_backup
 # === /AUTO-IMPORTS ===
+
+# Ennyi egymás utáni beragadt törlés után szólunk, hogy az egész eszközkezelő áll (csomagonként
+# DELETE_DRIVER_TIMEOUT mp megy el). A törlés ettől NEM áll le (CLAUDE.md 1. elv).
+STALL_ADVICE_AFTER = 3
 
 
 def _pkg_key(pkgs):
@@ -25,7 +30,7 @@ def _pkg_key(pkgs):
 class GuiDriversMixin:
     """Driverek kezelése nézet: listázás (online/offline) és törlés. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
-    def get_printer_driver_infs(self, known_drivers=None):
+    def get_printer_driver_infs(self, known_drivers=None, target=None):
         """Melyik listázott csomagok számítanak NYOMTATÓ-drivernek (a lista szűréséhez).
 
         MIÉRT UGYANAZ A FÜGGVÉNY, AMIT AZ AUTOFIX HASZNÁL (`wu_core._collect_printer_protection`
@@ -53,8 +58,12 @@ class GuiDriversMixin:
         TELEFON-driver esett a "nyomtató" halmazba (ADB, modem, COM-port, hálókártya) -
         csak mert van egy Samsung nyomtató is a gépen. A TÖRLÉSNÉL ez a túlvédés indokolt
         és marad (egy elvesztett nyomtató-driver a nyomtató nélkül nem telepíthető vissza),
-        a LISTÁBAN viszont nem véd semmit, csak elveszi a technikustól a látványt."""
-        logging.info(f"[API] get_printer_driver_infs({len(known_drivers or [])} csomag)")
+        a LISTÁBAN viszont nem véd semmit, csak elveszi a technikustól a látványt.
+
+        `target`: a lista lemeze (2026-12-28). Másik Windows listájánál ANNAK az INF-jeiből
+        döntünk: az `oemNN.inf` szám ott más drivert jelent, mint a futó gépen."""
+        target = target or self.target_os_path
+        logging.info(f"[API] get_printer_driver_infs({len(known_drivers or [])} csomag, cél: {target or 'élő rendszer'})")
         try:
             from app.wu_core import collect_printer_packages
             drivers = known_drivers or []
@@ -63,7 +72,7 @@ class GuiDriversMixin:
                 return {'published': [], 'count': 0}
             # UGYANAZ AZ EGY FÜGGVÉNY, amit az AutoFix törlés-védelme is hív - így a két
             # képernyő szerkezetileg nem mondhat mást ugyanarról a csomagról.
-            found = collect_printer_packages(self._run, drivers)
+            found = collect_printer_packages(self._run, drivers, target)
             hits = [d for d in drivers if (d.get('published') or '').lower() in found]
             logging.info(f"[PRINTER-FILTER] {len(hits)} nyomtató-driver a(z) {len(drivers)} "
                          f"csomagból elrejtve.")
@@ -381,7 +390,6 @@ class GuiDriversMixin:
         root = backup_core.manual_backup_root(target)
         folder = None
         try:
-            backup_core.prune_manual_backups(root, keep=backup_core.MANUAL_BACKUP_KEEP - 1)
             emit('💾 Mentés a törlendő driverekről, hogy szükség esetén vissza lehessen rakni őket...')
             if target:
                 r = backup_core.backup_drivers(self._run, emit, self._check_cancel, root, target,
@@ -405,6 +413,12 @@ class GuiDriversMixin:
                     emit(f'   ✅ {ok}/{len(published_names)} csomag elmentve ({mb} MB): {dest}')
         except Exception as e:
             logging.error(f"[DELETE] A törlés előtti mentés kivétellel elszállt: {e}", exc_info=True)
+        if folder:
+            # Csak a SIKERES mentés után (2026-12-28): előtte egy bukott mentés is elvitte a legrégebbit.
+            backup_core.prune_manual_backups(root)
+        if getattr(self, '_cancel_flag', False):
+            logging.info("[DELETE] Megszakítva a mentés közben - visszaállítási pont nem készül, törlés nem indul.")
+            return folder
         if not folder:
             logging.warning("[DELETE] A törlés előtti mentés NEM készült el - a törlés folytatódik.")
             emit('   ⚠️ A mentés NEM készült el - a törlés ettől még lefut. Ha biztosra akarsz menni, '
@@ -414,6 +428,25 @@ class GuiDriversMixin:
         else:
             self._create_restore_point_sync(task_id='delete', label='kézi driver-törlés')
         return folder
+
+    def _confirm_deleted(self, suspects, target, say):
+        """A „sikeres” törlések visszaolvasása (2026-12-28): ami a Windows csomaglistájában még
+        mindig ott van, az nem törlődött. `suspects`: a sikert jelentett, de INF-jüket megtartó
+        csomagok (`drivers_core.published_inf_left`). Visszatérés: a megmaradtak listája."""
+        if not suspects:
+            return []
+        logging.warning(f"[DELETE] A törlés sikert jelentett, de az INF még ott van - visszaolvasás: {suspects}")
+        why = []
+        drivers = (self._get_offline_drivers(why, target) if target else self._get_third_party_drivers(why)) or []
+        if why:
+            say(f'⚠️ {len(suspects)} csomag törlése nem ellenőrizhető ({why[0]}): {", ".join(suspects)}')
+            return []
+        names = {(d.get('published') or '').strip().lower() for d in drivers}
+        left = [p for p in suspects if p.strip().lower() in names]
+        logging.info(f"[DELETE] Visszaolvasva: {len(suspects)} gyanúsból {len(left)} maradt a listában: {left}")
+        for p in left:
+            say(f'  ❌ {p}: a Windows sikert jelentett, de a csomag még mindig fent van')
+        return left
 
     def delete_drivers(self, published_names, reboot=False, list_target=None):
         logging.info(f"[API] delete_drivers() - {len(published_names)} driver, "
@@ -435,6 +468,10 @@ class GuiDriversMixin:
             total = len(published_names)
             success = 0
             fail = 0
+            pending = 0             # 3010: a törlés az újraindításkor fejeződik be
+            stalls = 0              # egymás utáni beragadások
+            suspects = []           # sikert jelentett, de az INF-je még ott van
+            say = lambda m: self.emit('task_progress', {'task': 'delete', 'log': m})
             # "EGY TELEPÍTETT ESZKÖZ MÉG HASZNÁLJA" (0xE000023D): nem végleges bukás, hanem
             # megszüntethető akadály - a köteg VÉGÉN egyszer leállítjuk a nyomtatósort és
             # újrapróbáljuk (ugyanaz a mag, amit az AutoFix használ). Terepi eset, amiből
@@ -448,8 +485,7 @@ class GuiDriversMixin:
             backup_folder = self._backup_before_delete(published_names, target)
             self.emit('task_progress', {'task': 'delete', 'log': f'\nKijelölt driverek törlése indult ({total} db{where})'})
 
-            cancelled = False
-            i = 0
+            cancelled = no_spawn = False
             for i, pub in enumerate(published_names):
                 if self._cancel_flag:
                     self.emit('task_progress', {'task': 'delete', 'log': '❗ Törlés megszakítva a felhasználó által!'})
@@ -469,15 +505,31 @@ class GuiDriversMixin:
                         self._run, pub, target,
                         timeout=None if target else drivers_core.DELETE_DRIVER_TIMEOUT)
 
+                    if spawn_failed(res):
+                        # A Windows nem tud új folyamatot indítani: minden további törlés is azonnal elbukna.
+                        logging.error(f"[DELETE] A Windows nem indít új folyamatot (0xC0000142) - megállunk: {pub}")
+                        say('❌ A Windows nem tud több programot indítani - indítsd újra a gépet, és folytasd utána a törlést.')
+                        no_spawn = True
+                        break
+                    stalls = stalls + 1 if drivers_core.delete_stalled(res) else 0
                     if drivers_core.delete_stalled(res):
                         fail += 1
                         logging.warning(f"[DELETE] BERAGADT: {pub} (returncode={res.returncode}) - "
                                         f"az eszközverem nem válaszol, újraindítás után törölhető.")
                         self.emit('task_progress', {'task': 'delete', 'log':
                                   f'  ⏱️ {pub}: az eszköz nem válaszol a törlési kérésre - indítsd újra a gépet, és utána töröld újra.'})
+                        if stalls == STALL_ADVICE_AFTER:
+                            logging.warning(f"[DELETE] {stalls} egymás utáni beragadás - a törlés folytatódik, a technikus dönthet.")
+                            say(f'⚠️ {stalls} csomag egymás után beragadt: a Windows eszközkezelője nem válaszol. '
+                                'A törlés megy tovább, de gyorsabb, ha megnyomod a Mégsét, újraindítod a gépet, és utána folytatod.')
                     elif drivers_core.delete_succeeded(res):
                         success += 1
-                        self.emit('task_progress', {'task': 'delete', 'log': f'  ✅ {pub} törölve'})
+                        if res.returncode == 3010:
+                            pending += 1
+                        elif drivers_core.published_inf_left(pub, target):
+                            suspects.append(pub)
+                        self.emit('task_progress', {'task': 'delete', 'log': f'  ✅ {pub} törölve'
+                                  + (' (az újraindításkor fejeződik be)' if res.returncode == 3010 else '')})
                     elif drivers_core.delete_blocked_in_use(res):
                         # A köteg végén, a nyomtatósor leállítása után újrapróbáljuk.
                         in_use.append({'published': pub})
@@ -497,7 +549,8 @@ class GuiDriversMixin:
 
             # MÁSODIK KÖR: amit "egy telepített eszköz használ" - a nyomtatósor átmeneti
             # leállításával. UGYANAZ A MAG, amit az AutoFix törlési fázisa hív.
-            if in_use and not cancelled:
+            blocked = 0
+            if in_use and not cancelled and not no_spawn:
                 r = drivers_core.retry_in_use_deletes(
                     self._run, in_use,
                     log=lambda m: self.emit('task_progress', {'task': 'delete', 'log': m}),
@@ -506,6 +559,9 @@ class GuiDriversMixin:
                     target_os_path=target)
                 success += len(r['deleted'])
                 fail += len(r['failed'])
+                pending += sum(1 for d in r['deleted'] if d.get('pending'))
+                suspects += [d['published'] for d in r['deleted'] if not d.get('pending')
+                             and drivers_core.published_inf_left(d['published'], target)]
                 if r['failed']:
                     self.emit('task_progress', {'task': 'delete', 'log':
                               f'\n❌ {len(r["failed"])} csomagot így sem lehetett eltávolítani:'})
@@ -515,6 +571,14 @@ class GuiDriversMixin:
                     # A KONKRÉT ok és a valódi teendő - nem elég annyi, hogy "sikertelen".
                     self.emit('task_progress', {'task': 'delete',
                               'log': drivers_core.in_use_explanation(len(r['still_in_use']))})
+            elif in_use:
+                blocked = len(in_use)
+                say(f'⏸️ {blocked} csomagot egy telepített eszköz használt, az újrapróbálásuk elmaradt.')
+            cancelled = cancelled or bool(self._cancel_flag)
+            kept = self._confirm_deleted(suspects, target, say)
+            success -= len(kept)
+            fail += len(kept)
+            left = max(0, total - success - fail - blocked)
 
             # Post-delete scan
             is_offline = bool(target)
@@ -535,9 +599,13 @@ class GuiDriversMixin:
                     flog(f'⚠️ A szűrő-driver bejegyzések ellenőrzése nem futott le ({e}).')
             if not is_offline and not is_pe and success > 0:
                 self.emit('task_progress', {'task': 'delete', 'log': 'Hardverek újraszkennelése...', 'status': 'Hardverek újraszkennelése...'})
-                self._run(['pnputil', '/scan-devices'])
+                scan = self._run(['pnputil', '/scan-devices'], timeout=300)
                 time.sleep(10)
-                self.emit('task_progress', {'task': 'delete', 'log': '✅ Hardverek frissítve!'})
+                if getattr(scan, 'returncode', 0) in (0, 3010):
+                    say('✅ Hardverek frissítve!')
+                else:
+                    logging.warning(f"[DELETE] A hardver-újraszkennelés {scan.returncode} kóddal ért véget.")
+                    say('⚠️ A hardverek újraszkennelése nem futott le - a gép újraindításakor magától megtörténik.')
                 # A törölt hangcsomag effektjére mutató hivatkozás a hangkimenet beállításában
                 # (2026-12-04, Dóra_PC; app/audiofx_core.py) - a törlés itt fejeződik be.
                 try:
@@ -549,19 +617,24 @@ class GuiDriversMixin:
                     self.emit('task_progress', {'task': 'delete', 'log':
                               f'⚠️ A hangkimenetek beállításának ellenőrzése nem futott le ({e}).'})
 
-            if cancelled:
-                self.emit('task_progress', {'task': 'delete', 'log': f'\n--- MEGSZAKÍTVA! Sikeres: {success}, Sikertelen: {fail} ---', 'current': i, 'total': total})
-                self.emit('task_complete', {'task': 'delete', 'success': success, 'fail': fail,
-                                            'counter': '❗ Megszakítva',
-                                            'status': f'❗ Megszakítva! Sikeres: {success}, Sikertelen: {fail}'})
-            else:
-                saved = (f'💾 Mentés: {backup_folder}' if backup_folder
-                         else '⚠️ mentés NEM készült (lásd fent)')
-                self.emit('task_progress', {'task': 'delete', 'log': f'\n--- Sikeres: {success}, Sikertelen: {fail} ---\n{saved}', 'current': total, 'total': total})
-                self.emit('task_complete', {'task': 'delete', 'success': success, 'fail': fail,
-                                            'counter': f'✅ {success} / ❌ {fail}',
-                                            'status': f'Kész! Sikeres: {success}, Sikertelen: {fail} · {saved}'})
-
+            # A ZÁRÓ SOR csak azt sorolja, ami nem nulla: a „Sikertelen: 0” a CLI-ben hibának látszott,
+            # a „Kész!” pedig bukott törlésre is kijött (2026-12-28).
+            parts = [f'törölve: {success}'] + [f'{k}: {n}' for n, k in (
+                (fail, 'nem sikerült'), (blocked, 'használatban maradt'), (left, 'nem került sorra')) if n]
+            head = ('❗ Megszakítva' if cancelled and (left or blocked) else '✅ Kész' if not fail and not left
+                    else '❌ Nem sikerült' if not success else '⚠️ Részben kész')
+            verdict = f"{head} - {', '.join(parts)}"
+            saved = (f'💾 Mentés: {backup_folder}' if backup_folder
+                     else '⚠️ mentés NEM készült (lásd fent)')
+            logging.info(f"[DELETE] {verdict}; újraindításkor fejeződik be: {pending}; mentés: {backup_folder}")
+            note = (f'\n🔄 {pending} csomag törlése a gép újraindításakor fejeződik be.' if pending else '')
+            self.emit('task_progress', {'task': 'delete', 'log': f'\n--- {verdict} ---{note}\n{saved}',
+                                        'current': success + fail, 'total': total})
+            self.emit('task_complete', {'task': 'delete', 'success': success, 'fail': fail,
+                                        'counter': f'✅ {success}' + (f' / ❌ {fail}' if fail else ''),
+                                        'status': verdict + (' · 🔄 újraindítás kell a befejezéséhez' if pending else '')
+                                        + f' · {saved}'})
+            if not cancelled:
                 # Újraindítás ha kérték
                 if reboot and success > 0 and filters_failed:
                     logging.error("[DELETE] Az újraindítás elmarad: halott szűrő-bejegyzés maradt.")
@@ -570,6 +643,6 @@ class GuiDriversMixin:
                 elif reboot and success > 0:
                     self.emit('task_progress', {'task': 'delete', 'log': '\n🔄 Újraindítás 5 másodperc múlva...'})
                     time.sleep(5)
-                    self._run(['shutdown', '/r', '/t', '0', '/f'])
+                    self._run(['shutdown', '/r', '/t', '0', '/f'], ok_codes=(0, 1115, 1190))
 
         self._safe_thread('delete', worker)
