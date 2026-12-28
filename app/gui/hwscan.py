@@ -17,6 +17,7 @@ import queue
 from collections import Counter
 from app.common import _ps_quote, _app_data_dir
 from app import dlprogress_core
+from app import drivers_core
 from app import dupdrivers_core
 from app import storeapps_core
 from app import wusettings_core
@@ -3221,6 +3222,8 @@ try {
             self.emit('task_progress', {'task': 'wu_install',
                                         'log': '\n❌ A Windows Update telepítő 30 percen át nem adott életjelet - a watchdog leállította! '
                                                '(Ez tipikusan beragadt WU szolgáltatásra utal - próbáld újra, vagy a katalógus-találatokat telepítsd.)'})
+        finally:
+            drivers_core.drop_driver_list_cache(self)      # az utóellenőrzés friss csomaglistát kapjon
 
         # Kijelölt, de a telepítési listába be sem került csomagok - e nélkül némán tűnnének
         # el (a felhasználó 3 drivert jelöl ki, és csak 2-ről lát visszajelzést).

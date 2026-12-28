@@ -533,7 +533,7 @@ Napló: `2026-12-23 17-13 - build473 - DESKTOP-66B3111 - HP EliteBook 830 G8 Not
 4. **Eredménytelen eltávolítás és egy fölösleges újraindítás (~80 mp):** `Intel(R) Platformfigyelő-technológia` (`PCI\VEN_8086&DEV_9A0D`, `intelpmt.inf`) <- `TigerlakeSystem.inf`, `DriverVer=07/18/1968`. A pnputil az 1. lépésben kimondta: „Driver package is up-to-date on device: <saját példány>”. Ugyanez az ASUS X421EA-n novemberben. Az Intel az elnevező chipset-INF-eket szándékosan dátumozza 1968-ra, hogy a működő driverrel szemben veszítsenek. Most `_rebind_device` → `'kept'`, ℹ️ sorral, eltávolítás és újraindítás nélkül; az `intelpmt.inf` a `HEALTH_REPORT_SKIP_INFS`-ben (a záró jelentés gyári drivert hiányolt hozzá). A kör többi része változatlan.
 5. **Thunderbolt Control Center:** bizonyíték és javítás: `funkciok.md` (grep: `0x8024001E`).
 
-**Szabály-ellentmondás, amit NEM változtattunk meg:** az `Intel RST VMD Controller 9A0B` (osztálykód 0104, de a rendszerlemez NVMe-je nem mögötte van) drivere, az `iastorvd.inf` a törlésben lekerült. Driver nélkül az eszköznek nincs osztálya, ezért az osztály-alapú tároló-kapu nem fogta meg, és a WU visszatette (Intel SCSIAdapter 18.7.6.1010 + Extension). Ez ellentmond a „tároló soha” szabálynak, de az eredmény jó: enélkül a fix maga hagyna egy driver nélküli eszközt. A felhasználó döntése kell hozzá.
+**Szabály-ellentmondás, amit NEM változtattunk meg:** az `Intel RST VMD Controller 9A0B` (osztálykód 0104, de a rendszerlemez NVMe-je nem mögötte van) drivere, az `iastorvd.inf` a törlésben lekerült. Driver nélkül az eszköznek nincs osztálya, ezért az osztály-alapú tároló-kapu nem fogta meg, és a WU visszatette (Intel SCSIAdapter 18.7.6.1010 + Extension). Ez ellentmond a „tároló soha” szabálynak, de az eredmény jó: enélkül a fix maga hagyna egy driver nélküli eszközt. **Eldöntve (2026-12-28, explicit user decision: *„maradhat a vmd cucc persze”*): így marad.**
 
 **Megnézve, nem hiba:** `Integrated Monitor` a `monitor.inf`-en; a `fmapoext_gna.inf` újabb Fortemedia-kiegészítőre cserélődött; a régi `tigerlakesystem.inf` (`oem70.inf`) takarítása; a záró Wi-Fi sor.
 
@@ -548,7 +548,7 @@ Napló: `2026-12-23 17-59 - build474 - DESKTOP-66B3111 - HP EliteBook 830 G8 Not
 3. **Két rokon hiba, kódból és tesztből (terepen nem láttuk):** ha egy csomag az újraindítás után is beragadt, mindig ő jött elsőnek, a mögötte állókat a lánc meg sem próbálta, és a „használatban vannak” szöveg rájuk is vonatkozott; örökre beragadt csomagnál a kért Wi-Fi-újraépítés is elmaradt.
 4. **Egymásnak ellentmondó két sor:** „⚠️ Befejezve: 2/3 maradék driver törölve.” után „✅ Minden törlendő driver eltávolítva!”. Most: „✅ A törlési fázis befejeződött.”
 
-**Megnézve, nem hiba:** `netsh wlan add profile` / `connect` rc=1 (a profil már megvan, a gép magától visszacsatlakozott); `oem0.inf` (Print to PDF) a nyomtatósor miatt marad; az Intel VMD-vezérlő drivere most is lekerült és a WU visszatette (lásd fent, a felhasználó döntése kell).
+**Megnézve, nem hiba:** `netsh wlan add profile` / `connect` rc=1 (a profil már megvan, a gép magától visszacsatlakozott); `oem0.inf` (Print to PDF) a nyomtatósor miatt marad; az Intel VMD-vezérlő drivere most is lekerült és a WU visszatette (lásd fent; 2026-12-28-án a felhasználó eldöntötte: így marad).
 
 **Megfigyelés, nem bizonyított:** egy nem jelenlévő „Intel® Smart Sound technológia OED [System]” szellemeszköz az `oem8.inf` számot viselte. A szellemeszköz-törlés a `System`, `Net` és `SoftwareDevice` osztályt némán kihagyja (`ghost_core.build_ghost_ps`, a Build 203 előtti idők óta), ezért maradt ott. Hogy ennek köze volt-e a beragadáshoz, a napló nem mutatja.
 
@@ -571,6 +571,20 @@ Napló: `C:\DriverVarazslo\DriverVarázsló_debug.log` (20:50:25 - 21:00:35). **
 **Megnézve, nem hiba:** a katalógus egyszer korlátozott (155 keresés után, ~50 mp); az `AG276QZD2` monitor Windows-driveren maradt (nincs hozzá csomag).
 
 Teszt: `tests/test_field_1223_home.py` (11 teszt, a szkriptek valódi PowerShellben; a Build 476 kódján 10 bukik). **A javítás gépen még nem futott.**
+
+### 2026-12-28: HP EliteBook 830 G8, Build 479 - hibátlan gép, egy hamis teendő, egy hamis bukás
+
+Az SSD (Windows és driverek) előtte egy Lenovo 20Q1-ben volt (`[GEP] Az előző napló másik gépé volt`), ezért a 66 törlésre ítélt csomag nagy része a Lenovóé. A lánc végigment: 51 driver, 6 újraindítás, tiszta lap 13/13, 1440/1440 szellemeszköz, a fix előtt jól működő 84 hardvereszköz mind megvan és hibátlan, a 14 hibásból 13 kapott drivert. 0 ERROR, 0 kivétel. Az óra szerinti hosszú szünetek nem a programé (a gép alapból nem az USB-s SSD-ről indult).
+
+1. **Hamis „⚠️ A HANGKÁRTYA 1 gyártói kiegészítője nem jött vissza … TEENDŐ”:** `hdx_lenovoext_dolby_forte_kd.inf`, a Lenovo maradéka, amit a törlés előtti besorolás `Nem használt`-nak írt. A 2026-11-29-i figyelmeztetés nem nézte az előzményt. Most csak arra jön, amit a gép használt (`state` = active / program / ismeretlen / hiányzó); a nem használt, nem futó és készenléti kiegészítő a többi csoportba kerül, tehát nem tűnik el szó nélkül.
+2. **Hamis végleges kizárás:** `HP Inc. - Extension - 1.6.856.0` [kód=4, hr=0x80070103], utána „Véglegesen kizárt (telepítés-hiba, utóellenőrzés sem igazolta)”, pedig `oem5.inf` 1.6.856.0 néven fent volt. Az utóellenőrzés sora előtt: `A csomaglista a gyorsítótárból (6 db, 7 mp-e olvasva)`. A gyorsítótárat (120 mp) a `_run` dobja el pnputil/DISM után; a WU telepítője saját `Popen`-nel fut, ezért 120 mp-nél rövidebb körben az „utána” lista az „előtte” lista volt, és az utóellenőrzés semmit nem igazolhatott. Hosszú körökben (a 12-i Dell 8 csomagja) ez nem látszott. Most a telepítő után mindkét út (lánc, kézi telepítés) eldobja (`drivers_core.drop_driver_list_cache`). Mellette: az igazolt csomag most a `wu_ok_uids`-be is bekerül, különben egy újra felajánlott, felment csomag a következő körben kizárt lett volna (a teszt csonkja mutatta meg; ezen a gépen a WU nem ajánlotta fel újra).
+3. **Félrevezető „⚠️ 8 db csomag NEM került vissza … dugd be az eszközt”:** `akccid`, `etd`, `etdminiptp`, `etdhsa`, `ibmpmdrv`, `tplcd` a Lenovóé; `igcc_dch`, `iclsclient` a régi Intel-driverek szoftveres kiegészítői. A listához harmadik okként bekerült: másik gép drivere vagy a régi fő driver szoftveres kiegészítője, ilyenkor nincs teendő. Hogy egy csomag melyik esetbe tartozik, azt a program nem tudja biztosan, ezért nem dönt helyettünk.
+
+**Amit a lánc jól csinált:** a Lenovo `ETD` (ELAN) szűrőjét az újraindítás előtt kivette a billentyűzet osztály-szűrőjéből (különben nem lett volna billentyűzet), és 2 halott hangeffekt-hivatkozást is.
+
+**Megnézve, nem hiba:** `Intel(R) Tigerlake telemetriaiaggregátor` kód 32 (a szolgáltatása le van tiltva ebben a Windowsban, a fix előtt is így volt); két `INTEL - System - 10.1.43.5` [kód=4] (elnevező INF, egy új csomag jutott két telepítésre, ezért nem igazolható); 4 nyomtató-csomag a meglévő nyomtatósorok miatt maradt; a driver-mentés kimaradt, mert a C: meghajtón 2,1 GB volt szabad (8 kell).
+
+Teszt: `tests/test_field_1228_hp.py` (7 teszt; a Build 479 kódján 4 bukik). **A javítás gépen még nem futott.**
 
 ### 2026-11-29: a hangkimenet mentése és visszaállítása - elutasítva (a CLAUDE.md 18. fejezetéből áthozva)
 

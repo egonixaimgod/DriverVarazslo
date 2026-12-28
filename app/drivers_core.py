@@ -645,6 +645,14 @@ _DRIVER_STORE_MUTATORS = (
 )
 
 
+def drop_driver_list_cache(api):
+    """A csomaglista gyorsítótárának eldobása olyan telepítő után, ami nem a `_run`-on át fut (a Windows
+    Update telepítője saját `Popen`): a `_run` csak a saját pnputil/DISM parancsai után teszi meg."""
+    invalidate = getattr(api, 'invalidate_driver_cache', None)
+    if invalidate:
+        invalidate()
+
+
 def mutates_driver_store(cmd):
     """Igaz, ha a parancs a DriverStore tartalmát megváltoztat(hat)ja."""
     try:

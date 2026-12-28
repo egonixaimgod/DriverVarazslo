@@ -1472,16 +1472,20 @@ class GuiAutofixMixin:
             wu_missing.update({m['uid']: m['title'] for m in matches})
             script_error, script_ended = None, False
 
+            def _remember_ok(uid):
+                """Felment csomag a lánc-állapotba, akkor is, ha ezt csak az utóellenőrzés igazolta."""
+                self._autofix_remember_wu_ok(uid, wu_ok_uids)
+                if uid and is_extension_update(wu_by_uid.get(uid)):
+                    dev = next((m.get('device') for m in matches if m.get('uid') == uid), None) or {}
+                    self._autofix_stats_set('wu_ok_ext', (self._autofix_stats_get('wu_ok_ext') or [])
+                                            + [extension_from_offer(wu_by_uid[uid], dev)])
+
             def _settle(kind, title):
                 """Egy csomag sorsa eldőlt (felment / a telepítése bukott el): nem hiányzik többé."""
                 uid = book.add(kind, title)
                 wu_missing.pop(uid, None)
                 if kind == 'ok':
-                    self._autofix_remember_wu_ok(uid, wu_ok_uids)
-                    if uid and is_extension_update(wu_by_uid.get(uid)):
-                        dev = next((m.get('device') for m in matches if m.get('uid') == uid), None) or {}
-                        self._autofix_stats_set('wu_ok_ext', (self._autofix_stats_get('wu_ok_ext') or [])
-                                                + [extension_from_offer(wu_by_uid[uid], dev)])
+                    _remember_ok(uid)
 
             def _abort_check():
                 """Az _iter_process_lines soronként hívja. A (PowerShell-es, ~0,5 mp)
@@ -1593,6 +1597,11 @@ class GuiAutofixMixin:
                     self._autofix_search_gaps.append(
                         'a Windows Update telepítője 30 percig nem adott életjelet, ezért leállítottuk')
                     self.emit('task_progress', {'task': task_id, 'log': '\n[HIBA] A WU telepítő 30 percen át nem adott életjelet - a watchdog leállította. Áttérés a katalógus-keresésre...'})
+            finally:
+                # A WU telepítője nem a `_run`-on át fut, ezért a csomaglista gyorsítótárát (120 mp) nem dobta el
+                # semmi: az utóellenőrzés a telepítés ELŐTTI listát kapta vissza, és egy felment csomagot is
+                # véglegesen kizárt (2026-12-28, HP 830 G8: `HP Inc. - Extension - 1.6.856.0`, 7 mp-es lista).
+                drivers_core.drop_driver_list_cache(self)
 
             # --- ELTŰNT CSOMAGOK: amit kértünk, de a script már nem talált meg ---
             # E nélkül a "Telepítendő driverek száma: 3" után némán 2 települt (terepi log).
@@ -1619,6 +1628,7 @@ class GuiAutofixMixin:
                     total_installed_in_session += len(verified)
                     self.emit('task_progress', {'task': task_id, 'log': f'\nℹ️ Utóellenőrzés: {len(verified)} "sikertelen" driver valójában FELKERÜLT a rendszerre (a Windows Update jelentése félrevezető volt):'})
                     for u in verified:
+                        _remember_ok(u)      # nélküle egy újra felajánlott, felment csomag a következő körben kizárt lenne
                         self.emit('task_progress', {'task': task_id, 'log': f'   ✅ {book.titles[u]}'})
                 # PENDING-REBOOT KEGYELEM: a pending-reboot miatt megszakadt kör utolsó
                 # bukott csomagja nem a saját hibájából bukott - nem tiltjuk ki véglegesen,
@@ -2906,7 +2916,14 @@ class GuiAutofixMixin:
             # (hangfeldolgozó) a "MÁSIK csomagja került fel ... az eszköz működik" ℹ️ alatt
             # állt - a WU és a katalógus ezeket nem szállítja vissza, a hangkártya csak az
             # általános driverrel ment tovább. Ezek TEENDŐK, a gyártó oldalával.
+            # CSAK AMIT EZ A GÉP HASZNÁLT (2026-12-28, HP 830 G8, az SSD előtte egy Lenovóban volt): a Lenovo
+            # `hdx_lenovoext_dolby_forte_kd.inf`-jére jött a teendő, pedig a törlés előtt semmi nem használta.
+            # Az ismeretlen előzmény (nincs `state` / 'unknown') továbbra is figyelmeztet (3. elv).
+            from app.driverusage_core import USAGE_IDLE, USAGE_PROGRAM, USAGE_STANDBY, USAGE_UNUSED
+
             def _hang_kiegeszito(p):
+                if p.get('state') in (USAGE_UNUSED, USAGE_IDLE, USAGE_STANDBY):
+                    return False
                 c = _cls(p)
                 if c == 'audioprocessingobject':
                     return True
@@ -2978,7 +2995,6 @@ class GuiAutofixMixin:
             # AMIT A FIX ELŐTT SEM HASZNÁLT SEMMI (se jelenlévő eszköz, se futó szolgáltatás), AZ NEM FIGYELMEZTETÉS
             # (2026-12-23, Lenovo 20Q1: egy sosem csatlakoztatott kártyaolvasó és egy VPN-program csomagja állt a ⚠️
             # alatt „dugd be az eszközt” tanáccsal). A kihúzott eszközé ('standby') továbbra is az.
-            from app.driverusage_core import USAGE_IDLE, USAGE_PROGRAM, USAGE_UNUSED
             idle = [p for p in missing if p.get('state') in (USAGE_UNUSED, USAGE_IDLE, USAGE_PROGRAM)
                     and not p.get('devices') and not p.get('device_ids')]
             missing = [p for p in missing if p not in idle]
@@ -3089,10 +3105,13 @@ class GuiAutofixMixin:
             # csak JELENLÉVŐ hardverre ad drivert, tehát a kihúzott bluetooth-dongle /
             # kontroller / nyomtató drivere törlődik, de nem tud visszajönni. Ez nem hiba
             # (a teljes törlés a fix lényege), csak tudni kell róla - és van rá teendő.
-            self.emit('task_progress', {'task': task_id, 'log': 'Ennek két oka lehet:'})
+            self.emit('task_progress', {'task': task_id, 'log': 'Ennek három oka lehet:'})
             self.emit('task_progress', {'task': task_id, 'log': '   1) Az eszköz NEM VOLT BEDUGVA a fix alatt - a Windows Update csak a jelenlévő hardverhez ad drivert.'})
             self.emit('task_progress', {'task': task_id, 'log': '   2) Külön telepített program drivere volt (pl. VPN, kontroller-emulátor), amit a WU nem is szállít.'})
-            self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: dugd be az eszközt, majd futtass egy szkennelést a "Driver Keresés és Telepítés" menüben - a program megkeresi hozzá a drivert. Programhoz tartozó drivernél telepítsd újra az adott programot.'})
+            # 2026-12-28 (HP 830 G8, Lenovóból áttett SSD): mind a 8 felsorolt csomag a másik gépé, vagy egy
+            # lecserélt fő driver szoftveres kiegészítője volt; ezeket nincs mit bedugni.
+            self.emit('task_progress', {'task': task_id, 'log': '   3) Másik gép drivere volt (ez a Windows / SSD korábban másik gépben futott), vagy a régi fő driver szoftveres kiegészítője - ilyenkor nincs teendő.'})
+            self.emit('task_progress', {'task': task_id, 'log': '👉 TEENDŐ: ha ehhez a géphez tartozik, dugd be az eszközt, majd futtass egy szkennelést a "Driver Keresés és Telepítés" menüben - a program megkeresi hozzá a drivert. Programhoz tartozó drivernél telepítsd újra az adott programot.'})
             _emit_idle()
         except Exception as e:
             logging.warning(f"[AUTOFIX] Eltűnt csomagok összevetése sikertelen (nem kritikus): {e}", exc_info=True)
