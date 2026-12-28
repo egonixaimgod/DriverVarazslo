@@ -7,13 +7,10 @@ kinyerése egy telepítő-lemezképből, visszaállítási pont. A logika EGY p�
 szálat indít, és a haladást a folyamatablakba küldi."""
 
 # === AUTO-IMPORTS ===
-import os
-import re
 import logging
 from app import backup_core
+from app import drivers_core
 # === /AUTO-IMPORTS ===
-
-_COUNT_RE = re.compile(r'(\d+)\s*(?:/|of)\s*(\d+)', re.IGNORECASE)
 
 
 class GuiBackupMixin:
@@ -21,7 +18,7 @@ class GuiBackupMixin:
 
     def _bk_logger(self, task):
         """A mag `log` callbackja: a sor a folyamatablakba megy, a DISM folyamatjelzője
-        (`[===  42.0%  ]`) és a `12/58` / `12 of 58` számláló pedig a sávra."""
+        (`[===  42.0%  ]`) és a sor eleji számláló (`backup_core.progress_count`) pedig a sávra."""
         def log(msg):
             msg = str(msg)
             pct = backup_core.progress_percent(msg)
@@ -29,10 +26,9 @@ class GuiBackupMixin:
                 self.emit('task_progress', {'task': task, 'current': int(pct), 'total': 100, 'unit': 'percent'})
                 return
             ev = {'task': task, 'log': msg}
-            m = _COUNT_RE.search(msg)
-            if m and int(m.group(2)) > 0:
-                ev.update({'current': int(m.group(1)), 'total': int(m.group(2)),
-                           'counter': f'{m.group(1)} / {m.group(2)}'})
+            count = backup_core.progress_count(msg)
+            if count:
+                ev.update({'current': count[0], 'total': count[1], 'counter': f'{count[0]} / {count[1]}'})
             self.emit('task_progress', ev)
         return log
 
@@ -49,14 +45,10 @@ class GuiBackupMixin:
         except Exception as e:
             logging.error(f"[BACKUP] A driver-tár áttekintése elbukott: {e}", exc_info=True)
             sizes = None
-        try:
-            auto = backup_core.list_auto_backups(target)
-        except Exception as e:
-            logging.error(f"[BACKUP] Az automatikus mentések listája elbukott: {e}", exc_info=True)
-            auto = []
+        auto = self.list_auto_backups(target)
         return {'source': backup_core.describe_source(target), 'offline': bool(target),
                 'target_root': backup_core.target_root(target) if target else '',
-                'is_pe': os.environ.get('SystemDrive', 'C:').upper() == 'X:',
+                'is_pe': backup_core.in_winpe(),
                 'sizes': sizes, 'auto_backups': auto}
 
     # ---------------------------------------------------------------------- mentés
@@ -116,9 +108,11 @@ class GuiBackupMixin:
         elif st == 'partial':
             status = f'⚠️ A mentés hiányos ({r["size_mb"]:.0f} MB): {r["folder"]}'
         elif st == 'cancelled':
-            status = '❗ Megszakítva'
+            status = '❗ Megszakítva - a félkész mentés félbemaradtként megjelölve'
         elif st == 'no_space':
             status = '❌ Nincs elég hely a célmeghajtón'
+        elif st == 'nothing':
+            status = 'ℹ️ Ezen a Windowson nincs third-party driver - nem készült mentés'
         else:
             status = '❌ A mentés nem sikerült'
         log = '\n' + ('\n'.join('⚠️ ' + p for p in r['problems']) if r['problems'] else '') + hint
@@ -135,18 +129,34 @@ class GuiBackupMixin:
         logging.info(f"[API] inspect_backup_folder({path!r})")
         info = backup_core.inspect_backup(path)
         logging.info(f"[RESTORE] {path}: ok={info['ok']}, {info['kind'] or info['error']}, "
-                     f"{len(info['packages'])} csomag, windows={bool(info['windows'])}")
+                     f"{len(info['packages'])} csomag, windows={bool(info['windows'])}, "
+                     f"figyelmeztetés: {info['warning'] or '-'}, választható mentések: {len(info['choices'])}")
         return info
+
+    def compare_backup(self, path, target=None):
+        """Mi van MOST is fent a mentés csomagjaiból a célon (None = ez a gép), és más verziójú-e
+        a Windows? {'present': {csomag-mappa: bool} | None, 'version_warning': szöveg}. None = hiba."""
+        try:
+            info = backup_core.inspect_backup(path)
+            out = backup_core.compare_with_target(info, target) if info['ok'] else None
+        except Exception as e:
+            logging.error(f"[RESTORE] A mentés és a cél összevetése elbukott ({path!r}, {target!r}): {e}", exc_info=True)
+            return None
+        have = (out or {}).get('present')
+        logging.info(f"[API] compare_backup({path!r}, {target!r}): " + (
+            'nem olvasható' if have is None else f'{sum(have.values())}/{len(have)} csomag már fent van')
+            + (f"; {out['version_warning']}" if out and out['version_warning'] else ''))
+        return out
 
     def list_auto_backups(self, root=None):
         """Egy lemez automatikus mentései (fix, kézi törlés). `root` None = ez a gép. A
-        visszaállítás „A” lépése a „B”-ben választott lemezét kéri: egy nem induló Windows
-        mentései annak a lemezén vannak."""
+        visszaállítás a kiválasztott cél lemezét kéri: egy nem induló Windows mentései annak a
+        lemezén vannak. None = nem olvasható (az nem „nincs mentés”, a felület külön írja ki)."""
         try:
             out = backup_core.list_auto_backups(root or None)
         except Exception as e:
             logging.error(f"[BACKUP] Az automatikus mentések listája elbukott ({root!r}): {e}", exc_info=True)
-            out = []
+            return None
         logging.info(f"[API] list_auto_backups({root!r}) -> {len(out)} db")
         return out
 
@@ -157,7 +167,7 @@ class GuiBackupMixin:
         path = path or self.select_directory('Válaszd ki a másik Windows meghajtóját')
         if not path:
             return None
-        root = backup_core.target_root(path)
+        root = backup_core.resolve_offline_root(path)
         problem = backup_core.offline_target_problem(root)
         logging.info(f"[API] check_restore_target({path!r}) -> {root}: {problem or 'rendben'}")
         return {'ok': not problem, 'root': root, 'error': problem,
@@ -169,42 +179,66 @@ class GuiBackupMixin:
         logging.info(f"[API] restore_drivers(source={source!r}, target={target!r}, "
                      f"packages={'mind' if packages is None else len(packages)}, "
                      f"windows={include_windows}, boot={fix_boot})")
-        if target is None and os.environ.get('SystemDrive', 'C:').upper() == 'X:':
+        if target is None and backup_core.in_winpe():
             self.emit('toast', {'message': 'WinPE alatt nincs „erre a gépre” visszaállítás - válaszd ki a nem induló Windows meghajtóját.', 'type': 'error'})
             return
 
         def worker():
             where = f'→ {target}' if target else '→ erre a gépre'
             self.emit('task_start', {'task': 'restore', 'title': f'Driver-visszaállítás {where}'})
-            r = backup_core.restore_drivers(self._run, self._bk_logger('restore'), self._check_cancel,
-                                            self._si, self._nw, source, target, packages,
-                                            include_windows, fix_boot)
-            # A pnputil/DISM itt Popen-nel fut, nem a `_run`-on: a csomaglista gyorsítótárát
-            # nekünk kell eldobni, különben a Driverek nézet a régi listát mutatná.
-            invalidate = getattr(self, 'invalidate_driver_cache', None)
-            if invalidate:
-                invalidate()
-            st = r['status']
-            if st == 'ok':
-                status = f'✅ Visszaállítás kész: {r["tp_done"]} third-party csomag' + (
-                    ', a Windows hiányzó fájljai visszamásolva' if r['windows'] == 'copied' else '')
-                if target:
-                    status += ' - indítsd el a gépet a javított Windowsról'
-            elif st == 'errors':
-                status = f'⚠️ Visszaállítás hibákkal: {r["tp_done"]} sikerült, {len(r["tp_failed"])} nem'
-            elif st == 'cancelled':
-                status = '❗ Megszakítva'
-            else:
-                status = '❌ A visszaállítás nem indult el (lásd a naplót)'
-            log = ('\nNem sikerült: ' + ', '.join(r['tp_failed'])) if r['tp_failed'] else ''
+            try:
+                r = backup_core.restore_drivers(self._run, self._bk_logger('restore'), self._check_cancel,
+                                                self._si, self._nw, source, target, packages,
+                                                include_windows, fix_boot)
+            finally:
+                # A pnputil/DISM itt Popen-nel fut, nem a `_run`-on: a csomaglista gyorsítótárát
+                # nekünk kell eldobni, különben a Driverek nézet a régi listát mutatná.
+                drivers_core.drop_driver_list_cache(self)
+            status, log = self._restore_summary(r, bool(target))
             self.emit('task_complete', {'task': 'restore', 'status': status, 'log': log})
         self._safe_thread('restore', worker)
 
+    @staticmethod
+    def _restore_summary(r, offline):
+        """A visszaállítás záró sora és a részletei a `backup_core.restore_drivers` eredményéből."""
+        parts = []
+        if r['tp_total']:
+            parts.append(f'{r["tp_done"]}/{r["tp_total"]} third-party csomag fent van')
+        if r['windows']:
+            parts.append({'copied': 'a Windows hiányzó driver-fájljai visszamásolva',
+                          'nothing': 'a Windows saját driverei közül semmi nem hiányzott',
+                          'failed': 'a Windows saját fájljainak másolása HIBÁS'}[r['windows']])
+        if r['boot'] is not None:
+            parts.append('boot-betöltő újraírva' if r['boot'] else 'a boot-betöltő javítása NEM sikerült')
+        what = ', '.join(parts)
+        st = r['status']
+        if st == 'ok':
+            status = f'✅ Visszaállítás kész: {what}'
+        elif st == 'errors':
+            status = f'⚠️ Visszaállítás hibákkal: {what}'
+        elif st == 'cancelled':
+            status = '❗ Megszakítva' + (f' - eddig: {what}' if what else '')
+        else:
+            return '❌ A visszaállítás nem indult el', ''
+        log = [f'❌ {p}' for p in r['tp_failed']]
+        if r['in_use'] is not None:
+            rest = r['tp_done'] - r['in_use']
+            log.append(f'ℹ️ A visszarakott csomagokból {r["in_use"]} db hajt most egy eszközt.' + (
+                f' A többi {rest} a driver-tárban van: nincs hozzá eszköz a gépben, vagy a Windows '
+                f'jobb/újabb drivert talált hozzá.' if rest > 0 else ''))
+        if st != 'cancelled':
+            if offline:
+                log.append('➡️ Indítsd el a gépet a javított Windowsról.')
+            elif r['reboot']:
+                log.append('➡️ A befejezéshez INDÍTSD ÚJRA a gépet: egy driver cseréje csak akkor fejeződik be.')
+        return status, ('\n' + '\n'.join(log)) if log else ''
+
     # ------------------------------------------------------- telepítő-lemezképből
-    def extract_wim(self, image=None, dest=None):
+    def extract_wim(self, image=None, dest=None, target=None):
         """A Windows saját drivereinek kinyerése egy `install.wim` / `install.esd` fájlból
-        (a neve a régi, mert a CLI és a felület így hívja). None = fájl-/mappaválasztó."""
-        logging.info(f"[API] extract_wim(image={image!r}, dest={dest!r})")
+        (a neve a régi, mert a CLI és a felület így hívja). None = fájl-/mappaválasztó. `target`: a
+        nézetben kiválasztott másik Windows meghajtója - WinPE alatt az ideiglenes fájlok oda mennek."""
+        logging.info(f"[API] extract_wim(image={image!r}, dest={dest!r}, target={target!r})")
         image = image or self.select_file('Válaszd ki az install.wim vagy install.esd fájlt',
                                           'Windows lemezkép (*.wim;*.esd)')
         if not image:
@@ -212,12 +246,12 @@ class GuiBackupMixin:
         dest = dest or self.select_directory('Hova mentsem a kinyert drivereket?')
         if not dest:
             return
-        target = self.target_os_path
+        target = target or self.target_os_path
 
         def worker():
             self.emit('task_start', {'task': 'wim', 'title': 'Windows-driverek kinyerése lemezképből'})
             r = backup_core.extract_windows_drivers(self._run, self._bk_logger('wim'), self._check_cancel,
-                                                    image, dest, target)
+                                                    image, dest, target, self._si, self._nw)
             st = r['status']
             if st == 'ok':
                 status = f'✅ {r["count"]} Windows-csomag kinyerve ({r["size_mb"]:.0f} MB): {r["folder"]}'
@@ -227,15 +261,15 @@ class GuiBackupMixin:
                 status = '❗ Megszakítva'
             else:
                 status = f'❌ Nem sikerült: {r["error"]}'
-            self.emit('task_complete', {'task': 'wim', 'status': status,
-                                        'log': f'\n{r["error"]}' if r.get('error') and st != 'fail' else ''})
+            self.emit('task_complete', {'task': 'wim', 'status': status, 'folder': r.get('folder'),
+                                        'log': f'\n⚠️ {r["error"]}' if st == 'partial' else ''})
         self._safe_thread('wim', worker)
 
     # --------------------------------------------------------- visszaállítási pont
     def create_restore_point(self):
         logging.info("[API] create_restore_point()")
-        if self.target_os_path:
-            self.emit('toast', {'message': '❌ Visszaállítási pont csak a most futó Windowsról készíthető (offline módban nem).', 'type': 'error'})
+        if self.target_os_path or backup_core.in_winpe():
+            self.emit('toast', {'message': '❌ Visszaállítási pont csak a most futó Windowsról készíthető (WinPE alól és másik lemezre nem).', 'type': 'error'})
             return
 
         def worker():

@@ -786,3 +786,137 @@ def driver_store_folders(published_infs):
         except Exception:
             continue
     return out
+
+
+# ============================================================================
+# Lemezek, partíciók, kötetek (2026-12-28) - az offline boot-javításhoz (app/bcd_core.py)
+# ============================================================================
+# MIÉRT NEM DISKPART: a kimenete szövegértelmezést kívánna, és a Windows nyelvétől függ. Ezek a
+# lekérdezések nyelvfüggetlenek, és a lemezt 0 hozzáféréssel nyitják (csak olvasnak, admin nélkül
+# is mennek; élőben mérve 2026-12-28, GPT-s NVMe + MBR-es pendrive).
+_IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000
+_IOCTL_DISK_GET_DRIVE_LAYOUT_EX = 0x00070050
+GPT_TYPE_EFI_SYSTEM = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+DRIVE_FIXED = 3
+
+
+def _k32_volumes():
+    """A kötet-függvények típusozott kernel32-je (saját példány: az `argtypes` nem hat másra)."""
+    w = ctypes.wintypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.CreateFileW.restype = w.HANDLE
+    k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+    k.DeviceIoControl.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, w.LPVOID, w.DWORD,
+                                  ctypes.POINTER(w.DWORD), w.LPVOID]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    k.FindFirstVolumeW.restype = w.HANDLE
+    k.FindFirstVolumeW.argtypes = [w.LPWSTR, w.DWORD]
+    k.FindNextVolumeW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD]
+    k.FindVolumeClose.argtypes = [w.HANDLE]
+    k.GetVolumePathNamesForVolumeNameW.argtypes = [w.LPCWSTR, w.LPWSTR, w.DWORD, ctypes.POINTER(w.DWORD)]
+    k.GetDriveTypeW.argtypes = [w.LPCWSTR]
+    k.SetVolumeMountPointW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+    k.DeleteVolumeMountPointW.argtypes = [w.LPCWSTR]
+    return k
+
+
+def _ioctl_read(k, path, code, size=65536):
+    """Egy csak olvasó lekérdezés nyers válasza. Hiba: OSError."""
+    invalid = ctypes.wintypes.HANDLE(-1).value
+    h = k.CreateFileW(path, 0, 3, None, 3, 0, None)     # 0 hozzáférés, megosztott, OPEN_EXISTING
+    if h == invalid:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buf = ctypes.create_string_buffer(size)
+        got = ctypes.wintypes.DWORD()
+        if not k.DeviceIoControl(h, code, None, 0, buf, size, ctypes.byref(got), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return buf.raw[:got.value]
+    finally:
+        k.CloseHandle(h)
+
+
+def parse_drive_layout(raw):
+    """A DRIVE_LAYOUT_INFORMATION_EX nyers bájtjaiból: {'style': 'GPT'|'MBR'|'RAW', 'partitions':
+    [{'number', 'offset', 'length', 'efi', 'active'}]}. Az üres MBR-rekeszek kimaradnak."""
+    import struct
+    import uuid
+    style, count = struct.unpack_from('<II', raw)
+    out = {'style': {0: 'MBR', 1: 'GPT'}.get(style, 'RAW'), 'partitions': []}
+    for i in range(count):
+        o = 48 + i * 144
+        if o + 144 > len(raw):
+            break
+        _st, offset, length, number = struct.unpack_from('<I4xqqI', raw, o)
+        p = {'number': number, 'offset': offset, 'length': length, 'efi': False, 'active': False}
+        if style == 1:
+            p['efi'] = str(uuid.UUID(bytes_le=raw[o + 32:o + 48])) == GPT_TYPE_EFI_SYSTEM
+        elif style == 0:
+            if not number or not raw[o + 32]:        # üres rekesz, illetve a kiterjesztett partíció kerete
+                continue
+            p['active'] = bool(raw[o + 33])
+            p['efi'] = raw[o + 32] == 0xEF
+        out['partitions'].append(p)
+    return out
+
+
+def disk_layout(disk):
+    """Egy fizikai lemez partíciós táblája (`parse_drive_layout`). Hiba: OSError."""
+    return parse_drive_layout(_ioctl_read(_k32_volumes(), f'\\\\.\\PhysicalDrive{int(disk)}',
+                                          _IOCTL_DISK_GET_DRIVE_LAYOUT_EX))
+
+
+def list_volumes():
+    """A gép kötetei, betűjel nélküliek is (EFI-partíció): [{'path': '\\\\?\\Volume{…}\\', 'mounts':
+    ['C:\\'], 'disk', 'offset', 'length', 'fixed'}]. Amelyik kötet nem egyetlen lemezen van, vagy nem
+    kérdezhető le (üres kártyaolvasó, CD), annak a `disk`-je None. Hiba: OSError."""
+    import struct
+    k = _k32_volumes()
+    invalid = ctypes.wintypes.HANDLE(-1).value
+    name = ctypes.create_unicode_buffer(260)
+    h = k.FindFirstVolumeW(name, 260)
+    if h == invalid:
+        raise ctypes.WinError(ctypes.get_last_error())
+    out = []
+    try:
+        while True:
+            vol = name.value
+            buf = ctypes.create_unicode_buffer(2048)
+            got = ctypes.wintypes.DWORD()
+            mounts = []
+            if k.GetVolumePathNamesForVolumeNameW(vol, buf, 2048, ctypes.byref(got)):
+                mounts = [m for m in buf[:got.value].split('\0') if m]
+            v = {'path': vol, 'mounts': mounts, 'disk': None, 'offset': None, 'length': None,
+                 'fixed': k.GetDriveTypeW(vol) == DRIVE_FIXED}
+            try:
+                raw = _ioctl_read(k, vol.rstrip('\\'), _IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS)
+                count, disk, offset, length = struct.unpack_from('<I4xI4xqq', raw)
+                if count == 1:
+                    v.update(disk=disk, offset=offset, length=length)
+            except OSError as e:
+                logging.debug(f"[DISK] {vol} helye nem kérdezhető le: {e}")
+            out.append(v)
+            if not k.FindNextVolumeW(h, name, 260):
+                break
+    finally:
+        k.FindVolumeClose(h)
+    return out
+
+
+def mount_volume(volume_path, root):
+    """Egy kötet ideiglenes betűjele (`S:\\`). True = a Windows elfogadta; a hívó visszaolvas."""
+    k = _k32_volumes()
+    if k.SetVolumeMountPointW(root, volume_path):
+        return True
+    logging.warning(f"[DISK] {volume_path} nem kapott {root} betűjelet: "
+                    f"{ctypes.WinError(ctypes.get_last_error())}")
+    return False
+
+
+def unmount_volume(root):
+    """A `mount_volume`-mal (vagy diskparttal) adott betűjel levétele. True = sikerült."""
+    k = _k32_volumes()
+    if k.DeleteVolumeMountPointW(root):
+        return True
+    logging.warning(f"[DISK] A(z) {root} betűjel nem vehető le: {ctypes.WinError(ctypes.get_last_error())}")
+    return False

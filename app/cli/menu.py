@@ -21,6 +21,7 @@ folytatás a grafikus felületet indítaná - pont azon a gépen, ahol az nem ha
 import sys
 import logging
 import builtins
+from app import backup_core
 from app import common
 from app.cli import console as ui
 from app.cli.api import CliApi
@@ -911,9 +912,9 @@ def _menu_backup(api):
     while True:
         _header(api, 'Mentés és visszaállítás')
         c = ui.menu([
-            ('1', 'Driverek mentése', 'Third-party / a Windows saját drivered / mindkettő'),
+            ('1', 'Driverek mentése', 'Third-party / a Windows saját driverei / mindkettő'),
             ('2', 'Driverek visszaállítása egy mentésből', 'Erre a gépre vagy egy nem induló Windowsra'),
-            ('3', 'Rendszer-visszaállítási pont készítése', 'Csak a most futó Windowson'),
+            ('3', 'Rendszer-visszaállítási pont készítése', 'Csak a most futó Windowson (WinPE alól nem)'),
             ('4', 'A Windows saját drivereinek kinyerése egy telepítő-lemezképből', 'install.wim / install.esd'),
             ('5', 'BootFixer.cmd letöltése', 'Ha a Windows a boot miatt nem indul'),
         ], back_label='Vissza a főmenübe')
@@ -934,9 +935,29 @@ def _menu_backup(api):
             _run_screen(api, 'BootFixer', lambda: api.download_boot_fixer())
 
 
+def _ask_offline_windows(api, default=''):
+    """Egy másik (nem futó) Windows meghajtójának bekérése és ellenőrzése. {'root','label'} vagy None."""
+    p = ui.ask('A nem induló Windows meghajtója (pl. D:\\)', default)
+    chk = api.check_restore_target(p) if p else None
+    if not chk or not chk.get('ok'):
+        ui.err((chk or {}).get('error') or 'Nincs megadva meghajtó.')
+        ui.pause()
+        return None
+    ui.ok(f"Kiválasztva: {chk['root']} {chk.get('label') or ''}")
+    return chk
+
+
 def _cli_backup(api):
     _header(api, 'Driverek mentése')
-    ov = api.get_backup_overview() or {}
+    source = api.target_os_path
+    if not source and backup_core.in_winpe():
+        # A futó rendszer itt maga a WinPE: a GUI is a javítandó Windowst kéri (2026-12-28).
+        ui.info('A program WinPE alól fut: add meg, melyik lemezen lévő Windows drivereit mentsem.')
+        chk = _ask_offline_windows(api)
+        if not chk:
+            return
+        source = chk['root']
+    ov = api.get_backup_overview(source) or {}
     sizes = ov.get('sizes') or {}
     ui.kv('Forrás', ov.get('source') or '?')
 
@@ -949,7 +970,7 @@ def _cli_backup(api):
     c = ui.menu([
         ('1', 'Csak a third-party driverek (ajánlott)',
          f'Amiket utólag raktak fel (gyártók, WU, programok) - ezeket törli a program. {meta("thirdparty")}'),
-        ('2', 'Csak a Windows saját drivered',
+        ('2', 'Csak a Windows saját driverei',
          f'Amiket a Windows telepítője hozott - a program soha nem törli őket. {meta("windows")}'),
         ('3', 'Mindkettő (teljes mentés)', both),
     ], back_label='Mégse')
@@ -958,65 +979,83 @@ def _cli_backup(api):
         return
     dest = api.select_directory('Hova mentsen? (egy létező mappa, pl. E:\\Mentesek - lehetőleg ne a javítandó lemez)')
     if dest:
-        _run_screen(api, 'Driverek mentése', lambda: api.backup_drivers(mode, dest))
+        _run_screen(api, 'Driverek mentése', lambda: api.backup_drivers(mode, dest, source))
+
+
+def _backup_label(b):
+    what = f"{b['count']} csomag" + (f" + Windows saját ({b['win_count']})" if b.get('win_count') else '')
+    return f"{b['kind']}  ·  {b['created'] or '?'}  ·  {what}{'  ·  ⚠ HIÁNYOS' if b.get('warning') else ''}  ({b['path']})"
 
 
 def _cli_restore(api):
+    """A GUI sorrendje (2026-12-28): előbb HOVA, mert egy nem induló Windows automatikus mentései a
+    saját lemezén vannak, és abból látszik az is, mi hiányzik róla."""
     _header(api, 'Driverek visszaállítása')
-    ov = api.get_backup_overview() or {}
-    auto = ov.get('auto_backups') or []
+    is_pe = backup_core.in_winpe()
+    items = [] if is_pe else [('1', 'Erre a gépre', 'A most futó Windowsba (pnputil)')]
+    items.append(('2', 'Egy nem induló Windowsra', 'Pl. WinPE / Sergei alól (DISM)'))
+    t = ui.menu(items, back_label='Mégse')
+    target = None
+    if t == '2':
+        chk = _ask_offline_windows(api, api.target_os_path or '')
+        if not chk:
+            return
+        target = chk['root']
+    elif t != '1':
+        return
+    auto = api.list_auto_backups(target)
+    if auto is None:
+        ui.warn('Az automatikus mentések mappája nem olvasható - add meg kézzel a mentés mappáját.')
     src = None
     if auto:
-        labels = [f"{b['kind']}  ·  {b['created']}  ·  {b['count']} csomag  ({b['path']})" for b in auto]
-        idx = ui.pick_indices('Automatikus mentés választása (vagy Mégse = másik mappa megadása)',
-                              len(auto), labels=labels, single=True)
+        idx = ui.pick_indices('Automatikus mentés választása (Mégse = másik mappa megadása)',
+                              len(auto), labels=[_backup_label(b) for b in auto], single=True)
         src = auto[idx[0]]['path'] if idx else None
     src = src or api.select_directory('A mentés mappája')
     if not src:
         return
     info = api.inspect_backup_folder(src) or {}
+    if info.get('choices'):
+        idx = ui.pick_indices(info['error'], len(info['choices']),
+                              labels=[_backup_label(b) for b in info['choices']], single=True)
+        if not idx:
+            return
+        info = api.inspect_backup_folder(info['choices'][idx[0]]['path']) or {}
     if not info.get('ok'):
         ui.err(info.get('error') or 'A mentés nem olvasható.')
         ui.pause()
         return
+    src = info['path']
     pkgs = info.get('packages') or []
     winp = info.get('windows')
+    cmp = api.compare_backup(src, target) or {}
+    present = cmp.get('present') or {}
     ui.panel('A MENTÉS TARTALMA', [
-        f"{info.get('kind')}  ·  {info.get('created') or '?'}",
+        f"{info.get('kind')}  ·  {info.get('created') or '?'}" + (f"  ·  {info['win_label']}" if info.get('win_label') else ''),
         f"Third-party csomag: {len(pkgs)} db",
         f"A Windows saját része: {winp['count']} csomag" if winp else 'A Windows saját része: nincs benne',
     ])
+    for w in (info.get('warning'), cmp.get('version_warning')):
+        if w:
+            ui.warn(w)
     chosen = None
     if pkgs:
         labels = [f"{p['inf']}  ·  {p['provider'] or '?'}  ·  {p['cls'] or '?'}  ·  {p['version'] or '?'} ({p['date'] or '?'})"
-                  + (f"  -  {p['name']}" if p['name'] else '') for p in pkgs]
+                  + (f"  -  {p['name']}" if p['name'] else '')
+                  + ('  [már fent van]' if present.get(p['dir']) else '') for p in pkgs]
         idx = ui.pick_indices('Melyik third-party drivereket rakja vissza?', len(pkgs), labels=labels,
                               defaults=list(range(len(pkgs))))
         chosen = None if len(idx) == len(pkgs) else [pkgs[i]['dir'] for i in idx]
-        if not idx:
-            chosen = []
     include_win = bool(winp) and ui.confirm(
-        'A Windows saját drivereiből a HIÁNYZÓ fájlokat is visszamásolja? (a meglévőket nem írja felül)', True)
+        'A Windows saját drivereiből a HIÁNYZÓ fájlokat is visszamásolja? (a meglévőket nem írja felül)',
+        not cmp.get('version_warning'))
     if chosen == [] and not include_win:
         ui.dim('Nincs mit visszaállítani.')
         ui.pause()
         return
-    items = [] if ov.get('is_pe') else [('1', 'Erre a gépre', 'A most futó Windowsba (pnputil)')]
-    items.append(('2', 'Egy nem induló Windowsra', 'Pl. WinPE / Sergei alól (DISM)'))
-    t = ui.menu(items, back_label='Mégse')
-    target, fix_boot = None, False
-    if t == '2':
-        p = ui.ask('A nem induló Windows meghajtója (pl. D:\\)', ov.get('target_root') or '')
-        chk = api.check_restore_target(p) if p else None
-        if not chk or not chk.get('ok'):
-            ui.err((chk or {}).get('error') or 'Nincs megadva meghajtó.')
-            ui.pause()
-            return
-        target = chk['root']
-        ui.ok(f"Cél: {target} {chk.get('label') or ''}")
-        fix_boot = ui.confirm('Utána a boot-betöltő (BCD) javítása is?', True)
-    elif t != '1':
-        return
+    # Alapból csak WinPE alatt igen: ott a javítandó gép maga fut. Egy másik gépre rákötött lemeznél a
+    # bcdboot a SZERELŐ gépének boot-sorrendjét is átírja (lásd bcd_core.repair_bcd).
+    fix_boot = bool(target) and ui.confirm('Utána a boot-betöltő (BCD) újraírása is? (csak ha a boot is sérült)', is_pe)
     n = len(pkgs) if chosen is None else len(chosen)
     if not ui.confirm(f"Indulhat a visszaállítás? {n} third-party csomag"
                       f"{' + a Windows hiányzó fájljai' if include_win else ''} -> {target or 'erre a gépre'}", True):

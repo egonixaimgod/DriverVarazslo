@@ -261,7 +261,10 @@ class GuiBaseMixin:
         # handle-je érvénytelenné válik, és az örökölt-stdin + capture_output kombináció
         # ettől kezdve MINDEN parancsindítást "[WinError 6] A leíró érvénytelen" hibával
         # buktatna el (terepen bizonyított: stressz teszt után a taskkill sem futott le).
-        kwargs.setdefault('stdin', subprocess.DEVNULL)
+        # Aki `input=`-ot ad, annak a subprocess maga köti be a stdin-t; a kettő együtt ValueError
+        # (2026-12-28-ig emiatt egyetlen `diskpart`-hívásunk sem futott le).
+        if 'input' not in kwargs:
+            kwargs.setdefault('stdin', subprocess.DEVNULL)
         start = time.monotonic()
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, errors='replace',

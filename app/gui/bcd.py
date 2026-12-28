@@ -1,7 +1,7 @@
 """DriverVarázsló GUI - BCD / bootloader: a "BCD Boot Hiba Javítása" gomb a felhasználó
 saját BootFixer.cmd tooljának letöltője (github.com/egonixaimgod/boot_javito_tool).
-Az offline-visszaállítás utáni automatikus BCD-javítás a közös app/bcd_core.py-ban él,
-és a visszaállítási folyamat (app/backup_core.py run_restore) hívja."""
+Az offline visszaállítás utáni, választható BCD-javítás a közös app/bcd_core.py-ban él,
+és a visszaállítás (app/backup_core.py restore_drivers) hívja."""
 
 # === AUTO-IMPORTS ===
 import os
@@ -38,8 +38,8 @@ class GuiBcdMixin:
         tooljának letöltése az app-adatmappába. A program NEM futtatja - a letöltés után
         a felület kiírja a használatot (dupla katt -> meghajtó-választás -> a tool
         újraírja a boot partíciót). A korábbi beépített bcdboot/bootrec-es gomb-logika
-        a felhasználó kérésére törölve lett (a restore utáni automatikus _repair_bcd
-        változatlanul él, azt a Mentés és Visszaállítás folyamata használja)."""
+        a felhasználó kérésére törölve lett (az offline visszaállítás utáni javítás külön
+        lépés: bcd_core.repair_bcd)."""
         logging.info("[API] download_boot_fixer()")
 
         def worker():

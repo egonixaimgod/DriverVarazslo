@@ -3521,6 +3521,7 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
         return 0, 0, 0
 
     ok, total_bytes = 0, 0
+    not_saved = [d['published'].strip() for d in drivers if (d.get('published') or '').strip()]
     for d in drivers:
         pub = (d.get('published') or '').strip()
         if not pub:
@@ -3535,6 +3536,8 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
             res = _export_one(run_fn, pub, sub, guard, 'DRV-BACKUP')
             if res and getattr(res, 'returncode', 1) == 0:
                 ok += 1
+                if pub in not_saved:
+                    not_saved.remove(pub)
                 for root, _dirs, files in os.walk(sub):
                     for f in files:
                         try:
@@ -3554,7 +3557,11 @@ def export_drivers_backup(run_fn, drivers, log=None, guard=None, dest=None, purp
         with open(os.path.join(dest, 'INFO.txt'), 'w', encoding='utf-8') as f:
             f.write(f"DriverVarázsló - driver-mentés {purpose or 'az 1 kattintásos fix TÖRLÉSI fázisa előtt'}\n")
             f.write(f"Készült: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-            f.write(f"Mentett csomagok: {ok} db, {mb} MB\n\n")
+            f.write(f"Mentett csomagok: {ok} db, {mb} MB\n")
+            if not_saved:
+                # Ezt a sort a visszaállítás is olvassa (backup_core.backup_warning).
+                f.write(f"Nem sikerült menteni: {', '.join(not_saved)}\n")
+            f.write("\n")
             f.write("A program ezt AUTOMATIKUSAN SOHA nem állítja vissza - ez kézi mentsvár.\n")
             f.write("Visszaállítás: Mentés és Visszaállítás -> Driverek visszaállítása -> ez a mappa\n")
             f.write("(erre a gépre vagy egy nem induló Windowsra is), vagy rendszergazda parancssorból:\n")

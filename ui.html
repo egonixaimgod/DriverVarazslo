@@ -1076,11 +1076,21 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .bk-offline-st{font-size:12px;color:var(--text3)}
 .bk-offline-st.ok{color:#66ffb2}
 .bk-offline-st.bad{color:var(--red)}
-.bk-content{margin-top:14px;display:flex;flex-direction:column;gap:10px}
+.bk-content{margin-top:14px}
+.bk-found{padding:10px 12px;border-radius:var(--r-sm);border:1px solid rgba(95,227,200,0.45);background:rgba(80,220,200,0.07)}
+.bk-found .bk-sub-t{margin-top:0}
+.bk-warn{padding:10px 12px;border-radius:var(--r-sm);border:1px solid rgba(255,200,80,0.5);background:rgba(255,190,60,0.09);font-size:12px;line-height:1.55;color:#ffd98a}
+.bk-warn-t{color:#ffd98a;font-weight:700}
+.bk-pkg-n{align-self:center;font-size:12px;color:var(--text3);font-variant-numeric:tabular-nums;margin-right:4px}
+.bk-st{display:inline-block;white-space:nowrap;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;color:var(--text3)}
+.bk-pkgs td .bk-st.on{color:#8ff0bd;background:rgba(102,230,160,0.13)}
+.bk-pkgs td .bk-st.off{color:#ffd98a;background:rgba(255,190,60,0.14)}
 .bk-content-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.bk-content-t{flex:1;min-width:0;font-size:13px;font-weight:700;color:var(--text);overflow-wrap:anywhere}
-.bk-content-actions{display:flex;gap:6px}
-.bk-pkgs{max-height:320px;overflow:auto;border:1px solid rgba(180,100,255,0.2);border-radius:var(--r-sm)}
+.bk-content-t{min-width:0;font-size:12.5px;color:var(--text2);overflow-wrap:anywhere}
+.bk-content-t b{color:var(--text)}
+.bk-content-t span{display:block;font-size:11.5px;color:var(--text3);margin-top:2px}
+.bk-content-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.bk-pkgs{max-height:420px;overflow:auto;border:1px solid rgba(180,100,255,0.2);border-radius:var(--r-sm)}
 .bk-pkgs table{width:100%;border-collapse:collapse;font-size:12px}
 .bk-pkgs th{position:sticky;top:0;z-index:1;background:#2a1846;text-align:left;font-size:11px;font-weight:700;color:var(--text3);padding:7px 10px}
 .bk-pkgs td{padding:6px 10px;border-top:1px solid rgba(180,100,255,0.12);color:var(--text2);vertical-align:top}
@@ -2307,7 +2317,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
       <!-- ===== MENTÉS ÉS VISSZAÁLLÍTÁS (2026-11-04-én újraírva, explicit user decision:
            *„ezt a mentés visszaállítás tabot teljesen alakítsd át … legyen profi és átlátható”*).
            Három rész: 1. mentés (három fajta, választható kártyákkal), 2. visszaállítás
-           (A: melyik mentésből → B: hova → a mentés tartalma driverenként pipálható),
+           (A: hova → B: melyik mentésből → C: mit, driverenként pipálható),
            3. további eszközök (visszaállítási pont, BootFixer, Windows-driverek ISO-ból).
            A logika: app/backup_core.py, a kapu: app/gui/backup.py. A régi kártyák gombjai
            (backupThirdParty / backupAll / restoreDrivers) törölve. -->
@@ -2315,7 +2325,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
         <div class="view-hero vh-teal" data-emoji="💾">
           <div class="vh-text">
             <div class="vh-title">💾 Mentés és Visszaállítás</div>
-            <div class="vh-sub">Elmentheted a gép drivereit, és egy mentésből vissza is rakhatod őket — erre a gépre, vagy egy olyan Windowsra, ami nem indul el (pl. Sergei / WinPE alól). <b>A Driverek kezelése nézet minden törlés előtt magától is ment</b>, és visszaállítási pontot készít, így egy rossz törlés mindig visszacsinálható.</div>
+            <div class="vh-sub">Elmentheted a gép drivereit, és egy mentésből vissza is rakhatod őket — erre a gépre, vagy egy olyan Windowsra, ami nem indul el (pl. Sergei / WinPE alól). <b>Minden törlés előtt magától is készül mentés</b> (kézi törlés, 1 kattintásos fix): ezek a 2. részben, az automatikus mentések közt vannak.</div>
             <div class="vh-chips">
               <span class="hero-chip">🧩 Third-party · <svg class="winlogo bk-winlogo" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg> Windows · 📚 mindkettő</span>
               <span class="hero-chip">♻️ Nem induló Windowsra is</span>
@@ -2365,15 +2375,11 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
           <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
             <div class="bk-sec-t">♻️ Driverek visszaállítása egy mentésből</div>
             <div class="bk-sec-d">Egy korábbi mentés drivereinek visszarakása — erre a gépre, vagy egy nem induló Windowsra.</div></div></div>
+          <!-- SORREND (2026-12-28): előbb a cél (A), mert egy nem induló Windows automatikus mentései a
+               saját lemezén vannak, és a csomagoknál is a célhoz képest látszik, mi hiányzik. -->
           <div class="bk-restore-grid">
             <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">A</span> Melyik mentésből?</div>
-              <button class="btn" onclick="bkPickBackup()">📂 Mentés mappájának kiválasztása…</button>
-              <div class="bk-sub-t" id="bk-auto-t">Automatikus mentések ezen a gépen</div>
-              <div class="bk-auto" id="bk-auto"><div class="bk-empty">Betöltés…</div></div>
-            </div>
-            <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">B</span> Hova?</div>
+              <div class="bk-step-t"><span class="bk-num">A</span> Hova?</div>
               <div class="bk-targets" role="radiogroup" aria-label="Hova állítsa vissza?">
                 <button type="button" class="bk-target sel" id="bk-t-live" role="radio" aria-checked="true" onclick="bkSetTarget('live')">
                   <span class="bk-target-t">🖥️ Erre a gépre</span>
@@ -2389,29 +2395,40 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
                 <span class="bk-offline-st" id="bk-offline-st">Még nincs kiválasztva.</span>
               </div>
             </div>
+            <div class="bk-step">
+              <div class="bk-step-t"><span class="bk-num">B</span> Melyik mentésből?</div>
+              <button class="btn" onclick="bkPickBackup()">📂 Mentés mappájának kiválasztása…</button>
+              <div class="bk-found" id="bk-found" hidden></div>
+              <div class="bk-sub-t" id="bk-auto-t">Automatikus mentések ezen a gépen</div>
+              <div class="bk-auto" id="bk-auto"><div class="bk-empty">Betöltés…</div></div>
+            </div>
           </div>
 
-          <div class="bk-content" id="bk-content" hidden>
+          <div class="bk-content bk-step" id="bk-content" hidden>
             <div class="bk-content-head">
-              <span class="bk-content-t" id="bk-content-t"></span>
+              <div class="bk-step-t"><span class="bk-num">C</span> Mit rakjon vissza?</div>
               <span class="bk-content-actions" id="bk-pkg-actions">
+                <span class="bk-pkg-n" id="bk-pkg-n"></span>
+                <button class="btn btn-sm" id="bk-only-missing" onclick="bkCheckMissing()" hidden>Csak ami hiányzik</button>
                 <button class="btn btn-sm" onclick="bkCheckAll(true)">Mind</button>
                 <button class="btn btn-sm" onclick="bkCheckAll(false)">Egyik sem</button>
               </span>
             </div>
+            <div class="bk-content-t" id="bk-content-t"></div>
+            <div class="bk-warn" id="bk-warn" hidden></div>
             <div class="bk-pkgs" id="bk-pkgs"></div>
             <label class="toggle bk-opt" id="bk-win-row" hidden>
               <input type="checkbox" id="bk-win" checked onchange="bkUpdateRestore()"><span class="toggle-track"></span>
               <span><b><svg class="winlogo bk-winlogo" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg> A Windows saját driverei is<span id="bk-win-n"></span></b><span class="bk-opt-d">Csak a HIÁNYZÓ fájlokat másolja vissza — a meglévőket soha nem írja felül.</span></span>
             </label>
             <label class="toggle bk-opt" id="bk-boot-row" hidden>
-              <input type="checkbox" id="bk-boot" checked onchange="bkUpdateRestore()"><span class="toggle-track"></span>
-              <span><b>🔧 Utána a boot-betöltő (BCD) javítása is</b><span class="bk-opt-d">Ha a gép egy driver miatt nem indult, ez nem kell hozzá, de nem is árt. Ha a boot is sérült, ez rendbe teszi.</span></span>
+              <input type="checkbox" id="bk-boot" onchange="bkUpdateRestore()"><span class="toggle-track"></span>
+              <span><b>🔧 Utána a boot-betöltő (BCD) javítása is</b><span class="bk-opt-d">Akkor kell, ha a boot is sérült (0xc0000098, „nincs rendszerindító eszköz”). A nem induló Windows lemezének boot-partíciójára ír; ha azon a lemezen nincs ilyen, nem nyúl semmihez, és a BootFixert ajánlja.<span id="bk-boot-host"> ⚠️ A Windows ilyenkor ennek a gépnek a boot-sorrendjét is átírhatja: a teendőt a végén kiírja.</span></span></span>
             </label>
           </div>
 
           <div class="bk-foot">
-            <span class="bk-foot-hint" id="bk-restore-sum">Válassz ki egy mentést (A).</span>
+            <span class="bk-foot-hint" id="bk-restore-sum">Válassz ki egy mentést (B).</span>
             <button class="btn btn-big btn-success" id="btn-bk-restore" onclick="bkStartRestore()" disabled>♻️ Visszaállítás indítása</button>
           </div>
         </div>
@@ -3403,6 +3420,7 @@ th,.mm-pop-sec,.bk-sub-t,.tc-sum-l,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-
     <div class="modal-footer">
       <button class="btn btn-danger" id="mp-cancel-btn" onclick="cancelTask()" style="display:inline-flex">🛑 Folyamat Leállítása</button>
       <button class="btn btn-danger" id="mp-stop-stress-btn" onclick="stopStressTests()" style="display:none" title="Az összes elindított teszt-/monitor program (FurMark, Prime95, Linpack, HWiNFO...) azonnali bezárása">🛑 ÖSSZES TESZT BEZÁRÁSA</button>
+      <button class="btn" id="mp-folder-btn" onclick="mpOpenFolder()" style="display:none">📂 Mappa megnyitása</button>
       <button class="btn btn-primary" id="mp-close-btn" onclick="closeProgressModal()" style="display:none">✓ OK</button>
     </div>
   </div>
@@ -7840,22 +7858,29 @@ async function loadLogsViewInfo() {
   } catch (e) { /* csak a kiírt útvonal, nem kritikus */ }
 }
 
-/* ========== MENTÉS ÉS VISSZAÁLLÍTÁS (2026-11-04-én újraírva) ==========
+/* ========== MENTÉS ÉS VISSZAÁLLÍTÁS (2026-11-04-én újraírva, 2026-12-28-án átnézve) ==========
    A logika a Pythonban él (app/backup_core.py, kapu: app/gui/backup.py); itt csak az
-   állapot: melyik mentés-fajta van kiválasztva, melyik mentésből és hova állítunk vissza.
+   állapot: melyik mentés-fajta van kiválasztva, hova és melyik mentésből állítunk vissza.
    A nézetbe lépéskor (switchView) és minden mentés/visszaállítás/törlés után a
-   `loadBackupView` friss adatot kér (méretek, automatikus mentések listája).
+   `loadBackupView` friss adatot kér (méretek, automatikus mentések listája, mi van már fent).
    2026-11-05 óta a nézet maga dönti el, melyik Windowsról ment (`bkSrc`, „Honnan mentsen?”)
-   és hova állít vissza (`bkTarget`/`bkOffline`); a globális „másik lemez” sáv megszűnt. */
+   és hova állít vissza (`bkTarget`/`bkOffline`); a globális „másik lemez” sáv megszűnt.
+   2026-12-28: a visszaállítás sorrendje A) hova → B) melyik mentésből → C) mit. A cél jön előbb,
+   mert egy nem induló Windows automatikus mentései a saját lemezén vannak. */
 let bkMode = 'thirdparty';
 let bkOverview = null;
 let bkSrc = null;         // {root, label} - a mentés forrása, ha egy MÁSIK Windows; null = ez a gép
 let bkInfo = null;        // a kiválasztott mentés tartalma (inspect_backup_folder)
+let bkCmp = null;         // {present, version_warning} - a mentés és a cél viszonya; null = nem tudjuk
+let bkFound = null;       // {path, list} - több mentés a kiválasztott mappában, ezek közül kell választani
 let bkTarget = 'live';
 let bkOffline = null;     // {root, label} - a kiválasztott nem induló Windows
-let bkAuto = [];          // a visszaállítás céljának (B) automatikus mentései
+let bkAuto = [];          // a cél lemezének automatikus mentései
+let bkAutoState = 'loading';   // 'loading' | 'need' (előbb cél kell) | 'err' (nem olvasható) | 'ok'
 let bkLoadSeq = 0;
 let bkAutoSeq = 0;
+let bkPickSeq = 0;
+let bkCmpSeq = 0;
 
 function bkMb(mb) {
   return mb >= 1024 ? (mb / 1024).toFixed(1).replace('.', ',') + ' GB' : Math.round(mb) + ' MB';
@@ -7864,6 +7889,7 @@ function bkSetMeta(key, text) {
   const el = document.getElementById('bk-meta-' + key);
   if (el) el.textContent = text;
 }
+function bkTargetRoot() { return bkTarget === 'offline' ? (bkOffline && bkOffline.root) : null; }
 async function loadBackupView() {
   const seq = ++bkLoadSeq;
   renderSysPick('bk-src', bkSrc, 'bkSrcPick', true);
@@ -7873,7 +7899,7 @@ async function loadBackupView() {
   rp.title = isWinPE() ? 'WinPE alól nem készíthető: a javítandó Windows most nem fut.' : '';
   document.getElementById('bk-t-live').disabled = isWinPE();
   if (isWinPE() && bkTarget === 'live') bkSetTarget('offline');
-  bkLoadAuto();
+  else { bkLoadAuto(); bkCompare(); }
   bkUpdateRestore();
   const btn = document.getElementById('btn-bk-backup');
   if (isWinPE() && !bkSrc) {
@@ -7894,7 +7920,8 @@ async function loadBackupView() {
   bkOverview = ov || {};
   const s = bkOverview.sizes;
   if (s) {
-    bkSetMeta('thirdparty', s.thirdparty.count + ' csomag · ' + bkMb(s.thirdparty.mb));
+    bkSetMeta('thirdparty', s.thirdparty.count ? s.thirdparty.count + ' csomag · ' + bkMb(s.thirdparty.mb)
+      : 'nincs third-party driver ezen a Windowson');
     bkSetMeta('windows', s.windows.count + ' csomag · ' + bkMb(s.windows.mb));
     bkSetMeta('all', (s.thirdparty.count + s.windows.count) + ' csomag · ' + bkMb(s.thirdparty.mb + s.windows.mb));
   } else {
@@ -7914,19 +7941,18 @@ async function bkSrcPick(other) {
   api()?.js_log?.('INFO', '[UI] Mentés forrása: ' + (bkSrc ? 'másik Windows ' + bkSrc.root + ' (' + bkSrc.label + ')' : 'ez a gép'));
   loadBackupView();
 }
-/* Az „A” lépés automatikus mentései: annak a lemeznek a mentései, AHOVA visszaállítunk (B) -
+/* A „B” lépés automatikus mentései: annak a lemeznek a mentései, AHOVA visszaállítunk (A) -
    egy nem induló Windows mentései (fix, kézi törlés) a saját lemezén vannak. */
 async function bkLoadAuto() {
   const seq = ++bkAutoSeq;
-  const root = bkTarget === 'offline' ? (bkOffline && bkOffline.root) : null;
+  const root = bkTargetRoot();
   document.getElementById('bk-auto-t').textContent = bkTarget === 'offline'
     ? 'Automatikus mentések' + (root ? ' — ' + root : '') : 'Automatikus mentések ezen a gépen';
-  if (bkTarget === 'offline' && !root) {
-    bkAuto = null;
-    bkRenderAuto();
-    return;
-  }
-  let list = [];
+  bkAuto = [];
+  bkAutoState = bkTarget === 'offline' && !root ? 'need' : 'loading';
+  bkRenderAuto();
+  if (bkAutoState === 'need') return;
+  let list = null;
   try {
     list = await api().list_auto_backups(root);
   } catch (e) {
@@ -7934,6 +7960,7 @@ async function bkLoadAuto() {
   }
   if (seq !== bkAutoSeq) return;
   bkAuto = list || [];
+  bkAutoState = list ? 'ok' : 'err';
   bkRenderAuto();
 }
 function bkSelectMode(m) {
@@ -7951,29 +7978,42 @@ async function bkStartBackup() {
     toast('Mentési hiba: ' + e, 'error');
   }
 }
+/* Egy mentés sora a választó-listákban (automatikus mentések, több mentés egy mappában). */
+function bkItemHtml(b, call) {
+  const n = [b.count ? b.count + ' csomag' : '', b.win_count ? 'Windows: ' + b.win_count : ''].filter(Boolean).join(' + ');
+  const ico = b.kind.indexOf('Kézi') === 0 ? '🗑️' : b.kind.indexOf('kattintásos') >= 0 ? '🚀' : '📦';
+  return '<button type="button" class="bk-auto-item' + (bkInfo && bkInfo.path === b.path ? ' sel' : '')
+    + '" onclick="' + call + '" title="' + esc(b.path) + '"><span>' + ico + '</span>'
+    + '<span><b>' + esc(b.kind) + '</b><br>' + esc(b.created || '?')
+    + (b.warning ? ' · <span class="bk-warn-t" title="' + esc(b.warning) + '">⚠️ hiányos</span>' : '') + '</span>'
+    + '<span class="bk-auto-n">' + esc(n || 'üres') + '</span></button>';
+}
 function bkRenderAuto() {
   const box = document.getElementById('bk-auto');
-  if (bkAuto === null) {
-    box.innerHTML = '<div class="bk-empty">Válaszd ki a „B” lépésben a nem induló Windows meghajtóját - az ottani automatikus mentések itt jelennek meg.</div>';
-    return;
-  }
-  const list = bkAuto || [];
-  if (!list.length) {
-    box.innerHTML = '<div class="bk-empty">Ezen a lemezen még nincs automatikus mentés. A Driverek kezelése nézet minden törlés előtt készít egyet.</div>';
-    return;
-  }
-  box.innerHTML = list.map((b, i) =>
-    '<button type="button" class="bk-auto-item' + (bkInfo && bkInfo.path === b.path ? ' sel' : '')
-    + '" onclick="bkPickAuto(' + i + ')" title="' + esc(b.path) + '">'
-    + '<span>' + (b.kind.indexOf('Kézi') === 0 ? '🗑️' : '🚀') + '</span>'
-    + '<span><b>' + esc(b.kind) + '</b><br>' + esc(b.created || '?') + '</span>'
-    + '<span class="bk-auto-n">' + b.count + ' csomag</span></button>').join('');
+  const text = {
+    need: 'Válaszd ki az „A” lépésben a nem induló Windows meghajtóját - az ottani automatikus mentések itt jelennek meg.',
+    loading: 'Betöltés…',
+    err: '⚠️ Az automatikus mentések mappája nem olvasható. A „Mentés mappájának kiválasztása…” gombbal kézzel is megadhatod.',
+    ok: 'Ezen a lemezen még nincs automatikus mentés. A Driverek kezelése nézet minden törlés előtt készít egyet.'
+  }[bkAutoState];
+  box.innerHTML = bkAuto.length ? bkAuto.map((b, i) => bkItemHtml(b, 'bkPickAuto(' + i + ')')).join('')
+    : '<div class="bk-empty">' + text + '</div>';
+  const found = document.getElementById('bk-found');
+  found.hidden = !bkFound;
+  found.innerHTML = !bkFound ? '' : '<div class="bk-sub-t">Több mentés van itt — melyikből?</div>'
+    + '<div class="bk-empty">' + esc(bkFound.path) + '</div><div class="bk-auto">'
+    + bkFound.list.map((b, i) => bkItemHtml(b, 'bkPickFound(' + i + ')')).join('') + '</div>';
 }
 function bkPickAuto(i) {
-  const b = (bkAuto || [])[i];
+  const b = bkAuto[i];
+  if (b) { bkFound = null; bkPickBackup(b.path); }
+}
+function bkPickFound(i) {
+  const b = bkFound && bkFound.list[i];
   if (b) bkPickBackup(b.path);
 }
 async function bkPickBackup(path) {
+  const seq = ++bkPickSeq;
   let info = null;
   try {
     info = await api().inspect_backup_folder(path || null);
@@ -7981,36 +8021,89 @@ async function bkPickBackup(path) {
     toast('A mentés nem olvasható: ' + e, 'error');
     return;
   }
-  if (!info) return;                       // Mégse a mappaválasztóban
+  if (!info || seq !== bkPickSeq) return;  // Mégse a mappaválasztóban, vagy közben másikra kattintott
+  if (!path) bkFound = (info.choices || []).length ? {path: info.path, list: info.choices} : null;
   if (!info.ok) {
-    toast(info.error || 'Ez a mappa nem driver-mentés.', 'error');
+    if (!bkFound) toast(info.error || 'Ez a mappa nem driver-mentés.', 'error');
+    bkRenderAuto();
     return;
   }
   bkInfo = info;
+  bkCmp = null;
+  document.getElementById('bk-win').checked = true;
   bkRenderContent();
   bkRenderAuto();
+  bkCompare();
+}
+/* Mi van MOST is fent a mentés csomagjaiból a célon, és azonos-e a Windows verziója? */
+async function bkCompare() {
+  const seq = ++bkCmpSeq;
+  const root = bkTargetRoot();
+  let r = null;
+  if (bkInfo && !(bkTarget === 'offline' && !root)) {
+    try {
+      r = await api().compare_backup(bkInfo.path, root);
+    } catch (e) {
+      api()?.js_log?.('WARN', '[UI] A mentés és a cél összevetése nem jött meg: ' + e);
+    }
+  }
+  if (seq !== bkCmpSeq) return;
+  // Más Windowsról készült mentésnél a Windows saját fájljai alapból kimaradnak (a kapcsoló
+  // visszakapcsolható). Csak a változáskor állítjuk, hogy a szerelő döntését ne írjuk felül.
+  const differs = !!(r && r.version_warning);
+  if (differs !== !!(bkCmp && bkCmp.version_warning)) document.getElementById('bk-win').checked = !differs;
+  bkCmp = r;
+  bkRenderPresence();
+  bkUpdateRestore();
+}
+function bkIsPresent(p) {
+  const have = bkCmp && bkCmp.present;
+  return have && p.dir in have ? have[p.dir] : null;
+}
+function bkRenderPresence() {
+  const pk = (bkInfo && bkInfo.packages) || [];
+  let missing = 0, known = false;
+  pk.forEach((p, i) => {
+    const el = document.getElementById('bk-st-' + i);
+    const have = bkIsPresent(p);
+    if (have !== null) known = true;
+    if (have === false) missing++;
+    if (!el) return;
+    el.className = 'bk-st' + (have === null ? '' : have ? ' on' : ' off');
+    el.textContent = have === null ? '—' : have ? '✓ fent van' : 'hiányzik';
+  });
+  const btn = document.getElementById('bk-only-missing');
+  btn.hidden = !known || !missing || missing === pk.length;
+  btn.textContent = 'Csak ami hiányzik (' + missing + ')';
+  const warns = [bkInfo && bkInfo.warning, bkCmp && bkCmp.version_warning].filter(Boolean);
+  const box = document.getElementById('bk-warn');
+  box.hidden = !warns.length;
+  box.innerHTML = warns.map(w => '<div>⚠️ ' + esc(w) + '</div>').join('');
 }
 function bkRenderContent() {
   const box = document.getElementById('bk-content');
   box.hidden = !bkInfo;
   if (!bkInfo) { bkUpdateRestore(); return; }
-  document.getElementById('bk-content-t').textContent = '📦 ' + bkInfo.kind
-    + (bkInfo.created ? ' · ' + bkInfo.created : '') + ' — ' + bkInfo.path;
+  document.getElementById('bk-content-t').innerHTML = '<b>📦 ' + esc(bkInfo.kind) + '</b>'
+    + [bkInfo.created, bkInfo.win_label].filter(Boolean).map(t => ' · ' + esc(t)).join('')
+    + '<span>' + esc(bkInfo.path) + '</span>';
   const pk = bkInfo.packages || [];
   const tbl = document.getElementById('bk-pkgs');
   document.getElementById('bk-pkg-actions').hidden = !pk.length;
   tbl.hidden = !pk.length;
   tbl.innerHTML = !pk.length ? '' :
-    '<table><thead><tr><th style="width:30px"></th><th>Third-party driver</th><th>Gyártó</th><th>Típus</th><th>Verzió · dátum</th></tr></thead><tbody>'
+    '<table><thead><tr><th style="width:30px"></th><th>Third-party driver</th><th>Gyártó</th><th>Típus</th><th>Verzió · dátum</th><th>A célon</th></tr></thead><tbody>'
     + pk.map((p, i) => '<tr onclick="bkToggleRow(event,' + i + ')">'
       + '<td><input type="checkbox" class="bk-pk" data-i="' + i + '" checked onchange="bkUpdateRestore()" aria-label="' + esc(p.inf) + '"></td>'
       + '<td class="n"><b>' + esc(p.name || p.inf) + '</b><span>' + esc(p.inf) + ' · ' + esc(p.rel) + '</span></td>'
       + '<td>' + esc(p.provider || '—') + '</td><td>' + esc(p.cls || '—') + '</td>'
-      + '<td>' + esc(p.version || '—') + (p.date ? '<br><span>' + esc(p.date) + '</span>' : '') + '</td></tr>').join('')
+      + '<td>' + esc(p.version || '—') + (p.date ? '<br><span>' + esc(p.date) + '</span>' : '') + '</td>'
+      + '<td><span class="bk-st" id="bk-st-' + i + '">—</span></td></tr>').join('')
     + '</tbody></table>';
   const w = bkInfo.windows;
   document.getElementById('bk-win-row').hidden = !w;
   if (w) document.getElementById('bk-win-n').textContent = ' (' + w.count + ' csomag)';
+  bkRenderPresence();
   bkUpdateRestore();
 }
 function bkToggleRow(ev, i) {
@@ -8020,6 +8113,10 @@ function bkToggleRow(ev, i) {
 }
 function bkCheckAll(on) {
   document.querySelectorAll('#bk-pkgs .bk-pk').forEach(cb => { cb.checked = on; });
+  bkUpdateRestore();
+}
+function bkCheckMissing() {
+  document.querySelectorAll('#bk-pkgs .bk-pk').forEach(cb => { cb.checked = bkIsPresent(bkInfo.packages[+cb.dataset.i]) === false; });
   bkUpdateRestore();
 }
 function bkSelectedPkgs() {
@@ -8036,16 +8133,19 @@ function bkSetTarget(t) {
   });
   document.getElementById('bk-offline').hidden = t !== 'offline';
   document.getElementById('bk-boot-row').hidden = t !== 'offline';
+  if (changed && t === 'offline') {
+    // WinPE alatt a javítandó gép maga fut; egy másik gépre rákötött lemeznél a bcdboot a SZERELŐ
+    // gépének boot-sorrendjét is átírja, ezért ott csak kérésre (lásd app/bcd_core.py).
+    document.getElementById('bk-boot').checked = isWinPE();
+    document.getElementById('bk-boot-host').hidden = isWinPE();
+  }
   bkUpdateRestore();
-  if (changed) bkLoadAuto();
+  if (changed) { bkLoadAuto(); bkCompare(); }
 }
 async function bkPickOfflineTarget() {
-  await bkCheckOffline(null);
-}
-async function bkCheckOffline(path) {
   let r = null;
   try {
-    r = await api().check_restore_target(path);
+    r = await api().check_restore_target(null);
   } catch (e) {
     toast('A meghajtó nem ellenőrizhető: ' + e, 'error');
     return;
@@ -8063,43 +8163,42 @@ async function bkCheckOffline(path) {
   }
   bkUpdateRestore();
   bkLoadAuto();
+  bkCompare();
+}
+/* Mi kerül vissza és hova? Egy helyen: a lábléc és a megerősítő ablak ugyanezt írja ki. */
+function bkPlan() {
+  const idx = bkInfo ? bkSelectedPkgs() : [];
+  const win = !!(bkInfo && bkInfo.windows && document.getElementById('bk-win').checked);
+  const boot = bkTarget === 'offline' && document.getElementById('bk-boot').checked;
+  let why = '';
+  if (bkTarget === 'offline' && !bkOffline) why = 'Válaszd ki a nem induló Windows meghajtóját (A).';
+  else if (!bkInfo) why = 'Válassz ki egy mentést (B).';
+  else if (!idx.length && !win) why = 'Jelölj ki legalább egy drivert a listában (C).';
+  return {idx, win, boot, why,
+    what: [idx.length ? idx.length + ' third-party driver' : '', win ? 'a Windows hiányzó driver-fájljai' : ''].filter(Boolean).join(' + '),
+    where: bkTarget === 'offline' && bkOffline ? bkOffline.root + (bkOffline.label ? ' (' + bkOffline.label + ')' : '') : 'erre a gépre'};
 }
 function bkUpdateRestore() {
-  const btn = document.getElementById('btn-bk-restore');
+  const p = bkPlan();
+  document.getElementById('btn-bk-restore').disabled = !!p.why;
+  const total = ((bkInfo && bkInfo.packages) || []).length;
+  document.getElementById('bk-pkg-n').textContent = total ? p.idx.length + ' / ' + total + ' kijelölve' : '';
   const sum = document.getElementById('bk-restore-sum');
-  const n = bkInfo ? bkSelectedPkgs().length : 0;
-  const win = !!(bkInfo && bkInfo.windows && document.getElementById('bk-win').checked);
-  let why = '';
-  if (!bkInfo) why = 'Válassz ki egy mentést (A).';
-  else if (!n && !win) why = 'Jelölj ki legalább egy drivert a listában.';
-  else if (bkTarget === 'offline' && !bkOffline) why = 'Válaszd ki a nem induló Windows meghajtóját (B).';
-  btn.disabled = !!why;
-  if (why) { sum.textContent = why; return; }
-  const parts = [];
-  if (n) parts.push(n + ' third-party driver');
-  if (win) parts.push('a Windows hiányzó driver-fájljai');
-  const dest = bkTarget === 'offline'
-    ? bkOffline.root + (bkOffline.label ? ' (' + bkOffline.label + ')' : '') : 'erre a gépre';
-  sum.innerHTML = 'Visszakerül: <b>' + esc(parts.join(' + ')) + '</b> → <b>' + esc(dest) + '</b>'
-    + (bkTarget === 'offline' && document.getElementById('bk-boot').checked ? ', utána BCD-javítás' : '');
+  if (p.why) { sum.textContent = p.why; return; }
+  sum.innerHTML = 'Visszakerül: <b>' + esc(p.what) + '</b> → <b>' + esc(p.where) + '</b>' + (p.boot ? ', utána BCD-javítás' : '');
 }
 async function bkStartRestore() {
-  if (!bkInfo) return;
-  const idx = bkSelectedPkgs();
-  const pkgs = idx.length === (bkInfo.packages || []).length ? null : idx.map(i => bkInfo.packages[i].dir);
-  const win = !!(bkInfo.windows && document.getElementById('bk-win').checked);
-  const target = bkTarget === 'offline' ? (bkOffline && bkOffline.root) : null;
-  if (bkTarget === 'offline' && !target) return;
-  const boot = bkTarget === 'offline' && document.getElementById('bk-boot').checked;
-  const what = [idx.length ? idx.length + ' third-party driver' : '', win ? 'a Windows hiányzó driver-fájljai' : '']
-    .filter(Boolean).join(' + ');
-  const where = target ? target + (bkOffline.label ? ' (' + bkOffline.label + ')' : '') + ' — nem induló Windows'
-    : 'erre a gépre (a most futó Windows)';
-  const ok = await showConfirm('Visszaállítás indítása', 'Mentés: ' + bkInfo.path + '\n\nVisszakerül: ' + what
-    + '\nCél: ' + where + (boot ? '\nUtána: a boot-betöltő (BCD) javítása' : '') + '\n\nIndulhat?');
+  const p = bkPlan();
+  if (p.why) return;
+  const pkgs = p.idx.length === (bkInfo.packages || []).length ? null : p.idx.map(i => bkInfo.packages[i].dir);
+  const root = bkTargetRoot();
+  const path = bkInfo.path;
+  const ok = await showConfirm('Visszaállítás indítása', 'Mentés: ' + path + '\n\nVisszakerül: ' + p.what
+    + '\nCél: ' + p.where + (root ? ' — nem induló Windows' : ' (a most futó Windows)')
+    + (p.boot ? '\nUtána: a boot-betöltő (BCD) javítása' : '') + '\n\nIndulhat?');
   if (!ok) return;
   try {
-    await api().restore_drivers(bkInfo.path, target, pkgs, win, boot);
+    await api().restore_drivers(path, root, pkgs, p.win, p.boot);
   } catch (e) {
     toast('Visszaállítási hiba: ' + e, 'error');
   }
@@ -8142,7 +8241,8 @@ function onBootFixerReady(data) {
 }
 async function extractWim() {
   try {
-    await api().extract_wim(null, null);
+    // WinPE alatt az ideiglenes fájlok a javítandó lemezre mennek (az X: RAM-lemez kicsi).
+    await api().extract_wim(null, null, (bkOffline && bkOffline.root) || (bkSrc && bkSrc.root) || null);
   } catch (e) {
     toast('Kinyerési hiba: ' + e, 'error');
   }
@@ -9007,6 +9107,15 @@ async function cleanTempFiles() {
   }
 }
 
+let mpFolder = '';      // a kész feladat eredmény-mappája (mentés), '' = nincs
+async function mpOpenFolder() {
+  let ok = false;
+  try {
+    ok = await api().open_file(mpFolder);
+  } catch (e) { /* a lenti üzenet mondja ki */ }
+  if (!ok) toast('Nem sikerült megnyitni a mappát: ' + mpFolder, 'error');
+}
+
 async function openAppDataDir() {
   if (!appDataDir) return;
   try {
@@ -9125,6 +9234,8 @@ function showProgressModal(title, phase) {
   cancelBtn.disabled = false;
   cancelBtn.textContent = '🛑 Folyamat Leállítása';
   document.getElementById('mp-stop-stress-btn').style.display = 'none';
+  mpFolder = '';
+  document.getElementById('mp-folder-btn').style.display = 'none';
   
   document.getElementById('modal-progress').classList.add('active');
   // MONOTON ÓRA (2026-11-29): a Date.now() a rendszeridő - a fix óra-javító lába és a friss gép
@@ -9469,6 +9580,10 @@ function onTaskComplete(data) {
   mpSetHead({pct: 100, pctText: /^\s*(❌|🛑)/.test(endStatus) ? '❌' : '', eta: '', step: '',
              now: endStatus, ok: mpProg.ok, bad: mpProg.bad});
   mpShowReport();
+
+  // Mentés után egy kattintás a mentés mappája (a `task_complete` `folder` mezője).
+  mpFolder = (data && data.folder) || '';
+  document.getElementById('mp-folder-btn').style.display = mpFolder ? 'inline-flex' : 'none';
 
   // Show close button, hide cancel button
   document.getElementById('mp-close-btn').style.display = 'inline-flex';

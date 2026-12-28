@@ -91,6 +91,8 @@ class CliBridgeMixin:
                 ui.progress(int(pct), 100, data.get('status') or '')
             elif data.get('unit') == 'bytes' and data.get('total'):      # letöltés (dlprogress_core)
                 ui.progress(int(data['current'] * 100 / data['total']), 100, data.get('status') or '')
+            elif data.get('unit') == 'percent' and data.get('total'):    # a DISM saját folyamatjelzője
+                ui.progress(int(data.get('current') or 0), int(data['total']), data.get('status') or '')
             elif data.get('status'):
                 ui.busy(data['status'])
             return
@@ -114,10 +116,15 @@ class CliBridgeMixin:
             ui.write('')
             if status.startswith('❌') or 'hiba' in status.lower() or 'sikertelen' in status.lower():
                 ui.err(status)
-            elif status.startswith('⚠'):
-                ui.warn(status.lstrip('⚠️ ').strip())
+            elif status.startswith(('⚠', '❗')):
+                ui.warn(status.lstrip('⚠️❗ ').strip())
             else:
                 ui.ok(status)
+            # A záró részletek (mi nem sikerült, kell-e újraindítás): a GUI a naplóba írja; a láncé
+            # külön jelentésben jön (2026-12-28-ig a CLI ezt némán eldobta).
+            if data.get('log') and data.get('task') != 'autofix':
+                for line in str(data['log']).strip().splitlines():
+                    self._render_log_line(line)
             if data.get('chain_time'):
                 ui.write(f"  {ui.YELLOW}{ui.BOLD}Teljes idő: {data['chain_time']}{ui.RESET}")
             return

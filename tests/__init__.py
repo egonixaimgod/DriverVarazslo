@@ -68,6 +68,15 @@ def _no_real_device_tree():
 _w32.read_installed_drivers = _no_real_device_tree
 
 
+# VÉDŐHÁLÓ (2026-12-28): a boot-javítás betűjelet adna a fejlesztői gép EFI-partíciójának.
+def _no_real_mount(*a, **k):
+    raise RuntimeError(f"Teszt NEM adhat betűjelet valódi kötetnek (win32.mount_volume/unmount_volume): {a}")
+
+
+_w32.mount_volume = _no_real_mount
+_w32.unmount_volume = _no_real_mount
+
+
 # A színkezelés (2026-12-23): a bejelentkezéskori zárak szkriptje a valódi Program Filesba és a
 # valódi C:\DriverVarazslo-ba kerülne, illetve onnan törlődne.
 from app import colormgmt_core as _cmg  # noqa: E402

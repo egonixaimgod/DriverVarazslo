@@ -17,7 +17,7 @@ from unittest import mock
 
 import tests
 from tests.catalog_stub import quiet
-from app import backup_core, bcd_core, wu_core
+from app import backup_core, wu_core
 from app.gui import drivers as gdrv, backup as gbackup
 
 INF_MICRON = (
@@ -68,19 +68,6 @@ class QuickRestorePointTest(unittest.TestCase):
         self.assertTrue(backup_core.create_restore_point_quick(lambda *a, **k: _res('RPOK'), 'x'))
 
 
-class RepairBcdTest(_Tmp):
-    def _repair(self, rc):
-        os.makedirs(os.path.join(self.tmp, 'Windows'), exist_ok=True)
-        with mock.patch.object(bcd_core, '_find_efi_partition', return_value=(None, None, None)):
-            return bcd_core.repair_bcd(lambda *a, **k: _res('', rc), lambda m: None, self.tmp)
-
-    def test_all_steps_failed_is_false(self):
-        self.assertFalse(self._repair(1))
-
-    def test_bcdboot_ok_is_true(self):
-        self.assertTrue(self._repair(0))
-
-
 class StoreSplitTest(_Tmp):
     """Mérve 2026-11-04: az oemNN.inf a csomag INF-jének BÁJTRA azonos másolata (58/58)."""
     def test_oem_copy_identifies_third_party(self):
@@ -92,7 +79,7 @@ class StoreSplitTest(_Tmp):
 
 
 class BackupModesTest(_Tmp):
-    def _backup(self, mode, export_rc=0, free=10 ** 12):
+    def _backup(self, mode, export_rc=0, free=10 ** 12, copy_ok=True):
         root = self.make_windows()
         dest = os.path.join(self.tmp, 'dest')
         seen = []
@@ -103,7 +90,9 @@ class BackupModesTest(_Tmp):
             if export_rc == 0:
                 _w(os.path.join(out, 'mtinvme.inf_amd64_aaa', 'mtinvme.inf'), INF_MICRON)
             return export_rc, False
+        copy = shutil.copytree if copy_ok else mock.Mock(side_effect=OSError('nem olvasható'))
         with mock.patch.object(backup_core, '_stream_cmd', side_effect=fake_stream), \
+                mock.patch.object(backup_core.shutil, 'copytree', side_effect=copy), \
                 mock.patch.object(backup_core.shutil, 'disk_usage', return_value=SimpleNamespace(free=free)):
             r = backup_core.backup_drivers(lambda *a, **k: _res(), lambda m: None, None, dest, root, mode)
         return r, seen, root
@@ -126,9 +115,19 @@ class BackupModesTest(_Tmp):
         self.assertFalse(os.path.isdir(os.path.join(r['folder'], 'Windows')))
 
     def test_failed_export_is_partial_not_ok(self):
-        r, _seen, _root = self._backup('thirdparty', export_rc=50)
+        r, _seen, _root = self._backup('thirdparty', export_rc=50, copy_ok=False)
         self.assertEqual(r['status'], 'partial')
         self.assertTrue(r['problems'])
+        self.assertIn('HIÁNYOS', backup_core.inspect_backup(r['folder'])['warning'] or
+                      backup_core.backup_warning(r['folder']))
+
+    def test_dism_failure_is_made_up_from_the_driver_store(self):
+        """2026-12-28: a DISM egyetlen hibás csomagnál az egész exportot elbukhatja; a hiányzó
+        csomag a driver-tárból közvetlenül másolva is ugyanaz."""
+        r, _seen, _root = self._backup('thirdparty', export_rc=50)
+        self.assertEqual((r['status'], r['tp_count']), ('ok', 1))
+        self.assertEqual(sorted(os.listdir(os.path.join(r['folder'], 'ThirdParty', 'mtinvme.inf_amd64_aaa'))),
+                         ['mtinvme.inf', 'mtinvme.sys'])
 
     def test_all_mode_has_both_parts_and_is_restorable(self):
         r, _seen, _root = self._backup('all')
@@ -150,7 +149,7 @@ class InspectTest(_Tmp):
         _w(os.path.join(self.tmp, 'm', 'oem116', 'mtinvme.inf'), INF_MICRON)
         p = backup_core.inspect_backup(os.path.join(self.tmp, 'm'))['packages'][0]
         self.assertEqual((p['provider'], p['cls'], p['version'], p['date'], p['name']),
-                         ('Micron', 'SCSIAdapter', '2.1.19.0', '08/03/2021', 'Micron NVMe Controller'))
+                         ('Micron', 'SCSIAdapter', '2.1.19.0', '2021-08-03', 'Micron NVMe Controller'))
 
     def test_legacy_full_export_keeps_inbox_out_of_packages(self):
         root = os.path.join(self.tmp, 'DriverVarázsló_FullExport_x')
@@ -207,36 +206,46 @@ class RestoreTest(_Tmp):
     def _v1(self, n=2, windows=True):
         root = os.path.join(self.tmp, 'mentes')
         for i in range(n):
-            _w(os.path.join(root, 'ThirdParty', f'pkg{i}.inf_amd64_{i}', f'pkg{i}.inf'), INF_MICRON)
+            _w(os.path.join(root, 'ThirdParty', f'pkg{i}.inf_amd64_{i}', f'pkg{i}.inf'), INF_MICRON + f'; {i}\n')
         if windows:
             _w(os.path.join(root, 'Windows', 'FileRepository', 'usbstor.inf_amd64_b', 'usbstor.inf'), 'x')
             _w(os.path.join(root, 'Windows', 'INF', 'usbstor.inf'), 'x')
         return root
 
-    def _restore(self, source, target=None, rc=0, robo_rc=1, bcd=True, **kw):
+    def _restore(self, source, target=None, rc=0, robo_rc=1, bcd=True, publish=lambda inf: True, **kw):
+        """A csonk Windows úgy viselkedik, mint az igazi: ami felment, az `INF\\oemNN.inf` lesz."""
         streams, runs = [], []
+        live = self.make_windows(f'elo{len(os.listdir(self.tmp))}')
+        win = backup_core.windows_dir(target or live)
 
         def fake_stream(cmd, log, check_cancel, si, nw):
             streams.append(cmd)
+            src = next((c.split(':', 1)[1] for c in cmd if c.startswith('/Driver:')), None) or os.path.dirname(cmd[2])
+            for cur, _d, files in os.walk(src):
+                for f in files:
+                    if f.endswith('.inf') and publish(f):
+                        shutil.copy(os.path.join(cur, f),
+                                    os.path.join(win, 'INF', f'oem{100 + len(os.listdir(os.path.join(win, "INF")))}.inf'))
             return rc, False
 
         def run(cmd, **k):
             runs.append(cmd)
             return _res('', robo_rc if cmd[0] == 'robocopy' else 0)
         with mock.patch.object(backup_core, '_stream_cmd', side_effect=fake_stream), \
+                mock.patch.dict(os.environ, {'SystemRoot': os.path.join(live, 'Windows')}), \
                 mock.patch.object(backup_core.bcd_core, 'repair_bcd', return_value=bcd) as rb, \
                 mock.patch.object(backup_core.time, 'sleep'):
             r = backup_core.restore_drivers(run, lambda m: None, None, None, None, source, target, **kw)
         return r, streams, runs, rb
 
-    def test_online_all_is_one_pnputil_call(self):
+    def test_online_goes_package_by_package(self):
+        """2026-12-28: élő gépen csomagonként, hogy látszódjon a haladás és hasson a Mégse."""
         src = self._v1()
         r, streams, runs, _ = self._restore(src)
         self.assertEqual(r['status'], 'ok')
-        self.assertEqual(len(streams), 1)
-        self.assertEqual(streams[0][:2], ['pnputil', '/add-driver'])
-        self.assertIn('/subdirs', streams[0])
-        self.assertTrue(streams[0][2].startswith(os.path.join(src, 'ThirdParty')))
+        self.assertEqual([c[2] for c in streams],
+                         [os.path.join(src, 'ThirdParty', f'pkg{i}.inf_amd64_{i}', f'pkg{i}.inf') for i in (0, 1)])
+        self.assertTrue(all(c[:2] == ['pnputil', '/add-driver'] and c[3:] == ['/install'] for c in streams))
         robo = [c for c in runs if c[0] == 'robocopy']
         self.assertEqual(len(robo), 2)
         for c in robo:
@@ -252,8 +261,7 @@ class RestoreTest(_Tmp):
         r, streams, _runs, _ = self._restore(src, package_dirs=chosen, include_windows=False)
         self.assertEqual(r['tp_done'], 1)
         self.assertEqual(len(streams), 1)
-        self.assertEqual(streams[0][2], os.path.join(chosen[0], '*.inf'))
-        self.assertNotIn('/subdirs', streams[0])
+        self.assertEqual(streams[0][2], os.path.join(chosen[0], 'pkg1.inf'))
 
     def test_legacy_root_never_feeds_inbox_to_pnputil(self):
         root = os.path.join(self.tmp, 'old')
@@ -283,15 +291,22 @@ class RestoreTest(_Tmp):
         self.assertEqual((streams, runs), ([], []))
         rb.assert_not_called()
 
-    def test_exit_codes_are_the_verdict(self):
+    def test_the_driver_store_is_the_verdict(self):
+        """2026-12-28: a verdikt a cél driver-tárának visszaolvasása, nem a kilépési kód."""
         src = self._v1(windows=False)
-        self.assertEqual(self._restore(src, rc=1)[0]['status'], 'errors')
-        self.assertEqual(self._restore(src, rc=259)[0]['status'], 'ok')     # nem volt mit telepíteni
-        self.assertEqual(self._restore(src, rc=3010)[0]['status'], 'ok')
-        target = self.make_windows('dead')
-        self.assertEqual(self._restore(src, target=target, rc=5)[0]['status'], 'errors')
-        self.assertEqual(self._restore(src, target=target, bcd=False)[0]['status'], 'errors')
-        self.assertEqual(self._restore(self._v1(), robo_rc=8)[0]['windows'], 'failed')
+        self.assertEqual(self._restore(src, rc=259)[0]['status'], 'ok')     # felment, csak nincs hozzá eszköz
+        r = self._restore(src, rc=3010)[0]
+        self.assertEqual((r['status'], r['reboot']), ('ok', True))
+        r = self._restore(src, rc=0, publish=lambda inf: False)[0]          # 0 kód, de nincs fent
+        self.assertEqual((r['status'], r['tp_done'], len(r['tp_failed'])), ('errors', 0, 2))
+        self.assertEqual(self._restore(src, rc=1)[0]['status'], 'errors')   # felment, de a telepítés hibás
+        # Egy közös DISM-parancs hibája nem viszi el a felment csomagokat.
+        r = self._restore(src, target=self.make_windows('dead'), rc=2, publish=lambda inf: inf == 'pkg0.inf')[0]
+        self.assertEqual((r['status'], r['tp_done'], len(r['tp_failed'])), ('errors', 1, 1))
+        self.assertIn('pkg1.inf', r['tp_failed'][0])
+        self.assertEqual(self._restore(src, target=self.make_windows('d2'), bcd=False)[0]['status'], 'errors')
+        for bad in (8, -1, 3221225794):
+            self.assertEqual(self._restore(self._v1(), robo_rc=bad)[0]['windows'], 'failed')
 
 
 class StreamCmdDrainTest(unittest.TestCase):
@@ -436,8 +451,11 @@ class WimExtractTest(_Tmp):
             return _res('', mount_rc if '/Mount-Image' in cmd else 0)
         # SystemDrive = X: (WinPE): a munkamappa a cél lemezére kerül, nem a valódi C:\DV_Temp-be.
         with mock.patch.dict(os.environ, {'SystemDrive': 'X:'}):
-            r = backup_core.extract_windows_drivers(run, lambda m: None, None, image,
-                                                    os.path.join(self.tmp, 'out'), self.tmp)
+            with mock.patch.object(backup_core, '_stream_cmd',
+                                   side_effect=lambda cmd, *a, **k: (run(cmd).returncode, False)), \
+                    mock.patch.object(backup_core.time, 'sleep'):
+                r = backup_core.extract_windows_drivers(run, lambda m: None, None, image,
+                                                        os.path.join(self.tmp, 'out'), self.tmp)
         return r, calls
 
     def test_result_is_a_restorable_windows_backup(self):

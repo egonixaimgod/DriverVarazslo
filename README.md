@@ -190,7 +190,8 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 - **Kijelölt driverek mentése törlés nélkül:** a Driverek kezelése nézetben kipipált csomagok egy választott mappába (pl. pendrive-ra) menthetők, offline lemezről is; visszarakni ugyanitt, a mentés mappáját kiválasztva lehet.
 - **Offline mód:** a program egy másik Windowsból vagy WinPE-ből indítva a sérült telepítés driverein dolgozik (`dism /Image`). A driverlista mindig a saját lemezéhez kötött, így egy lemezváltás után sem törölhet rossz helyről.
 - Driverek kinyerése **WIM/ESD** telepítőképekből.
-- Rendszerindítás (BCD) automatikus javítása offline visszaállítás után.
+- Választható rendszerindítás-javítás (BCD) offline visszaállítás után, a javított lemez **saját** boot-partícióján.
+- A mentés minden csomagjánál látszik, hogy a célon **fent van-e vagy hiányzik**; a félbemaradt vagy hiányos mentés jelölve van.
 - Visszaállítási pont létrehozása egy kattintással.
 
 </details>

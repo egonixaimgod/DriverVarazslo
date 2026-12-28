@@ -1,174 +1,218 @@
-"""BCD / bootloader újraépítés - KÖZÖS mag (GUI offline-restore utáni javítás + CLI).
+"""BCD / boot-betöltő újraírás egy MÁSIK, nem induló Windowshoz - KÖZÖS mag (a Mentés nézet és a
+CLI offline visszaállítása utáni választható lépés).
 
-Korábban két külön implementáció élt: a CLI-é (app/cli/bcd.py) diskpart-tal
-megkereste a Windows-lemez EFI partícióját és bcdboot /s <EFI> /f UEFI-vel próbált
-először, a GUI-é (app/gui/bcd.py _repair_bcd) csak bcdboot /f ALL + bootrec-et
-futtatott. A közös mag a TELJESEBB (EFI-kereső) folyamatot használja, aminek a
-régi GUI-viselkedés (bcdboot /f ALL, majd bootrec) változatlanul a fallback-lánca:
-1) EFI partíció keresése diskpart-tal + bcdboot /s <betű> /f UEFI
-2) bcdboot <cél>\\Windows /f ALL
-3) bootrec /fixmbr + /fixboot + /rebuildbcd
+ÚJRAÍRVA 2026-12-28 (a Mentés nézet átnézése). A régi változat három hibája, mind mérve/olvasva:
+  1. SOHA nem találta meg az EFI-partíciót: a `diskpart`-ot `input=`-tal hívta, a közös `_run`
+     pedig `stdin=DEVNULL`-t is adott hozzá, amire a Python `ValueError`-t dob. A hibát elnyelte,
+     és mindig a tartalék futott.
+  2. A tartalék `bcdboot <cél>\\Windows /f ALL` volt, `/s` NÉLKÜL: ez annak a gépnek a
+     boot-partícióját írja át, AMELYIKEN FUT. Egy USB-n rákötött lemeznél a szerelő saját gépe
+     kapott új alapértelmezett Windowst, a javítandó lemez semmit - és „✅ sikeresen újraépítve” jött.
+  3. A `bootrec` szintén a futó gép rendszerlemezén dolgozik.
 
-A GUI "BCD Boot Hiba Javítása" GOMBJA ettől független: az a felhasználó saját
-BootFixer.cmd tooljának letöltője (app/gui/bcd.py), és NEM ezt a javítást futtatja.
+MOST: a cél-Windows lemezén keressük meg a boot-partíciót (nyelvfüggetlen lekérdezéssel, lásd
+`win32.list_volumes` / `disk_layout`), a `bcdboot` MINDIG megnevezett célt (`/s`) kap, a verdikt a
+boot-fájlok visszaolvasása. Ha a lemezen nincs boot-partíció, nem nyúlunk semmihez, és kimondjuk:
+azt a BootFixer tudja létrehozni.
+
+A GUI "BCD Boot Hiba Javítása" GOMBJA ettől független: az a felhasználó saját BootFixer.cmd
+tooljának letöltője (app/gui/bcd.py), és NEM ezt a javítást futtatja.
 """
 
 # === AUTO-IMPORTS ===
 import os
 import logging
+from app import win32
 # === /AUTO-IMPORTS ===
 
+BOOTFIXER_HINT = ('Új boot-partíciót a BootFixer tud létrehozni (Mentés és Visszaállítás → '
+                  'Mentőeszközök → BootFixer).')
+# A visszaolvasott boot-fájlok (a boot-partíció gyökeréhez képest).
+UEFI_FILES = (r'EFI\Microsoft\Boot\BCD', r'EFI\Microsoft\Boot\bootmgfw.efi')
+BIOS_FILES = (r'Boot\BCD', r'bootmgr')
 
-def _find_efi_partition(run, target_letter, log):
-    """A Windows-meghajtó lemezén lévő EFI (System) partíció megkeresése diskpart-tal,
-    és ideiglenes betűjel hozzárendelése. Visszatérés: (efi_letter 'S:' formában vagy
-    None, disk_number, efi_partition) - a betűjelet a hívó felelőssége eltávolítani."""
-    disk_number = None
-    efi_letter = None
-    efi_partition = None
 
+def in_winpe():
+    return os.environ.get('SystemDrive', 'C:').upper() == 'X:'
+
+
+def _has_files(volume_path, files):
+    """Megvannak-e a boot-fájlok a köteten? Betűjel nélkül, a kötet GUID-útján nézzük."""
+    return all(os.path.isfile(volume_path + f) for f in files)
+
+
+def find_boot_partition(target_root):
+    """Melyik partícióról indul(na) a `target_root` (`D:\\`) Windowsa?
+
+    Visszatérés: ({'kind': 'UEFI'|'BIOS', 'volume': <kötet-GUID út>, 'mounts': [...], 'disk',
+    'number'}, None), vagy (None, <miért nem>). A cél-Windows SAJÁT lemezén keresünk. Másik
+    lemezen csak WinPE alatt, és csak akkor, ha pontosan egy beépített lemez EFI-partícióján
+    vannak már Windows boot-fájlok (két lemezes gép: a Windows az egyiken, az EFI a másikon).
+    Futó Windowsból egy másik lemez EFI-partíciója a szerelő gépéé lehet, ahhoz nem nyúlunk."""
+    root = target_root[:1].upper() + ':\\'
     try:
-        # Volume-ok listázása
-        res = run(['diskpart'], input='list volume\n', timeout=30)
+        vols = win32.list_volumes()
+    except OSError as e:
+        logging.warning(f"[BCD] A kötetek nem kérdezhetők le: {e}")
+        return None, f'A lemezek nem kérdezhetők le ({e}).'
+    home = next((v for v in vols if root in [m.upper() for m in v['mounts']]), None)
+    if not home or home['disk'] is None:
+        logging.warning(f"[BCD] {root} lemeze nem azonosítható: {home}")
+        return None, f'Nem állapítható meg, melyik fizikai lemezen van a(z) {root}.'
 
-        if res.returncode == 0 and res.stdout:
-            lines = res.stdout.splitlines()
-            target_volume = None
+    def volume_at(disk, part):
+        return next((v for v in vols if v['disk'] == disk and v['offset'] == part['offset']), None)
 
-            # Windows volume keresése
-            for line in lines:
-                parts = line.split()
-                if len(parts) >= 3:
-                    for i, p in enumerate(parts):
-                        if p.upper() == target_letter and i >= 1:
-                            try:
-                                target_volume = int(parts[1])
-                            except (ValueError, IndexError):
-                                pass
-                            break
+    def entry(kind, disk, part, vol):
+        return {'kind': kind, 'volume': vol['path'], 'mounts': list(vol['mounts']), 'disk': disk,
+                'number': part['number']}
+    try:
+        layout = win32.disk_layout(home['disk'])
+    except OSError as e:
+        logging.warning(f"[BCD] A(z) {home['disk']}. lemez partíciós táblája nem olvasható: {e}")
+        return None, f'A(z) {root} lemezének partíciós táblája nem olvasható ({e}).'
+    logging.info(f"[BCD] {root} -> {home['disk']}. lemez, {layout['style']}, partíciók: {layout['partitions']}")
+    for p in layout['partitions']:
+        if p['efi']:
+            vol = volume_at(home['disk'], p)
+            if vol:
+                return entry('UEFI', home['disk'], p, vol), None
+            logging.warning(f"[BCD] Az EFI-partícióhoz ({p}) nem tartozik kötet.")
+    if layout['style'] == 'MBR':
+        for p in layout['partitions']:
+            vol = p['active'] and volume_at(home['disk'], p)
+            if vol:
+                return entry('BIOS', home['disk'], p, vol), None
+    if in_winpe():
+        found = []
+        for disk in sorted({v['disk'] for v in vols if v['fixed'] and v['disk'] not in (None, home['disk'])}):
+            try:
+                parts = win32.disk_layout(disk)['partitions']
+            except OSError as e:
+                logging.warning(f"[BCD] A(z) {disk}. lemez nem olvasható: {e}")
+                continue
+            for p in parts:
+                vol = p['efi'] and volume_at(disk, p)
+                if vol and _has_files(vol['path'], UEFI_FILES):
+                    found.append(entry('UEFI', disk, p, vol))
+        logging.info(f"[BCD] Más beépített lemezek EFI-partíciói Windows boot-fájlokkal: {found}")
+        if len(found) == 1:
+            return found[0], None
+        if found:
+            return None, (f'A(z) {root} lemezén nincs boot-partíció, másik lemezen viszont {len(found)} is van - '
+                          f'nem dönthető el, melyik tartozik hozzá.')
+    return None, f'A(z) {root} lemezén nincs boot-partíció.'
 
-            if target_volume is not None:
-                log(f"Windows volume: {target_volume}")
 
-                # Disk azonosítása
-                res2 = run(['diskpart'], input=f'select volume {target_volume}\ndetail volume\n', timeout=30)
+def _free_root(vols):
+    used = {m[0].upper() for v in vols for m in v['mounts']}
+    for c in 'STUVWYZRQP':
+        if c not in used and not os.path.exists(c + ':\\'):
+            return c + ':\\'
+    return None
 
-                if res2.returncode == 0 and res2.stdout:
-                    for line in res2.stdout.splitlines():
-                        if 'Disk' in line and '#' not in line:
-                            parts = line.split()
-                            for p in parts:
-                                if p.isdigit():
-                                    disk_number = int(p)
-                                    break
-                            if disk_number is not None:
-                                break
 
-                if disk_number is not None:
-                    log(f"Lemez: Disk {disk_number}")
+def _mounted_at(volume_path, root):
+    try:
+        return any(v['path'] == volume_path and root in v['mounts'] for v in win32.list_volumes())
+    except OSError:
+        return False
 
-                    # EFI partíció keresése ezen a lemezen
-                    res3 = run(['diskpart'], input=f'select disk {disk_number}\nlist partition\n', timeout=30)
 
-                    if res3.returncode == 0 and res3.stdout:
-                        for line in res3.stdout.splitlines():
-                            line_upper = line.upper()
-                            if 'SYSTEM' in line_upper or 'EFI' in line_upper:
-                                parts = line.split()
-                                for i, p in enumerate(parts):
-                                    if p.isdigit() and i >= 1:
-                                        efi_partition = int(p)
-                                        break
-                                if efi_partition:
-                                    break
+def _diskpart(run, part, action):
+    """Tartalék a betűjelhez: csak PARANCSOT adunk a diskpartnak, a kimenetét nem értelmezzük."""
+    try:
+        run(['diskpart'], input=f"select disk {part['disk']}\nselect partition {part['number']}\n{action}\n",
+            timeout=60)
+    except OSError as e:
+        logging.warning(f"[BCD] A diskpart nem futtatható: {e}")
 
-                    if efi_partition:
-                        log(f"EFI partíció: Partition {efi_partition}")
 
-                        # Szabad betűjel keresése
-                        used_letters = set()
-                        for line in lines:
-                            parts = line.split()
-                            for p in parts:
-                                if len(p) == 1 and p.isalpha():
-                                    used_letters.add(p.upper())
+def _assign_letter(run, part):
+    """Ideiglenes betűjel a boot-partíciónak. Visszatérés: `S:\\` (visszaolvasva), vagy None."""
+    try:
+        root = _free_root(win32.list_volumes())
+    except OSError:
+        root = None
+    if not root:
+        return None
+    win32.mount_volume(part['volume'], root)
+    if _mounted_at(part['volume'], root):
+        return root
+    _diskpart(run, part, f'assign letter={root[0]}')
+    return root if _mounted_at(part['volume'], root) else None
 
-                        free_letter = None
-                        for c in 'STUVWXYZ':
-                            if c not in used_letters:
-                                free_letter = c
-                                break
 
-                        if free_letter:
-                            res4 = run(['diskpart'],
-                                       input=f'select disk {disk_number}\nselect partition {efi_partition}\nassign letter={free_letter}\n',
-                                       timeout=30)
-                            if res4.returncode == 0:
-                                efi_letter = free_letter + ':'
-                                log(f"EFI betűjel: {efi_letter}")
-    except Exception as e:
-        log(f"⚠️  Lemez azonosítási hiba: {e}")
+def _release_letter(run, part, root, log):
+    win32.unmount_volume(root)
+    if _mounted_at(part['volume'], root):
+        _diskpart(run, part, f'remove letter={root[0]}')
+    if _mounted_at(part['volume'], root):
+        logging.warning(f"[BCD] A(z) {root} ideiglenes betűjel a boot-partíción maradt.")
+        log(f'ℹ️ A boot-partíció ideiglenes betűjele ({root}) nem vehető le - újraindítás után eltűnik.'
+            if in_winpe() else f'⚠️ A boot-partíció ideiglenes betűjele ({root}) megmaradt - a Lemezkezelőben vehető le.')
 
-    return efi_letter, disk_number, efi_partition
+
+def _run_bcdboot(run, args, target_root):
+    """`bcdboot` a futó rendszerből; ha ott nincs (szegényes WinPE), a cél-Windowsé."""
+    res = None
+    for exe in ('bcdboot', os.path.join(target_root, 'Windows', 'System32', 'bcdboot.exe')):
+        try:
+            res = run([exe] + args, timeout=300)
+        except OSError as e:
+            logging.warning(f"[BCD] {exe} nem futtatható: {e}")
+            continue
+        if res.returncode == 0:
+            return res
+    return res
 
 
 def repair_bcd(run, log, target_drive):
-    """BCD újraépítése a target_drive-on lévő Windowshoz (EFI-kereséssel, több
-    fallback-lépcsővel - lásd a modul docstringjét). Visszatérés: True, ha a BCD
-    BIZONYÍTOTTAN újraépült (egy bcdboot 0-val, vagy a bootrec-lánc minden lépése 0-val).
-    2026-10-12-ig akkor is True volt, ha minden lépés elbukott ("a lánc lefutott")."""
-    target_drive = target_drive.rstrip('\\') + '\\'
-    target_letter = target_drive[0].upper()
-    windows_path = os.path.join(target_drive, 'Windows')
-
-    if not os.path.exists(windows_path):
-        log(f"⚠️  Windows mappa nem található: {windows_path}")
+    """A `target_drive`-on (`D:\\`) lévő Windows boot-betöltőjének újraírása a SAJÁT
+    boot-partíciójára. True CSAK akkor, ha a bcdboot 0-val tért vissza ÉS a boot-fájlok
+    visszaolvasva ott vannak. A futó gép boot-partíciójához nem nyúl."""
+    root = target_drive[:1].upper() + ':\\'
+    windows = root + 'Windows'
+    if not os.path.isdir(windows):
+        log(f'⚠️ Windows mappa nem található: {windows}')
         return False
-
-    log(f"Cél Windows meghajtó: {target_drive}")
-    log("A Windows meghajtó lemezének azonosítása...")
-
-    efi_letter, disk_number, efi_partition = _find_efi_partition(run, target_letter, log)
-
-    # bcdboot futtatása
-    success = False
-
-    if efi_letter:
-        log(f"bcdboot {target_drive}Windows /s {efi_letter} /f UEFI")
-        res = run(['bcdboot', f'{target_drive}Windows', '/s', efi_letter, '/f', 'UEFI'])
-        if res.returncode == 0:
-            success = True
-            log("✅ BCD sikeresen újraépítve (UEFI)!")
-        else:
-            log("⚠️  UEFI bcdboot hiba, fallback...")
-
-        # EFI betűjel eltávolítása
-        try:
-            run(['diskpart'],
-                input=f'select disk {disk_number}\nselect partition {efi_partition}\nremove letter={efi_letter[0]}\n',
-                timeout=30)
-        except Exception as e:
-            logging.debug(e)
-
-    if not success:
-        # Fallback: /s nélkül
-        log(f"bcdboot {target_drive}Windows /f ALL")
-        res = run(['bcdboot', f'{target_drive}Windows', '/f', 'ALL'])
-        if res.returncode == 0:
-            success = True
-            log("✅ BCD sikeresen újraépítve (ALL)!")
-        else:
-            err_msg = (res.stderr or '').strip() or (res.stdout or '').strip() or f'Exit code: {res.returncode}'
-            log(f"⚠️  bcdboot hiba (0x{res.returncode:X}): {err_msg[:300]}")
-
-    if not success:
-        log("bootrec parancsok futtatása...")
-        bootrec_ok = True
-        for cmd in ['/fixmbr', '/fixboot', '/rebuildbcd']:
-            res = run(['bootrec', cmd])
-            bootrec_ok = bootrec_ok and res.returncode == 0
-            log(f"  bootrec {cmd}: {'✅' if res.returncode == 0 else '⚠️ (nem elérhető)'}")
-        success = bootrec_ok
-
-    logging.log(logging.INFO if success else logging.ERROR, f"[BCD] Javítás befejezve, success={success}")
-    return success
+    part, why = find_boot_partition(root)
+    if not part:
+        logging.error(f"[BCD] {root}: nincs mit javítani - {why}")
+        log(f'❌ {why} {BOOTFIXER_HINT}')
+        return False
+    uefi = part['kind'] == 'UEFI'
+    log(f"Boot-partíció: {part['disk']}. lemez, {part['number']}. partíció ({'UEFI' if uefi else 'Legacy/BIOS'})")
+    letter = part['mounts'][0] if part['mounts'] else None
+    ours = None
+    if not letter:
+        letter = ours = _assign_letter(run, part)
+    if not letter:
+        logging.error(f"[BCD] A boot-partíció nem kapott betűjelet: {part}")
+        log(f'❌ A boot-partíció nem érhető el (nem kapott betűjelet). {BOOTFIXER_HINT}')
+        return False
+    try:
+        args = [windows, '/s', letter.rstrip('\\'), '/f', part['kind']]
+        logging.info(f"[BCD] bcdboot {' '.join(args)}")
+        log(f"bcdboot {' '.join(args)}")
+        res = _run_bcdboot(run, args, root)
+        rc = getattr(res, 'returncode', None)
+        present = _has_files(part['volume'], UEFI_FILES if uefi else BIOS_FILES)
+    finally:
+        if ours:
+            _release_letter(run, part, ours, log)
+    ok = rc == 0 and present
+    logging.log(logging.INFO if ok else logging.ERROR,
+                f"[BCD] bcdboot kód: {rc}, boot-fájlok a partíción: {present} -> {'rendben' if ok else 'SIKERTELEN'}")
+    if not ok:
+        detail = ((getattr(res, 'stderr', '') or '').strip() or (getattr(res, 'stdout', '') or '').strip())[:300]
+        log(f'❌ A bcdboot nem járt sikerrel (kód: {rc}{"" if present else "; a boot-fájlok hiányoznak"}). '
+            f'{detail} {BOOTFIXER_HINT}')
+        return False
+    log('✅ A boot-betöltő újraírva, a boot-fájlok visszaolvasva.')
+    if uefi and not in_winpe():
+        sysdrv = os.environ.get('SystemDrive', 'C:')
+        log(f'ℹ️ A bcdboot annak a gépnek a boot-sorrendjét is átírja, amelyiken fut. Ha ez a gép a lemez '
+            f'leválasztása után nem a saját Windowsát indítaná: rendszergazdai parancssorban '
+            f'bcdboot {sysdrv}\\Windows')
+    return True

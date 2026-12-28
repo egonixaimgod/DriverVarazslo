@@ -463,7 +463,7 @@ A nem-mappa lépések (miniatűr, Lomtár, komponenstár) egy helyen: `SPECIAL_C
 Kódolvasásból, a felhasználó kérésére; terepen NEM reprodukálva. Teszt: `tests/test_backup_truth.py` (7 eset; 6 elbukik a régi kódon, a 7. a jó-út eset).
 
 - **`run_restore`:** a pnputil (élő) és a DISM `/Add-Driver` (offline: OEM-mappák és a tisztán DISM-es ág) kilépési kódját eddig minden ágon eldobtuk — egy teljesen elbukott regisztrálás után is „✅ Visszaállítás befejezve!” jött. Most: pnputil 0/259/3010, DISM 0/3010 = rendben, minden más `'errors'`. A WIM-ág DISM-hibái szándékosan maradnak figyelmen kívül (ott a fizikai másolás az elsődleges, és az inbox-driverek DISM-hibája normális).
-- **`bcd_core.repair_bcd`:** mindig `True`-t adott („a lánc lefutott”), akkor is, ha a bcdboot és a bootrec mind elbukott — az offline visszaállítás így egy nem bootoló gépre is sikert mondott. Most csak bizonyított újraépítésnél `True`; a visszaállítás ilyenkor `'errors'` + a BootFixer teendője (a kártya a Mentés és Visszaállítás nézetben van — ellenőrizve a `ui.html`-ben).
+- **`bcd_core.repair_bcd`:** mindig `True`-t adott („a lánc lefutott”), akkor is, ha a bcdboot és a bootrec mind elbukott — az offline visszaállítás így egy nem bootoló gépre is sikert mondott. Most csak bizonyított újraépítésnél `True` (2026-12-28 óta a boot-fájlok visszaolvasásával, `bootrec` nélkül, lásd `Mentés nézet átnézése`); a visszaállítás ilyenkor `'errors'` + a BootFixer teendője (a kártya a Mentés és Visszaállítás nézetben van — ellenőrizve a `ui.html`-ben).
 - **`backup_all_drivers`:** a robocopy kódját (≥8 = hiba) eldobta, a nézet „Inbox másolva”-t írt egy hiányos mentésre. Most `copy_ok`, és a nézet „⚠️ … HIÁNYOS”-t mond.
 - **`create_restore_point_quick`** (a lánc és a kézi telepítés visszaállítási pontja): `-ErrorAction SilentlyContinue` mellett a kilépési kód mindig 0 volt → a lánc mindig „✅ Visszaállítási pont elkészült”-t írt. Most `try/catch` + `RPOK`/`RPFAIL` kimenet dönt.
 
@@ -867,3 +867,34 @@ Teszt: `tests/test_field_1223_hp.py: StoreRetryTest, SecondTryAfterScanTest`. **
 **Élőben mérve (saját, ártalmatlan ablakokkal, valódi stresszprogram nélkül):** egy „Sensor Status” és egy 2,5 mp-cel később feljövő, nagyobb „Update” ablak, mindkettőn „Close” gomb: csak az „Update”-et zárta be, és utána a szenzor-ablakot adta vissza főablaknak. Kilépett program gombjára 0,0 mp-et vár (előtte 180 mp-ig várt volna). A futó programok lekérdezése 0,2 mp.
 
 **Ami NINCS mérve:** a teljes piros gombos futás és a RAM TEST az új kóddal, valódi programokkal. A TM5 a fejlesztői gépen tilos (lásd a CLAUDE.md 18. fejezetét).
+
+### Mentés nézet átnézése (2026-12-28, Build 480 után)
+
+Explicit user decision: *„akkor nézd át most nekem a mentés és visszaállítás menüpontot … mert egy régi ai-val csinaltattam”*, *„szabad kezet kapsz”*, *„azt akarom hogy a program hibátlanul működjön”*. Terepi napló ehhez nem volt: a hibák kódolvasásból és a fejlesztői gépen (Windows 10 22H2, nem emelt jog) mért próbákból jönnek.
+
+**Mérve:**
+- `_run(['diskpart'], input=…)` → `ValueError: stdin and input arguments may not both be used.` A közös `_run` mindig `stdin=DEVNULL`-t is adott. A boot-javítás tehát soha nem jutott el az EFI-partíció kereséséig: a kivételt elnyelte, és mindig a tartalék futott, `bcdboot <cél>\Windows /f ALL`, `/s` nélkül. Ez a futó gép boot-partíciójára ír. Egy USB-n rákötött ügyfél-lemeznél a szerelő gépe kapott új alapértelmezett Windowst, a javítandó lemez semmit, és „✅” jött.
+- `find_boot_partition` élőben, olvasva: `C:` → UEFI, 0. lemez 2. partíció; `D:` (pendrive) → nincs boot-partíció; nem létező meghajtó → nem állapítható meg.
+- `pnputil /scan-devices` nem emelt jogon: kód 5, „A hozzáférés megtagadva”. A közös Indítópult mappára a `Users` csak olvasási jogot kap. Az offline visszaállítás első-bejelentkezési szkriptje ezért semmit nem csinált, és minden bejelentkezéskor újra lefutott. Az új szkript két ága ártalmatlan parancsokkal, valódi `cmd`-vel kipróbálva: emelt jogon lefut és törli magát, különben engedélyt kér.
+- `ntoskrnl.exe` verziója egy 19045-ös gépen `10.0.19041`: a felület „build 19041”-et írt a 22H2-es gépre.
+- 58 third-party csomag, egyikben sincs egynél több INF; a hash-elés 0,33 mp; a telepített driverek olvasása 0,05 mp.
+- `Checkpoint-Computer` a HP 830 G8 naplójában ~22 mp.
+
+**Kódolvasással talált hibák** (a `tests/test_backup_1228.py` 29 tesztje a régi kódon mind bukik):
+- A visszaállítás sikere a kilépési kód volt: egy 0-s kódú, de fel nem ment csomag „✅” lett, egy közös DISM-parancs egyetlen hibás csomagja pedig az összeset „nem sikerült”-nek jelölte.
+- Megszakítás után nem derült ki, mi ment fel; a `DV_Temp\Scratch` ottmaradt.
+- Egy pendrive gyökerét választva a mentések összeömlöttek, és az alattuk lévő `Windows\FileRepository` third-party csomagnak látszott: a Windows saját driverei a `pnputil`-ba mentek volna.
+- Egy félbemaradt mentés teljesnek látszott, és a fix/kézi törlés mentése sem mondta ki, mi hiányzik belőle.
+- A visszaállítási pont időtúllépése (üres kimenet) „✅” volt, mert a feltétel csak az `RPFAIL` hiányát nézte.
+- Az elbukott lista (`[]`) „még nincs automatikus mentés” szöveget adott.
+- `robocopy` negatív kódja (időtúllépés) sikernek számított (`rc < 8`).
+- Egy csatolva maradt lemezkép mappájára `rmtree` futott.
+- WinPE alatt a futó rendszer mentése magát a WinPE-t mentette volna; a visszaállítási pont ott is elindult.
+- Két gyors kattintásnál az előbb választott mentés későn jövő válasza felülírta a későbbit.
+- A CLI a feladat záró részleteit (mi nem sikerült, kell-e újraindítás) eldobta, és nem a cél lemezének automatikus mentéseit ajánlotta.
+
+**Élő próba (fejlesztői gép, nem emelt jog):** teljes mentés valódi driver-tárból 21,3 mp, 2424 MB, 58 + 663 csomag. A DISM jogosultság híján 740-nel elbukott, és mind az 58 third-party csomag a közvetlen másolással ment el. A kész mentés felismerve 1,0 mp alatt, az összevetés 58/58 „fent van” (0,1 mp), ebből 19-et használ most eszköz.
+
+**Felület:** a sorrend A) hova, B) melyik mentésből, C) mit; soronként „fent van” / „hiányzik”, „Csak ami hiányzik” gomb, figyelmeztető sáv, több mentésnél választó, a kész mentésnél „Mappa megnyitása”. A szöveg nem ígéri többé, hogy egy törlés „mindig visszacsinálható”. Headless böngészőben, csonkolt adattal megnézve.
+
+**Ami NINCS mérve:** lásd a `17d-mentes.md` „NEM mérve valódi gépen” sorát.
