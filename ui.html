@@ -298,33 +298,41 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
   letter-spacing:1.5px;color:#eaffe7;background:rgba(0,0,0,0.28);padding:3px 10px;border-radius:6px;
   user-select:all;word-break:break-all}
 .winact-oem-sub{font-size:12px;color:var(--text2);line-height:1.55}
-/* Kezdőlap (2026-12-29): a többi oldal csempéi, alatta három színes szakasz. */
-.home-hero{align-items:stretch}
-.home-tiles{flex-basis:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;position:relative;z-index:1}
-.home-tile{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:flex-start;gap:10px;min-width:0;padding:11px 12px;border-radius:var(--r-sm);
-  border:1px solid var(--glass-border);background:rgba(20,11,38,0.6);font-family:var(--font);transition:border-color var(--t),background var(--t)}
-.home-tile:hover{border-color:var(--glass-border-hover);background:rgba(60,36,102,0.75)}
+/* Kezdőlap (2026-12-29, explicit user decision: a régi, színes nagykártyás kinézet kell, „csak olyasmi”, az új
+   funkciókkal): négy `.view-hero` kártya, balra szöveg és címkék, jobbra egyforma széles gomb-oszlop. */
+.home-hero{--hc:180,100,255;gap:20px 26px}
+.home-hero.vh-teal{--hc:100,220,200}
+.home-hero.vh-blue{--hc:100,180,255}
+.home-hero::before{opacity:0.1}
+.home-fix{background:linear-gradient(135deg,rgba(150,80,255,0.3),rgba(80,40,180,0.18) 55%,var(--glass));border-color:rgba(180,100,255,0.55)}
+.home-hero>*{position:relative;z-index:1}
+.home-hero .vh-sub b{color:var(--text)}
+.home-hero .hero-chip{background:rgba(var(--hc),0.12);border-color:rgba(var(--hc),0.32)}
+.home-hero .vh-actions{flex:0 0 296px}
+.home-hero .vh-actions .btn{justify-content:center}
+.home-hero .vh-actions .btn-big{padding:16px 20px}
+.home-hero .vh-actions .toggle{align-items:flex-start;font-size:12.5px;line-height:1.45}
+.home-hero .vh-actions .pw-input{width:100%;box-sizing:border-box}
+.home-hero.vh-teal .btn-success{color:#06201c;border-color:transparent;background:linear-gradient(135deg,#7df0d8,#2fb8a0);box-shadow:0 8px 26px rgba(60,200,175,0.25)}
+.home-hero.vh-teal .btn-success:hover{background:linear-gradient(135deg,#9ff7e4,#3fcab1)}
+.home-tiles{flex-basis:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.home-tile{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:flex-start;gap:10px;min-width:0;padding:10px 12px;border-radius:var(--r-sm);
+  border:1px solid rgba(180,100,255,0.2);background:rgba(255,255,255,0.035);font-family:var(--font);transition:all var(--t)}
+.home-tile:hover{transform:translateY(-2px);border-color:var(--glass-border-hover);background:rgba(180,100,255,0.14);box-shadow:0 6px 20px rgba(0,0,0,0.28)}
 .home-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.home-tile-i{font-size:20px;line-height:1.2;flex:0 0 auto}
-.home-tile .winlogo{fill:#4cb2ff;width:20px;height:20px;margin-top:2px}
+.home-tile-i{font-size:18px;line-height:1;height:20px;display:flex;align-items:center;flex:0 0 auto}
+.home-tile .winlogo{fill:#4cb2ff;width:18px;height:18px}
 .home-tile>span:last-child{min-width:0}
-.home-tile b{display:block;font-size:13px;font-weight:700;color:var(--text)}
+.home-tile b{display:block;font-size:12.5px;font-weight:700;color:var(--text)}
 .home-tile small{display:block;font-size:11.5px;line-height:1.4;color:var(--text2);margin-top:2px}
-.home-steps{list-style:none;margin:0 0 16px;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;counter-reset:hs}
-.home-steps li{counter-increment:hs;padding:12px 14px;border-radius:var(--r-sm);background:rgba(45,27,78,0.5);border:1px solid rgba(180,100,255,0.2)}
-.home-steps b{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-bottom:5px}
-.home-steps b::before{content:counter(hs);display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:rgb(var(--sec));color:#14091f;font-size:11.5px;font-weight:900}
-.home-steps span{font-size:12px;line-height:1.5;color:var(--text2)}
-.home-go{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
-.home-go .btn-autofix-hero{flex:0 0 auto}
-.home-go .bk-p{flex:1 1 340px;color:var(--text2)}
-.home-go .bk-p .btn{margin:8px 0 0;display:flex;width:max-content}
-.home-last{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--text2);overflow-wrap:anywhere}
-.home-last b{font-size:14.5px;color:var(--text)}
-.home-logs{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin-bottom:12px}
+.home-last{flex-basis:100%;box-sizing:border-box;display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;padding:10px 14px;border-radius:var(--r-sm);
+  border:1px solid rgba(var(--hc),0.28);background:rgba(8,20,30,0.35)}
+.home-last-t{flex:1 1 260px;min-width:0;font-size:12.5px;color:var(--text2);overflow-wrap:anywhere}
+.home-last-t small{display:block;font-size:11px;color:var(--text3)}
+.home-last-t b{color:var(--text);margin-right:10px}
 .bk-step .btn-big{margin-top:auto}
-.bk-step .report-sysdisk-hint{max-width:none}
-@media (max-width:1350px){.home-tile{flex-direction:column;gap:5px}.home-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1350px){.home-tile{flex-direction:column;gap:4px}}
+@media (max-width:1050px){.home-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.home-tile{flex-direction:row;gap:10px}.home-last-t{flex-basis:calc(100% - 40px)}}
 /* Op. rendszer (2026-12-29): állapot-csempék felül, 3 egyforma kártya a gép-beállításoknál. */
 .os-tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:24px}
 .os-tile{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0;padding:12px 14px;
@@ -2023,19 +2031,19 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
         <div class="view-hero home-hero" data-emoji="🧙‍♂️">
           <div class="vh-text">
             <div class="vh-title">🧙‍♂️ Üdvözöllek a DriverVarázslóban!</div>
-            <div class="vh-sub">Minden, ami egy behozott géphez kell. Lent a három leggyakoribb művelet, itt a többi oldal:</div>
+            <div class="vh-sub">A szervizgép teljes driver- és karbantartó műhelye egyetlen programban. Minden, ami egy behozott géphez kell.</div>
           </div>
           <div class="home-tiles">
-            <button class="home-tile" onclick="switchView('hw')"><span class="home-tile-i">🔍</span><span><b>Driver Keresés</b><small>Mi hiányzik, mi régi: Windows Update és Catalog</small></span></button>
             <button class="home-tile" onclick="switchView('drivers')"><span class="home-tile-i">💿</span><span><b>Driverek kezelése</b><small>Lista, törlés, melyik driver melyik alkatrészé</small></span></button>
-            <button class="home-tile" onclick="switchView('backup')"><span class="home-tile-i">💾</span><span><b>Mentés és visszaállítás</b><small>Driverek mentése, visszarakása, boot-javítás</small></span></button>
+            <button class="home-tile" onclick="switchView('hw')"><span class="home-tile-i">🔍</span><span><b>Driver Keresés</b><small>Mi hiányzik, mi régi: Windows Update és Catalog</small></span></button>
+            <button class="home-tile" onclick="switchView('backup')"><span class="home-tile-i">💾</span><span><b>Mentés, visszaállítás</b><small>Driverek mentése, visszarakása, boot-javítás</small></span></button>
             <button class="home-tile" onclick="switchView('os')"><span class="home-tile-i"><svg class="winlogo" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg></span><span><b>Operációs rendszer</b><small>Windows Update, aktiválás, Office, BitLocker</small></span></button>
             <button class="home-tile" onclick="switchView('display')"><span class="home-tile-i">🖥️</span><span><b>Kijelző és színek</b><small>Színprofil, HDR, felbontás, frissítés</small></span></button>
-            <button class="home-tile" onclick="switchView('tempclean')"><span class="home-tile-i">🧹</span><span><b>Rendszer karbantartás</b><small>Felesleges fájlok, Windows-fájlok, lemez</small></span></button>
+            <button class="home-tile" onclick="switchView('tempclean')"><span class="home-tile-i">🧹</span><span><b>Karbantartás</b><small>Felesleges fájlok, Windows-fájlok, lemez</small></span></button>
+            <button class="home-tile" onclick="switchView('shoplabel')"><span class="home-tile-i">🏷️</span><span><b>Bolti tábla</b><small>Ártábla kitöltése és nyomtatása</small></span></button>
             <button class="home-tile" onclick="switchView('stress')"><span class="home-tile-i">🔥</span><span><b>Stress Teszt</b><small>Processzor, videokártya és memória terhelése</small></span></button>
             <button class="home-tile" onclick="switchView('toollib')"><span class="home-tile-i">🧰</span><span><b>Szervizprogramok</b><small>24 program egy kattintásra, telepítés nélkül</small></span></button>
             <button class="home-tile" onclick="switchView('benchmark')"><span class="home-tile-i">🏆</span><span><b>Benchmark</b><small>Cinebench és FurMark, bolti ranglista</small></span></button>
-            <button class="home-tile" onclick="switchView('shoplabel')"><span class="home-tile-i">🏷️</span><span><b>Bolti tábla</b><small>Ártábla kitöltése és nyomtatása</small></span></button>
           </div>
         </div>
 
@@ -2043,21 +2051,23 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              ezért a kezdőlapról azonnal indítható (a sidebar menüpont természetesen
              megmarad - ez ugyanazt a startAutoFix()-et hívja, ugyanazzal a megerősítő
              ablakkal és nyomtató-kihagyás opcióval). -->
-        <div class="panel glass bk-sec sec-purple">
-          <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
-            <div class="bk-sec-t">🚀 1 Kattintásos Driver Fix</div>
-            <div class="bk-sec-d">Lecseréli a gép összes driverét, felügyelet nélkül. 20–60 perc, közben többször újraindul.</div></div></div>
-          <ol class="home-steps">
-            <li><b>Előkészítés</b><span>Visszaállítási pont, teljes driver-mentés, a Windows driver-frissítéseinek letiltása.</span></li>
-            <li><b>Törlés</b><span>Szellemeszközök és minden third-party driver. A nyomtatóé meghagyható.</span></li>
-            <li><b>Friss driverek</b><span>Windows Update és Microsoft Update Catalog, amíg van új. Ha elmegy a net, a hálózati driver magától visszakerül.</span></li>
-            <li><b>Zárás</b><span>Takarítás és záró jelentés. Ami nem kapott drivert, az névvel és teendővel.</span></li>
-          </ol>
-          <div class="home-go">
+        <div class="view-hero home-hero home-fix" data-emoji="🚀">
+          <div class="vh-text">
+            <div class="vh-title">🚀 1 Kattintásos Driver Fix</div>
+            <div class="vh-sub">A teljes driver-rendberakás egyetlen gombbal: <b>minden</b> third-party drivert töröl (a nyomtatóé meghagyható), majd frisset telepít a Windows Update-ről és a Microsoft Update Catalogból. 20–60 perc, közben többször magától újraindul, nem kell mellette ülni. Ha elmenne a net, a hálózati driver magától visszakerül. A végén megmondja, ha valami nem kapott drivert.</div>
+            <div class="vh-chips">
+              <span class="hero-chip">♻️ Visszaállítási pont</span>
+              <span class="hero-chip">💾 Driver-mentés</span>
+              <span class="hero-chip">👻 Szellemeszközök</span>
+              <span class="hero-chip">🖨️ Nyomtató-védelem</span>
+              <span class="hero-chip">🌐 WU + Catalog</span>
+              <span class="hero-chip">🧹 Takarítás</span>
+            </div>
+          </div>
+          <div class="vh-actions">
             <button class="btn-autofix-hero" onclick="startAutoFix()">🚀 FIX INDÍTÁSA</button>
             <!-- Az eszköz-újrakötés gombja 2026-09-18 óta a „Driverek kezelése” nézetben van (explicit user decision). -->
-            <div class="bk-p"><b>Indítás előtt:</b> legyen internet, és kapcsold ki a Windows Defender „Valós idejű védelmét”, különben futás közben törölheti a programot.
-              <button class="btn btn-sm" onclick="switchView('autofix')" title="A teljes leírás és a Windows Defender megnyitása">ℹ️ Részletek és a Defender megnyitása</button></div>
+            <button class="btn btn-sm" onclick="switchView('autofix')" title="A teljes leírás és a Windows Defender megnyitása">ℹ️ Részletek + Defender-figyelmeztetés</button>
           </div>
         </div>
 
@@ -2066,35 +2076,38 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              főoldalra... annak is felesleges egy teljes sidebar menü"*. Egy gomb volt az
              egész nézet, itt a kezdőlap harmadik kártyája. A `btn-report` azonosító és a
              `generateSystemReport()` hívás változatlan. -->
-        <div class="panel glass bk-sec sec-green">
-          <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
-            <div class="bk-sec-t">📊 Rendszer Riport</div>
-            <div class="bk-sec-d">Egy A4-es lap a gép hardveréről a vevőnek: processzor, memória, videokártya, lemezek állapota, akku.</div></div></div>
-          <div class="os-two">
-            <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">A</span> Új riport erről a gépről</div>
-              <!-- 2026-09-24, explicit user decision: ha a program a szerviz USB-s TESZT-SSD-jéről
-                   fut, a riport a gép saját lemezei közé azt is beírta. Bepipálva a futó Windows
-                   lemeze kimarad. 2026-09-25 óta az alapállapotot a GÉP dönti el
-                   (`ensureReportDefaults`): ha a futó Windows USB-s lemezről megy, bepipálva
-                   jelenik meg; minden más esetben (belső lemez, vagy nem azonosítható) KI marad -
-                   az ügyfél saját Windowsán futtatva az a gép valódi lemeze. -->
-              <label class="toggle" title="Bepipálva a riport NEM sorolja fel azt a lemezt, amelyről a Windows épp fut (pl. a szerviz USB-s teszt-SSD-jét). Ha a program USB-s lemezről fut, magától bepipálódik.">
-                <input type="checkbox" id="report-skip-sysdisk">
-                <span class="toggle-track"></span>
-                🧪 Teszt-SSD-ről fut: ez a lemez ne kerüljön a lapra
-              </label>
-              <div class="report-sysdisk-hint" id="report-sysdisk-hint" style="display:none"></div>
-              <button class="btn btn-big btn-success" onclick="generateSystemReport()" id="btn-report">📄 Riport készítése</button>
+        <div class="view-hero home-hero vh-teal" data-emoji="📊">
+          <div class="vh-text">
+            <div class="vh-title">📊 Rendszer Riport</div>
+            <div class="vh-sub">Nyomtatható, egy A4-es lap a gép hardveréről a vevőnek: processzor, memória, videokártya, a lemezek mért állapota és laptopnál az akku. A böngészőben megnyitva PDF-be menthető, vagy egy kattintással a bolti nyomtatóra küldhető.</div>
+            <div class="vh-chips">
+              <span class="hero-chip">💾 S.M.A.R.T. + hőfok</span>
+              <span class="hero-chip">🎮 Valódi VRAM-méret</span>
+              <span class="hero-chip">🔋 Akku állapota</span>
+              <span class="hero-chip">📝 Megjegyzés-sor a vevőnek</span>
+              <span class="hero-chip">🖨️ Bolti nyomtatás</span>
             </div>
-            <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">B</span> Legutóbbi riport ezen a lemezen</div>
-              <div class="home-last" id="report-last"><span>Betöltés...</span></div>
-              <div class="winact-btnrow">
-                <button class="btn btn-primary" id="btn-report-open" onclick="openLastReport()" disabled>📂 Megnyitás</button>
-                <button class="btn btn-warning" id="btn-report-print" onclick="printLastReport()" disabled title="A bolt hálózati nyomtatójára; ha nincs felvéve, felveszi, és a végén leveszi">🖨️ Nyomtatás a bolti nyomtatóra</button>
-              </div>
-            </div>
+          </div>
+          <div class="vh-actions">
+            <button class="btn btn-big btn-success" onclick="generateSystemReport()" id="btn-report">📄 Riport készítése</button>
+            <!-- 2026-09-24, explicit user decision: ha a program a szerviz USB-s TESZT-SSD-jéről
+                 fut, a riport a gép saját lemezei közé azt is beírta. Bepipálva a futó Windows
+                 lemeze kimarad. 2026-09-25 óta az alapállapotot a GÉP dönti el
+                 (`ensureReportDefaults`): ha a futó Windows USB-s lemezről megy, bepipálva
+                 jelenik meg; minden más esetben (belső lemez, vagy nem azonosítható) KI marad -
+                 az ügyfél saját Windowsán futtatva az a gép valódi lemeze. -->
+            <label class="toggle" title="Bepipálva a riport NEM sorolja fel azt a lemezt, amelyről a Windows épp fut (pl. a szerviz USB-s teszt-SSD-jét). Ha a program USB-s lemezről fut, magától bepipálódik.">
+              <input type="checkbox" id="report-skip-sysdisk">
+              <span class="toggle-track"></span>
+              <span>🧪 Teszt-SSD: ne kerüljön a lapra</span>
+            </label>
+            <div class="report-sysdisk-hint" id="report-sysdisk-hint" style="display:none"></div>
+          </div>
+          <div class="home-last">
+            <span class="home-tile-i">🗂️</span>
+            <div class="home-last-t"><small>Legutóbbi riport ezen a lemezen</small><div id="report-last">Betöltés...</div></div>
+            <button class="btn btn-sm" id="btn-report-open" onclick="openLastReport()" disabled>📂 Megnyitás</button>
+            <button class="btn btn-sm" id="btn-report-print" onclick="printLastReport()" disabled title="A bolt hálózati nyomtatójára; ha nincs felvéve, felveszi, és a végén leveszi">🖨️ Bolti nyomtatás</button>
           </div>
         </div>
 
@@ -2103,11 +2116,18 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              teljesen uj menü, az is mehet a főoldalra"*. Minden azonosító változatlan
              (logs-password, btn-logs-dl, logs-dest) - a `loadLogsViewInfo()` a
              switchView('home')-ban fut le. -->
-        <div class="panel glass bk-sec">
-          <div class="bk-sec-head"><span class="bk-sec-n">3</span><div>
-            <div class="bk-sec-t">📥 Naplók letöltése a szerviz Drive-járól</div>
-            <div class="bk-sec-d">Minden fix a végén feltölti a naplóját a bolt Drive-jára. Innen hozhatod vissza őket elemzéshez.</div></div></div>
-          <div class="home-logs">
+        <div class="view-hero home-hero vh-blue" data-emoji="📥">
+          <div class="vh-text">
+            <div class="vh-title">📥 Naplók letöltése a szerviz Drive-járól</div>
+            <div class="vh-sub">Minden fix a végén feltölti a naplóját a bolt Drive-jára. Innen egy kattintással visszahozhatod őket elemzéshez, futásonként külön mappába (gépnév, típus, dátum). Helyük: <code id="logs-dest">C:\DriverVarazslo\letoltott_naplok</code></div>
+            <div class="vh-chips">
+              <span class="hero-chip">🔑 Jelszóval védve</span>
+              <span class="hero-chip">📦 Kicsomagolva menti</span>
+              <span class="hero-chip">⏭️ Csak az újakat tölti le</span>
+              <span class="hero-chip">🗓️ Időszakra szűrhető</span>
+            </div>
+          </div>
+          <div class="vh-actions">
             <div class="logs-period" id="logs-period" title="Csak a kiválasztott időszakban készült naplókat tölti le (a futás dátuma szerint)">
               <button type="button" data-period="today" onclick="setLogsPeriod(this)">Ma</button>
               <button type="button" data-period="7" class="active" onclick="setLogsPeriod(this)">7 nap</button>
@@ -2118,7 +2138,6 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
             <input type="password" id="logs-password" class="pw-input" placeholder="Jelszó" onkeydown="if(event.key==='Enter')downloadUploadedLogs()">
             <button class="btn btn-big btn-primary" onclick="downloadUploadedLogs()" id="btn-logs-dl">📥 Naplók Letöltése</button>
           </div>
-          <p class="bk-p">Ide kerülnek, kicsomagolva, futásonként egy mappába (gépnév, típus, dátum): <code id="logs-dest">C:\DriverVarazslo\letoltott_naplok</code>. Ami már megvan, azt nem tölti le újra.</p>
         </div>
       </div>
 

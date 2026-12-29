@@ -92,7 +92,15 @@ const LAST = { path: 'C:\\r.html', when: '2026-12-28 16:42', model: 'LENOVO <T14
   await x.w.installServiceTools();
   ok(x.named('install_service_tools')[0][1].join() === 'cpuz,gpuz', 'telepítés');
 
-  // a kezdőlap csempéi létező nézetekre mutatnak
+  // a kezdőlap: négy színes nagykártya (explicit user decision, a régi kinézet), a gombok a kártyák jobb oszlopában,
+  // a legutóbbi riport a riport kártyájában; a csempék létező nézetekre mutatnak, mindegyik oldal egyszer
+  const cards = home.split('<div class="view-hero').slice(1);
+  ok(cards.length === 4 && !/bk-sec/.test(home), 'négy nagykártya: ' + cards.length);
+  ok(cards.map(c => (c.match(/data-emoji="([^"]+)"/) || [])[1]).join(' ') === '🧙‍♂️ 🚀 📊 📥', 'a kártyák sorrendje és vízjele');
+  ok(/onclick="startAutoFix\(\)"/.test(cards[1]) && /switchView\('autofix'\)/.test(cards[1]) && ['btn-report', 'report-skip-sysdisk', 'report-sysdisk-hint', 'report-last', 'btn-report-open', 'btn-report-print'].every(i => cards[2].includes(`id="${i}"`))
+    && ['logs-period', 'logs-password', 'btn-logs-dl', 'logs-dest'].every(i => cards[3].includes(`id="${i}"`)), 'minden gomb és mező a saját kártyájában');
+  const tiles = [...cards[0].matchAll(/class="home-tile" onclick="switchView\('(\w+)'\)"/g)].map(m => m[1]);
+  ok(tiles.length === 10 && new Set(tiles).size === 10, 'csempék: ' + tiles);
   for (const m of home.matchAll(/switchView\('(\w+)'\)/g)) ok(html.includes(`id="view-${m[1]}"`), 'nincs ilyen nézet: ' + m[1]);
   console.log(bad ? bad + ' HIBA' : 'MINDEN OK');
 })().catch(e => { console.log('HIBA: ' + e.stack); });
