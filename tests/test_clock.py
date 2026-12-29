@@ -154,6 +154,9 @@ class _Chain(af.GuiAutofixMixin):
     def _disable_sleep_sync(self, *a, **k):
         pass
 
+    def _wu_drop_pending(self, why):
+        self.cmds.append('WU-kérés eldobva')        # a GuiWuMixin-é (tests/test_os_1229.py)
+
     def _no_bind_forget_state(self):
         self.cmds.append('no-bind felejtés')        # a GuiHwScanMixin-é (tests/test_second_fix_1223.py)
 

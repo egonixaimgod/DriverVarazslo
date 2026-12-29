@@ -25,7 +25,7 @@ import math
 import re
 
 # A stresstools.zip-ben keresett fájlnevek (a STRESS_TOOLS mintájára, de külön tábla: ezek
-# NEM egyenként indítható szervíz programok, csak a RAM TEST lánc használja őket).
+# NEM egyenként indítható szervizprogramok, csak a RAM TEST lánc használja őket).
 RAMTEST_TOOLS = {
     'tm5': ('TestMem5', ['tm5.exe']),
     'ycruncher': ('y-cruncher', ['y-cruncher.exe']),

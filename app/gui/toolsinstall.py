@@ -1,4 +1,4 @@
-"""DriverVarázsló GUI - Szervíz Programok telepítése: a programonkénti csomagokból
+"""DriverVarázsló GUI - Szervizprogramok telepítése: a programonkénti csomagokból
 (app/toollib_core.py: GitHub vagy a bolt Drive-ja) kiválasztott programok mappájának bemásolása a Program Files (x86) alá + asztali parancsikon készítése.
 A telepítések nyilvántartása a <app_data>/installed_tools.json fájlban él - erről tudja a
 UI a "Telepítve" jelvényt, és erről tudja a start_stress_tool, hogy a telepített példányt
@@ -9,12 +9,23 @@ import os
 import json
 import shutil
 import logging
-import time
 import fnmatch
-from app.common import _app_data_dir, _ps_quote
+from time import monotonic, sleep
+from app.common import _app_data_dir, _ps_quote, DownloadCancelled
 from app.stress_defs import STRESS_TOOLS
 from app import benchmark_core, dlprogress_core, logupload_core, toollib_core
 # === /AUTO-IMPORTS ===
+
+VENDOR_WAIT_SEC = 120    # ennyit várunk, hogy egy a háttérben futó gyártói eltávolító végezzen
+
+
+def _copy_error_text(e):
+    """A `shutil.Error` egy listát visz (minden fájl útja és oka): több száz fájlnál olvashatatlan."""
+    items = e.args[0] if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list) else None
+    if not items:
+        return str(e)
+    first = items[0]
+    return f"{len(items)} fájl nem másolható, az első: {os.path.basename(str(first[1]))} ({str(first[2])[:160]})"
 
 
 def _copy_replacing(src, dst):
@@ -31,7 +42,7 @@ def _copy_replacing(src, dst):
 
 
 class GuiToolsInstallMixin:
-    """Szervíz Programok telepítése (Program Files + asztali parancsikon). A DriverToolApi része (összerakás: app/gui/api.py)."""
+    """Szervizprogramok telepítése (Program Files + asztali parancsikon). A DriverToolApi része (összerakás: app/gui/api.py)."""
 
     def _tools_install_root(self):
         """A telepítési gyökér: Program Files (x86) - kifejezett felhasználói kérés.
@@ -57,9 +68,11 @@ class GuiToolsInstallMixin:
         return {}
 
     def _save_tool_install_records(self, records):
+        path = self._tool_install_record_path()
         try:
-            with open(self._tool_install_record_path(), 'w', encoding='utf-8') as f:
+            with open(path + '.tmp', 'w', encoding='utf-8') as f:
                 json.dump(records, f, ensure_ascii=False, indent=2)
+            os.replace(path + '.tmp', path)
         except Exception as e:
             logging.warning(f"[TOOLSINSTALL] installed_tools.json írási hiba: {e}")
 
@@ -127,11 +140,49 @@ class GuiToolsInstallMixin:
         return hit[0] if hit else None
 
     def get_service_tools_status(self):
-        """Szinkron UI-hívás: {kulcs: {'installed': bool, 'path': mappa}} minden
-        STRESS_TOOLS-beli programra - a program-kártyák "Telepítve" jelvényéhez."""
-        found = self._scan_installed_tools(list(STRESS_TOOLS))
-        return {key: {'installed': key in found, 'path': found[key][1] if key in found else None}
-                for key in STRESS_TOOLS}
+        """Szinkron UI-hívás minden STRESS_TOOLS-beli programra, a program-kártyák állapotsorához:
+        {kulcs: {'installed': bool, 'path': mappa, 'cached': le van-e töltve, 'mb': a csomag mérete}}."""
+        found, root = self._scan_installed_tools(list(STRESS_TOOLS)), toollib_core.cache_root()
+        out = {}
+        for key in STRESS_TOOLS:
+            pkg = toollib_core.package_for(key)
+            out[key] = {'installed': key in found, 'path': found[key][1] if key in found else None,
+                        'cached': bool(pkg) and toollib_core.package_ready(root, pkg), 'mb': toollib_core.PACKAGE_MB.get(pkg, 0)}
+        return out
+
+    def get_tool_removal_plan(self, keys):
+        """Mi történik a kijelöltekkel törléskor - a megerősítő ablak ezt írja ki (GUI és CLI):
+        [{key, name, path, kind}], ahol kind: 'own' (a mi másolatunk), 'vendor' (gyártói telepítés, a saját
+        eltávolítója indul), 'foreign' (a Program Files alatt találtuk, nem mi tettük fel: a TELJES mappája
+        törlődik), 'none' (nincs telepítve)."""
+        keys = [k for k in (keys or []) if k in STRESS_TOOLS]
+        found, records, plan = self._scan_installed_tools(keys), self._load_tool_install_records(), []
+        for key in keys:
+            exe, folder = found.get(key) or ('', '')
+            if not exe:
+                kind = 'none'
+            elif self._tool_vendor_uninstaller(folder):
+                kind = 'vendor'
+            else:
+                rec_exe = (records.get(key) or {}).get('exe') or ''
+                ours = os.path.normcase(rec_exe) == os.path.normcase(exe) or self._our_install_dir(key, exe)
+                kind = 'own' if ours else 'foreign'
+            plan.append({'key': key, 'name': STRESS_TOOLS[key][0], 'path': folder, 'kind': kind})
+        logging.info(f"[TOOLSINSTALL] Törlési terv: {[(p['key'], p['kind'], p['path']) for p in plan]}")
+        return plan
+
+    def describe_tool_removal(self, keys):
+        """A törlés megerősítő ablakának szövege (GUI és CLI): {'count': ennyi van fent, 'text': ..., 'items': terv}."""
+        plan = self.get_tool_removal_plan(keys)
+        parts = []
+        for kind, head in (('own', '🗑️ A programmal telepítve: a mappa és az asztali parancsikon törlődik'),
+                           ('vendor', '🏭 A gyártó telepítőjével került fel: a saját eltávolítója indul el'),
+                           ('foreign', '⚠️ Nem ez a program tette fel: a TELJES mappa törlődik, mindennel, ami benne van'),
+                           ('none', 'ℹ️ Nincs telepítve, kimarad')):
+            rows = [p for p in plan if p['kind'] == kind]
+            if rows:
+                parts.append(head + ':\n' + '\n'.join(f"• {p['name']}" + (f" ({p['path']})" if p['path'] else '') for p in rows))
+        return {'count': sum(p['kind'] != 'none' for p in plan), 'text': '\n\n'.join(parts), 'items': plan}
 
     def _toollib_drive_keys(self, keys, launch):
         """A kijelöltek közül a még le nem töltött Drive-os (licences) programok kulcsai.
@@ -217,11 +268,15 @@ class GuiToolsInstallMixin:
 
         def worker():
             try:
-                self.emit('task_start', {'task': 'toolsinstall', 'title': 'Szervíz Programok Törlése'})
+                self.emit('task_start', {'task': 'toolsinstall', 'title': 'Szervizprogramok Törlése'})
                 found = self._scan_installed_tools(keys)
                 records = self._load_tool_install_records()
                 ok_count, fail_count, skip_count = self._uninstall_tools_sync(keys, found, records)
-                if ok_count == 0 and fail_count == 0:
+                left = [STRESS_TOOLS[k][0] for k in keys[ok_count + fail_count + skip_count:]]
+                if left:
+                    self.emit('task_complete', {'task': 'toolsinstall', 'status': f'🛑 Megszakítva: {ok_count} program törölve'
+                                                + (f', {fail_count} nem sikerült' if fail_count else '') + f'. Nem nyúltam hozzá: {", ".join(left)}.'})
+                elif ok_count == 0 and fail_count == 0:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': 'ℹ️ Egyik kijelölt program sem volt telepítve.'})
                 elif fail_count == 0:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': f'✅ {ok_count} program törölve' + (f', {skip_count} nem volt telepítve.' if skip_count else '.')})
@@ -261,6 +316,15 @@ class GuiToolsInstallMixin:
         if not any(prefix.startswith(r) and len(prefix) > len(r) for r in roots):
             logging.error(f"[TOOLSINSTALL] Folyamat-leállítás megtagadva: {folder} nem egy Program Files alatti programmappa.")
             return []
+        hits = self._processes_in(folder)
+        for pid, name in hits:
+            logging.warning(f"[TOOLSINSTALL] Leállítás a törlés előtt: {name} (PID {pid}, {folder})")
+            self._run(['taskkill', '/F', '/PID', pid], ok_codes=(0, 128))
+        return [name for _, name in hits]
+
+    def _processes_in(self, folder):
+        """[(pid, név)]: a mappából MOST futó folyamatok."""
+        prefix = os.path.normcase(os.path.abspath(folder)).rstrip('\\') + '\\'
         res = self._run(['powershell', '-NoProfile', '-Command',
                          'Get-Process | Where-Object { $_.Path } | ForEach-Object { "$($_.Id)|$($_.Path)" }'],
                         timeout=60)
@@ -269,17 +333,44 @@ class GuiToolsInstallMixin:
             pid, _, path = ln.strip().partition('|')
             if pid.isdigit() and path and os.path.normcase(path).startswith(prefix):
                 hits.append((pid, os.path.basename(path)))
-        for pid, name in hits:
-            logging.warning(f"[TOOLSINSTALL] Leállítás a törlés előtt: {name} (PID {pid}, {folder})")
-            self._run(['taskkill', '/F', '/PID', pid], ok_codes=(0, 128))
-        return [name for _, name in hits]
+        return hits
+
+    def _wait_vendor_uninstall(self, exe, display_name):
+        """Sok eltávolító (NSIS, RustDesk) egy másolatában dolgozik tovább, és azonnal visszatér: a mappa csak
+        másodpercekkel később tűnik el. True, ha a program eltűnt."""
+        start, said = monotonic(), False
+        while os.path.exists(exe):
+            if self._check_cancel() or monotonic() - start >= VENDOR_WAIT_SEC:
+                logging.warning(f"[TOOLSINSTALL] {display_name}: {monotonic() - start:.0f} mp után is fent van ({exe}).")
+                return False
+            if not said and monotonic() - start >= 3:
+                said = True
+                self.emit('task_progress', {'task': 'toolsinstall', 'log': f'⏳ {display_name}: az eltávolító még dolgozik, várok rá (legfeljebb {VENDOR_WAIT_SEC // 60} percet)...'})
+            sleep(1)
+        logging.info(f"[TOOLSINSTALL] {display_name}: eltűnt ({monotonic() - start:.0f} mp).")
+        return True
+
+    def _remove_tool_shortcuts(self, key, records):
+        """A program asztali parancsikonjainak törlése. Visszatérés: a hibák."""
+        desktop = os.path.join(os.environ.get('PUBLIC', r'C:\Users\Public'), 'Desktop')
+        errors = []
+        for lnk in {(records.get(key) or {}).get('lnk'), os.path.join(desktop, f"{STRESS_TOOLS[key][0]}.lnk")}:
+            if lnk and os.path.exists(lnk):
+                logging.info(f"[TOOLSINSTALL] {STRESS_TOOLS[key][0]}: parancsikon törlése: {lnk}")
+                try:
+                    os.remove(lnk)
+                except OSError as e:
+                    errors.append(f"{lnk}: {e}")
+        return errors
 
     def _uninstall_tools_sync(self, keys, found, records):
-        """A törlés magja (a worker és a teszt hívja). Visszaad: (ok, hiba, kihagyott)."""
+        """A törlés magja (a worker és a teszt hívja). Visszaad: (ok, hiba, kihagyott); megszakításkor az
+        összegük kisebb a kértnél (a `keys` végéhez nem nyúltunk)."""
         roots = [os.path.normcase(os.path.abspath(r)) for r in self._tools_scan_roots()]
-        desktop = os.path.join(os.environ.get('PUBLIC', r'C:\Users\Public'), 'Desktop')
         ok_count = fail_count = skip_count = 0
-        for key in keys:
+        for n, key in enumerate(keys):
+            if n and self._check_cancel():
+                break
             display_name = STRESS_TOOLS[key][0]
             hit = found.get(key)
             if not hit:
@@ -300,11 +391,15 @@ class GuiToolsInstallMixin:
                 name, cmd = vendor
                 logging.warning(f"[TOOLSINSTALL] {display_name}: gyártói telepítés ({name}) - a saját eltávolítója indul: {cmd}")
                 self.emit('task_progress', {'task': 'toolsinstall', 'log': f'🗑️ {display_name}: a gyártó telepítőjével került fel - a saját eltávolítója indul (ha ablakot nyit, kövesd)...'})
-                self._run(cmd, timeout=1800, ok_codes=(0, 1641, 3010))
-                if os.path.exists(exe):
+                res = self._run(cmd, timeout=1800, ok_codes=(0, 1641, 3010))
+                # Hibakódnál (pl. a technikus az eltávolító ablakában Mégsét nyomott) nincs mire várni.
+                if os.path.exists(exe) and not (getattr(res, 'returncode', None) == 0 and self._wait_vendor_uninstall(exe, display_name)):
                     fail_count += 1
                     self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: a saját eltávolítója után is fent van (megszakítottad, vagy újraindítás kell).'})
                     continue
+                lnk_errors = self._remove_tool_shortcuts(key, records)
+                if lnk_errors:
+                    self.emit('task_progress', {'task': 'toolsinstall', 'log': f'⚠️ {display_name}: az asztali parancsikon nem törölhető ({lnk_errors[0]}).'})
                 records.pop(key, None)
                 self._save_tool_install_records(records)
                 ok_count += 1
@@ -317,14 +412,7 @@ class GuiToolsInstallMixin:
                 self.emit('task_progress', {'task': 'toolsinstall', 'log': f'   ⏹️ futott, leállítva: {", ".join(stopped)}'})
             errors = []
             shutil.rmtree(folder, onerror=lambda fn, p, ei: errors.append(f"{p}: {ei[1]}"))
-            lnks = [(records.get(key) or {}).get('lnk'), os.path.join(desktop, f"{display_name}.lnk")]
-            for lnk in {l for l in lnks if l}:
-                if os.path.exists(lnk):
-                    logging.info(f"[TOOLSINSTALL] {display_name}: parancsikon törlése: {lnk}")
-                    try:
-                        os.remove(lnk)
-                    except OSError as e:
-                        errors.append(f"{lnk}: {e}")
+            errors += self._remove_tool_shortcuts(key, records)
             # VERDIKT: a visszaolvasás - ami bent maradt, az NEM „törölve” (4. elv).
             if os.path.exists(exe) or os.path.exists(folder):
                 fail_count += 1
@@ -374,7 +462,7 @@ class GuiToolsInstallMixin:
             raise Exception("a parancsikon létrehozása nem sikerült")
         return lnk_path
 
-    def _install_one_tool(self, key, password='', dl_progress=None, report=None):
+    def _install_one_tool(self, key, password='', dl_progress=None, report=None, cancelled=None):
         """Egy program telepítése: ép csomag (a letöltő ellenőrzi, a sérültet újra letölti), a
         program mappájának másolása a Program Files (x86) alá, VISSZAOLVASÁS, parancsikon,
         nyilvántartás. Visszatér (célmappa, exe); hibánál kivétel. Újratelepítésnél a fájlokat
@@ -386,7 +474,9 @@ class GuiToolsInstallMixin:
         display_name = STRESS_TOOLS[key][0]
         report = report or (lambda msg: None)
         report(f'🌐 {display_name}: csomag előkészítése...')
-        stress_dir = self._download_stresstools(progress=dl_progress, keys=[key], password=password)
+        stress_dir = self._download_stresstools(progress=dl_progress, keys=[key], password=password, cancelled=cancelled)
+        if cancelled and cancelled():
+            raise DownloadCancelled('megszakítva')
         if not stress_dir:
             raise Exception(f"a letöltés nem sikerült - {self._toollib_last_error}")
         src_exe = self._find_stress_tool_exes(stress_dir, [key]).get(key)
@@ -399,7 +489,14 @@ class GuiToolsInstallMixin:
         if src_root:
             dest_dir = os.path.join(install_root, os.path.basename(src_root))
             logging.info(f"[TOOLSINSTALL] {display_name}: másolás {src_root} -> {dest_dir}")
-            shutil.copytree(src_root, dest_dir, dirs_exist_ok=True, copy_function=_copy_replacing)
+            running = self._processes_in(dest_dir) if os.path.isdir(dest_dir) else []
+            if running:
+                raise Exception(f"a telepített példánya épp fut ({', '.join(sorted({n for _, n in running}))}) - zárd be, és próbáld újra")
+            try:
+                shutil.copytree(src_root, dest_dir, dirs_exist_ok=True, copy_function=_copy_replacing)
+            except shutil.Error as e:
+                logging.error(f"[TOOLSINSTALL] {display_name}: másolási hibák: {str(e)[:2000]}")
+                raise Exception(_copy_error_text(e)) from e
             dest_exe = os.path.join(dest_dir, os.path.relpath(src_exe, src_root))
         else:
             # Az exe közvetlenül a csomag gyökerében volt (nem várt eset) -
@@ -507,7 +604,7 @@ class GuiToolsInstallMixin:
 
         def worker():
             try:
-                self.emit('task_start', {'task': 'toolsinstall', 'title': 'Szervíz Programok Telepítése'})
+                self.emit('task_start', {'task': 'toolsinstall', 'title': 'Szervizprogramok Telepítése'})
                 self.emit('task_progress', {'task': 'toolsinstall', 'log': '🌐 Programok előkészítése (letöltés, ha nincs meg ép példány)...', 'indeterminate': True})
 
                 dl_progress = self._task_dl_progress('toolsinstall')   # közös a stresszel/RAM TEST-tel
@@ -515,27 +612,38 @@ class GuiToolsInstallMixin:
                 ok_count = 0
                 fail_count = 0
 
-                for key in keys:
+                left = []
+                for n, key in enumerate(keys):
                     display_name, _ = STRESS_TOOLS[key]
+                    if self._check_cancel():
+                        left = [STRESS_TOOLS[k][0] for k in keys[n:]]
+                        break
                     try:
                         # Programonként: egy elbukott (pl. jelszó nélküli Drive-os) letöltés
                         # nem viheti el a többi program telepítését.
-                        dest_dir, _ = self._install_one_tool(key, password, dl_progress, report)
+                        dest_dir, _ = self._install_one_tool(key, password, dl_progress, report, self._check_cancel)
                         ok_count += 1
                         self.emit('task_progress', {'task': 'toolsinstall', 'log': f'✅ {display_name} telepítve: {dest_dir}'})
+                    except DownloadCancelled:
+                        left = [STRESS_TOOLS[k][0] for k in keys[n:]]
+                        break
                     except Exception as tool_err:
                         fail_count += 1
                         logging.error(f"[TOOLSINSTALL] {display_name} telepítési hiba: {tool_err}")
                         self.emit('task_progress', {'task': 'toolsinstall', 'log': f'❌ {display_name}: telepítési hiba - {tool_err}'})
 
-                if fail_count == 0:
+                if left:
+                    logging.info(f"[TOOLSINSTALL] Megszakítva: {ok_count} kész, {fail_count} hibás, kimaradt: {left}")
+                    self.emit('task_complete', {'task': 'toolsinstall', 'status': f'🛑 Megszakítva: {ok_count} program telepítve'
+                                                + (f', {fail_count} sikertelen' if fail_count else '') + f'. Kimaradt: {", ".join(left)}.'})
+                elif fail_count == 0:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': f'✅ {ok_count} program telepítve, a parancsikonok kint vannak az Asztalon.'})
                 elif ok_count > 0:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': f'⚠️ {ok_count} program telepítve, {fail_count} sikertelen (részletek a fenti naplóban).'})
                 else:
                     self.emit('task_complete', {'task': 'toolsinstall', 'status': '❌ Egyetlen program telepítése sem sikerült.'})
             except Exception as e:
-                logging.error(f"[TOOLSINSTALL] install_service_tools hiba: {e}")
+                logging.error(f"[TOOLSINSTALL] install_service_tools hiba: {e}", exc_info=True)
                 self.emit('task_error', {'task': 'toolsinstall', 'error': f'Hiba: {str(e)}'})
 
         self._safe_thread('toolsinstall', worker)

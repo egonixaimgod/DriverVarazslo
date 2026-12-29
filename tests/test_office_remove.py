@@ -198,13 +198,16 @@ class OfficeRemoveTest(unittest.TestCase):
         self.assertEqual(m.calls, [])
         self.assertEqual(len(self.clean_calls), 1)  # a régi maradékot így is takarítja
 
-    def test_nem_zip_letoltes_hiba(self):
+    def test_nem_zip_letoltes_utan_a_windows_eltavolitoja_jon(self):
+        # 2026-12-29-ig itt az egész eltávolítás hibával megállt, pedig a 2. lépés nélküle is megy.
         def bad_download(run_fn, url, dest, **k):
             with open(dest, 'w') as f:
                 f.write('<html>')
         with mock.patch.object(wc, 'download_with_cert_fallback', bad_download):
-            with self.assertRaises(RuntimeError):
-                self._go(FakeMachine(['Microsoft 365']))
+            m = FakeMachine(['Microsoft 365'])
+            ok, text = self._go(m)
+        self.assertTrue(ok, text)
+        self.assertEqual(m.installed(), [])
 
 
 class BackgroundWaitTest(unittest.TestCase):

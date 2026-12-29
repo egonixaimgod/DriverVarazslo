@@ -2,6 +2,7 @@
 CSAK letölti a scriptet, SOHA nem futtatja."""
 
 # === AUTO-IMPORTS ===
+import logging
 import os
 from app.common import _app_data_dir
 from app.common import download_with_cert_fallback
@@ -27,5 +28,13 @@ def _download_block_script(run_fn):
     run_fn: a hívó API-osztály _run metódusa (a friss-Windows tanúsítvány-fallbackhez -
     lásd common.download_with_cert_fallback)."""
     dest = os.path.join(_app_data_dir(), 'block.bat')
-    return download_with_cert_fallback(run_fn, BLOCK_SCRIPT_URL, dest,
+    path = download_with_cert_fallback(run_fn, BLOCK_SCRIPT_URL, dest,
                                        timeout=60, ps_timeout=120, log_tag='BLOCK-SCRIPT')
+    # Egy vendég-Wi-Fi bejelentkező oldala is „sikeres letöltés”: a tartalmat nézzük.
+    with open(path, 'rb') as f:
+        data = f.read(65536).lower()
+    if not data.lstrip(b'\xef\xbb\xbf').startswith(b'@echo off') or b'advfirewall' not in data:
+        logging.error(f"[BLOCK-SCRIPT] A letöltött fájl nem a script, törlöm ({len(data)} bájt): {data[:120]!r}")
+        os.remove(path)
+        raise RuntimeError('a letöltött fájl nem a block.bat (a hálózat mást adott, pl. egy Wi-Fi bejelentkező oldalt)')
+    return path

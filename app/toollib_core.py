@@ -1,4 +1,4 @@
-"""Szervízprogramok könyvtára - KÖZÖS mag: melyik program melyik csomagban van, a csomag
+"""Szervizprogramok könyvtára - KÖZÖS mag: melyik program melyik csomagban van, a csomag
 honnan jön (GitHub-kiadás vagy a bolt Google Drive-ja), és a letöltött csomagok helye.
 
 MIÉRT CSOMAGONKÉNT (2026-10-30, explicit user decision): a régi `stresstools.zip` 621 MB
@@ -94,6 +94,15 @@ PACKAGES = {
 # Ahol a kettő azonos, nem kell ide írni.
 KEY_PACKAGE = {
     'tm5': 'testmem5',
+}
+
+# A csomagok mérete MB-ban (mérve 2026-12-29), csak a kártya „első indításkor letöltődik (~x MB)” sorához.
+# Új csomagnál ide is kell egy sor (a `test_home_tools_1229` szól, ha kimarad).
+PACKAGE_MB = {
+    'furmark': 17.4, 'prime95': 9.1, 'linpack': 8.9, 'hwinfo': 20.9, 'testmem5': 0.1, 'ycruncher': 48.2, 'hcimemtest': 0.1,
+    'cpuz': 2.9, 'gpuz': 12.8, 'zentimings': 3.8, 'thaiphoon': 4.6, 'bluescreenview': 0.1, 'ismylcdok': 0.3, 'dismpp': 2.2,
+    'rustdesk': 25.8, 'occt': 82, 'macrium': 52.8, 'partitionwizard': 46.7, 'aida64': 35, 'treesize': 32.2, 'hdsentinel': 30.8,
+    'totalcmd': 16, 'teracopy': 7.2, 'wlu': 0.9,
 }
 
 # A letöltött csomagok gyökere. CSUPA ASCII (a TestMem5 ANSI fájl-API-kkal dolgozik, lásd

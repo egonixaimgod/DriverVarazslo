@@ -1177,9 +1177,13 @@ def _menu_winact(api):
             '',
             f"    {ui.BOLD}{ui.WHITE}{w['oem_key']}{ui.RESET}",
             '',
-            'Ez a kulcs az alaplapba (BIOS/UEFI) van égetve, és MINDIG MŰKÖDNI FOG —',
-            'újratelepítés után is megmarad. NE cseréld le másik kulcsra!',
+            'Ez a kulcs az alaplapba (BIOS/UEFI) van égetve, újratelepítés után is megmarad.',
+            'Ahhoz a Windows-kiadáshoz való (Home vagy Pro), amivel a gépet eladták.',
+            'NE cseréld le másik kulcsra!',
         ], color=ui.GREEN)
+    elif not w.get('oem_known', True):
+        ui.panel('A gyári kulcs most nem olvasható',
+                 ['A Windows licenc-szolgáltatása nem válaszolt, nem tudni, van-e kulcs a BIOS-ban.'], color=ui.YELLOW)
     else:
         ui.panel('NINCS gyári kulcs a BIOS-ban',
                  ['Nem gyári Windowsos gép, vagy összerakott konfiguráció.'], color=ui.GREY)
@@ -1192,6 +1196,8 @@ def _menu_winact(api):
         ui.kv('Beállított KMS-kiszolgáló', w['kms_host'])
     office = (data.get('office') or {}).get('products') or []
     ui.write('')
+    if (data.get('office') or {}).get('error'):
+        ui.warn(f"Az Office állapota nem olvasható: {data['office']['error']}")
     if office:
         for p in office:
             ui.kv(p.get('name', '')[:40], p.get('status_text') or '-')
@@ -1199,7 +1205,7 @@ def _menu_winact(api):
             # (2026-09-07): egy aktivált terméknél nincs mit indokolni.
             if p.get('status_color') != 'ok' and (p.get('reason_text') or p.get('reason_hex')):
                 ui.dim(f"      Ok: {p.get('reason_text') or '—'} {p.get('reason_hex') or ''}".rstrip())
-    else:
+    elif not (data.get('office') or {}).get('error'):
         ui.dim('Nem található licencelt Office (a Microsoft 365 fiókhoz kötött, itt nem látszik).')
 
     # A "mit fog csinálni a gomb" terv CSAK AKADÁLY esetén jelenik meg (2026-09-07,
@@ -1478,15 +1484,15 @@ def _color_reset(api, delete_printer_profiles):
 
 def _menu_stress(api):
     while True:
-        _header(api, 'Stress teszt & szervíz programok')
+        _header(api, 'Stress teszt & szervizprogramok')
         c = ui.menu([
             ('1', 'CPU + Memória + GPU stress teszt', 'FurMark + Prime95 Small FFTs + Linpack + HWiNFO, automatikusan'),
-            ('2', 'Egy program indítása', 'Szervízprogramok könyvtára: portable, automatizálás nélkül'),
+            ('2', 'Egy program indítása', 'Szervizprogramok könyvtára: portable, automatizálás nélkül'),
             ('3', 'Futó tesztek leállítása', None),
-            ('4', 'Szervíz programok telepítése', 'Program Files + asztali parancsikon'),
+            ('4', 'Szervizprogramok telepítése', 'Program Files + asztali parancsikon'),
             ('5', 'Benchmark futtatása', 'Cinebench + FurMark, feltöltés a ranglistára'),
             ('6', 'Benchmark-ranglista', 'A bolt felhős ranglistája'),
-            ('7', 'Szervíz programok törlése', 'A Program Files mappa + asztali parancsikon'),
+            ('7', 'Szervizprogramok törlése', 'A Program Files mappa + asztali parancsikon'),
             ('8', 'RAM TEST', 'TM5 → y-cruncher → HCI MemTest egymás után, WHEA-figyeléssel'),
         ], back_label='Vissza a főmenübe')
         if c == '0':
@@ -1568,16 +1574,34 @@ def _tools_install(api):
         api.install_service_tools(picked, _toollib_password(api, picked))
 
 
+def _print_report(api):
+    """Az ebben a futásban készült riport nyomtatása; ha nincs, a lemezen lévő legutóbbié (rákérdezve: a
+    teszt-SSD-n egy másik gépé is lehet)."""
+    if api._last_report_path:
+        api.print_via_store_printer()
+        return
+    last = api.get_last_report()
+    if not last:
+        ui.warn('Még nincs riport ezen a lemezen. Előbb készítsd el (2-es menüpont).')
+    elif ui.confirm(f"Legutóbbi riport: {last['model'] or 'ismeretlen gép'}, {last['when']}. Ezt nyomtassam?", True):
+        api.print_via_store_printer(True)
+
+
 def _tools_uninstall(api):
     status = api.get_service_tools_status() or {}
     keys = [k for k, v in status.items() if v.get('installed')]
     if not keys:
-        ui.warn('Egyetlen szervíz program sincs telepítve.')
+        ui.warn('Egyetlen szervizprogram sincs telepítve.')
         return
     sel = ui.pick_indices('Melyeket töröljem?', len(keys),
                           labels=[_tool_label(k) + '  (' + (status[k].get('path') or '') + ')' for k in keys])
-    if sel and ui.confirm('A mappájuk és az asztali parancsikonjuk törlődik. Biztos?', False):
-        api.uninstall_service_tools([keys[i] for i in sel])
+    if not sel:
+        return
+    picked = [keys[i] for i in sel]
+    for line in api.describe_tool_removal(picked)['text'].split('\n'):
+        ui.info(line)
+    if ui.confirm('Törlöd ezeket?', False):
+        api.uninstall_service_tools(picked)
 
 
 def _benchmark_flow(api):
@@ -1672,7 +1696,7 @@ def _menu_maintenance(api):
                 ui.ask('Megjegyzés a riportra (nem kötelező)'),
                 ui.confirm('Teszt-SSD-ről fut a rendszer? (a futó Windows lemeze kimarad a riportból)', usb)))
         elif c == '3':
-            _run_screen(api, 'Bolti nyomtatás', lambda: api.print_via_store_printer())
+            _run_screen(api, 'Bolti nyomtatás', lambda: _print_report(api))
         elif c == '4':
             _run_screen(api, 'BitLocker', lambda: _bitlocker_flow(api))
         elif c == '5':
@@ -1688,8 +1712,14 @@ def _menu_maintenance(api):
             st = api.get_power_plan_status() or {}
             if st.get('name'):
                 ui.info('Jelenlegi energiaséma: ' + st['name'])
-            if ui.confirm('Beállítsam a teljesítmény módot? (laptopon rövidebb akkus üzemidő)', True):
+            p = ui.menu([
+                ('1', 'Teljesítmény mód', 'Magparkolás ki, processzor 100%; laptopon rövidebb akkus üzemidő'),
+                ('2', 'Vissza kiegyensúlyozottra', 'A Windows alapbeállítása: csendesebb, hosszabb akkus üzemidő'),
+            ], back_label='Vissza')
+            if p == '1':
                 _run_screen(api, 'Teljesítmény mód', lambda: api.apply_performance_mode())
+            elif p == '2':
+                _run_screen(api, 'Vissza kiegyensúlyozottra', lambda: api.apply_balanced_mode())
         elif c == '11':
             _run_screen(api, 'Napló feltöltése', lambda: api.upload_debug_log(ui.ask('Kód', secret=True)))
         elif c == '10':
@@ -1894,11 +1924,29 @@ def _tempclean_restart(api):
 
 def _bitlocker_flow(api):
     st = api.get_bitlocker_status() or {}
-    ui.kv('Állapot', st.get('status') or '-')
-    if st.get('percent') is not None:
-        ui.kv('Titkosítva', f"{st.get('percent')}%")
-    if ui.confirm('Kikapcsolod a BitLockert (dekódolás, órákig tarthat)?', False):
-        api.disable_bitlocker()
+    vols = st.get('volumes') or []
+    if not vols:
+        ui.warn(st.get('status') or 'Az állapot nem olvasható.')
+        return
+    for v in vols:
+        ui.kv(f"{v['mount']}{' (Windows)' if v['system'] else ''}", v['text'])
+        if v['blocked']:
+            ui.warn(v['blocked'])
+    can = [v for v in vols if v['can_disable'] and not v['blocked']]
+    if not can:
+        ui.info('Nincs most kikapcsolható titkosítás.')
+        return
+    v = can[0]
+    if len(can) > 1:
+        c = ui.menu([(str(i), f"{x['mount']} kikapcsolása", x['text']) for i, x in enumerate(can, 1)], back_label='Mégse')
+        if not c or c == '0':
+            return
+        v = can[int(c) - 1]
+    if v['note']:
+        ui.warn(v['note'])
+    if ui.confirm(f"Kikapcsolod a(z) {v['mount']} titkosítását? A visszafejtés órákig tarthat, a gép közben "
+                  'használható. Utána a lemez tartalma jelszó nélkül olvasható.', False):
+        api.disable_bitlocker(v['mount'])
 
 
 def _menu_settings(api):
@@ -1984,7 +2032,7 @@ def run_cli_mode():
             ('6', 'Windows & Office aktiválás', 'Állapot, gyári kulcs a BIOS-ból, aktiválás'),
             ('7', 'Kijelző & Színkezelés', 'HDR, ICC profilok, gamma'),
             (None, 'ESZKÖZÖK', None),
-            ('8', 'Stress teszt, szervíz programok, benchmark', None),
+            ('8', 'Stress teszt, szervizprogramok, benchmark', None),
             ('9', 'Karbantartás', 'Temp, riport, nyomtatás, BitLocker, naplók, scriptek'),
             ('10', 'Beállítások', 'Offline cél, frissítés'),
             ('11', 'Grafikus mód', 'Visszavált az ablakos felületre (ez a konzol bezárul)'),

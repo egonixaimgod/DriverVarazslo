@@ -226,10 +226,14 @@ class PowerPlan(unittest.TestCase):
             def __init__(s, rc=0, out=''):
                 s.returncode, s.stdout, s.stderr = rc, out, ''
 
+        active = [pp.BALANCED_GUID]
+
         def run(cmd, **kw):
             calls.append(cmd)
+            if cmd[:2] == ['powercfg', '/setactive'] and cmd[2] != 'SCHEME_CURRENT':
+                active[0] = cmd[2]
             if cmd[:2] == ['powercfg', '/getactivescheme']:
-                return R(0, f'Power Scheme GUID: {pp.BALANCED_GUID}  (Kiegyensúlyozott)')
+                return R(0, f'Power Scheme GUID: {active[0]}  (x)')
             return R(0, '')
         res = pp.apply_performance_plan(run)
         self.assertTrue(res['ok'])
@@ -253,18 +257,23 @@ class PowerPlan(unittest.TestCase):
             def __init__(s, rc=0, out=''):
                 s.returncode, s.stdout, s.stderr = rc, out, ''
 
+        active, made = [pp.BALANCED_GUID], []
+
         def run(cmd, **kw):
             calls.append(cmd)
-            if cmd == ['powercfg', '/setactive', pp.HIGH_PERFORMANCE_GUID]:
-                return R(1)
+            if cmd[:2] == ['powercfg', '/setactive'] and cmd[2] != 'SCHEME_CURRENT':
+                if cmd[2] not in made:
+                    return R(1)
+                active[0] = cmd[2]
             if cmd[:2] == ['powercfg', '/duplicatescheme']:
-                return R(0, 'Power Scheme GUID: 99999999-8888-7777-6666-555555555555  (Nagy teljesítményű)')
+                made.append(cmd[3])
+                return R(0, f'Power Scheme GUID: {cmd[3]}  (Nagy teljesítményű)')
             if cmd[:2] == ['powercfg', '/getactivescheme']:
-                return R(0, f'Power Scheme GUID: {pp.BALANCED_GUID}  (Kiegyensúlyozott)')
+                return R(0, f'Power Scheme GUID: {active[0]}  (x)')
             return R(0, '')
         res = pp.apply_performance_plan(run)
         self.assertTrue(res['ok'])
-        self.assertIn(['powercfg', '/setactive', '99999999-8888-7777-6666-555555555555'], calls)
+        self.assertEqual(active, [pp.HIGH_PERFORMANCE_COPY_GUID])
 
     def test_visszaolvasas_elteres_nem_siker(self):
         class R:

@@ -11,6 +11,7 @@ közös magja, ez pedig a WU-BEÁLLÍTÁSOKÉ.
 """
 
 # === AUTO-IMPORTS ===
+import glob
 import os
 import time
 import logging
@@ -535,7 +536,7 @@ def restart_wu_services(run, log):
     return stop['problems'] + _repair_start_services(run, log, stop['deps'])
 
 
-def repair_wu(run, log, full_reset=False):
+def repair_wu(run, log, full_reset=False, catroot2=False):
     """A KÖZÖS WU-javítás, minden WU-gomb ezt futtatja (keresést SOHA nem indít, a szünet-
     és driver-beállításhoz NEM nyúl):
       1. UsoSvc, wuauserv, bits, cryptsvc leállítása (beragadásnál a saját folyamatuk lelövése),
@@ -544,12 +545,29 @@ def repair_wu(run, log, full_reset=False):
          (a befejező lépés üríti),
       3. full_reset: catroot2 átnevezése, WU DLL-ek újraregisztrálása, winsock reset,
       4. a szolgáltatások (és a leállított függőik) visszaindítása MINDIG (`finally`), visszaolvasva.
-    Visszatérés: {'services_ok', 'problems', 'cache', 'reboot_reasons'}."""
+    `catroot2=True` full_reset nélkül: csak az átnevezés (az újraindítás utáni befejezés pótolja,
+    ha előtte nem sikerült).
+    Visszatérés: {'services_ok', 'problems', 'cache', 'reboot_reasons', 'carry' (hibák, amiket az
+    újraindítás utáni ellenőrzés már nem lát: át kell vinni), 'catroot2_failed' (None = nem volt sorra)}."""
     stop = stop_wu_services(run, log)
     problems, reboot_reasons = list(stop['problems']), list(stop['reboot_reasons'])
     cache = {'ok': False, 'moved': 0, 'locked': [], 'bg_delete': False}
+    carry, catroot2_failed = [], None
     try:
-        cache = _repair_cleanup(run, log, full_reset, problems, reboot_reasons)
+        cache = _repair_cleanup(run, log, problems, reboot_reasons)
+        if full_reset or catroot2:
+            err = rename_catroot2(run, log, stop['deps'])
+            catroot2_failed = bool(err)
+            if err:
+                problems.append(err)
+        if full_reset:
+            _reregister_wu_dlls(run, log)
+            r = run('netsh winsock reset', shell=True, timeout=60)
+            if getattr(r, 'returncode', 1) == 0:
+                reboot_reasons.append('a winsock reset csak újraindítás után lép életbe')
+            else:
+                carry.append(WINSOCK_FAILED)
+                problems.extend(carry)
     finally:
         # A szolgáltatásokat MINDIG visszaindítjuk (hiba / megszakítás után is) - leállítva
         # hagyni őket volt a régi „megölte a WU-t” hiba.
@@ -559,11 +577,72 @@ def repair_wu(run, log, full_reset=False):
     if services_ok:
         log('  ✅ A szolgáltatások futnak.')
     return {'services_ok': services_ok, 'problems': problems, 'cache': cache,
-            'reboot_reasons': reboot_reasons}
+            'reboot_reasons': reboot_reasons, 'carry': carry, 'catroot2_failed': catroot2_failed}
 
 
-def _repair_cleanup(run, log, full_reset, problems, reboot_reasons):
-    """A repair_wu takarító része (a leállított szolgáltatások mellett)."""
+CATROOT2_TRIES = 3
+WINSOCK_FAILED = 'a winsock reset nem sikerült'
+
+
+def rename_catroot2(run, log, deps):
+    """A catroot2 félretétele (a Windows újraépíti). A cryptsvc-t bármelyik aláírás-ellenőrzés
+    visszaindítja, és akkor nyitva tartja a mappát: a gyorsítótár kiürítése alatt ez megtörténhet
+    (terep: `[WinError 5]`, pedig a leállítás OK volt). Ezért KÖZVETLENÜL előtte újra leállítjuk, és
+    háromszor próbáljuk. A leállított függők a `deps` listába kerülnek, hogy visszainduljanak.
+    Visszatérés: hibaszöveg, vagy None."""
+    folder = os.path.join(os.environ.get('SYSTEMROOT', r'C:\Windows'), 'System32', 'catroot2')
+    if not os.path.exists(folder):
+        logging.info("[WU_REPAIR] Nincs catroot2 mappa - a Windows indításkor létrehozza.")
+        log('  ✅ catroot2: nincs mit félretenni (a Windows létrehozza).')
+        return None
+    for old in glob.glob(glob.escape(folder) + '.bak*'):
+        logging.warning(f"[WU_REPAIR] A korábbi félretett catroot2 törlése: {old}")
+        shutil.rmtree(old, ignore_errors=True)
+    bak, n = folder + '.bak', 1
+    while os.path.exists(bak):          # nem törölhető: az új mentés más nevet kap
+        n += 1
+        bak = f'{folder}.bak{n}'
+    ps = WU_REPAIR_STOP_PS.replace('__SERVICES__', _ps_list(['cryptsvc'])).replace('__WAIT__', str(WU_SERVICE_STOP_WAIT))
+    err = None
+    for i in range(1, CATROOT2_TRIES + 1):
+        res = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                  timeout=WU_SERVICE_STOP_WAIT + 60, encoding='utf-8')
+        stop = parse_service_lines(getattr(res, 'stdout', '') or '')
+        deps.extend(d for d in stop['deps'] if d not in deps)
+        try:
+            os.rename(folder, bak)
+            logging.info(f"[WU_REPAIR] catroot2 -> {bak} ({i}. próba, cryptsvc: {stop['stop'].get('cryptsvc')})")
+            log('  ✅ catroot2 félretéve (a Windows újraépíti).')
+            return None
+        except OSError as e:
+            err = e
+            logging.warning(f"[WU_REPAIR] catroot2 átnevezése, {i}. próba: {e} (cryptsvc: {stop['stop']}, {stop['errors']})")
+            time.sleep(1)
+    log(f'  ⚠️ catroot2 nem tehető félre ({err}).')
+    return f'a catroot2 mappa zárolva, nem tehető félre ({getattr(err, "strerror", None) or err})'
+
+
+# A `regsvr32 /s` kódjai: 0 = kész, 4 = a fájlnak nincs regisztrálható része (az újabb Windowsok WU
+# DLL-jeinél szokásos, nem hiba), minden más bukás.
+def _reregister_wu_dlls(run, log):
+    sys32 = os.path.join(os.environ.get('SYSTEMROOT', r'C:\Windows'), 'System32')
+    done, bad = 0, []
+    for dll in ('wuaueng.dll', 'wuapi.dll', 'wups.dll', 'wups2.dll', 'wuwebv.dll', 'wucltux.dll'):
+        fp = os.path.join(sys32, dll)
+        if not os.path.exists(fp):
+            continue
+        rc = getattr(run(f'regsvr32.exe /s "{fp}"', shell=True, ok_codes=(0, 3, 4, 5), timeout=60), 'returncode', -1)
+        logging.info(f"[WU_REPAIR] regsvr32 {dll}: kód={rc}")
+        if rc == 0:
+            done += 1
+        elif rc != 4:
+            bad.append(f'{dll} (kód {rc})')
+    log(f"  {'⚠️' if bad else '✅'} WU DLL-ek: {done} újraregisztrálva"
+        + (f", nem sikerült: {', '.join(bad)}." if bad else ', a többit ez a Windows nem igényli.'))
+
+
+def _repair_cleanup(run, log, problems, reboot_reasons):
+    """A repair_wu gyorsítótár-ürítése (a leállított szolgáltatások mellett)."""
     log('🧹 Beragadt letöltések és WU-gyorsítótár (SoftwareDistribution) kiürítése...')
     cache = purge_software_distribution(run)
     bg = ('a régi gyorsítótár törlése a háttérben fut' if cache['bg_delete']
@@ -577,33 +656,6 @@ def _repair_cleanup(run, log, full_reset, problems, reboot_reasons):
                               f"újraindítás után üríthető")
     if not cache['bg_delete'] and cache['moved']:
         problems.append('a félretett régi WU-gyorsítótár háttér-törlése nem indult el (a WU-t nem akadályozza)')
-
-    if full_reset:
-        sysroot = os.environ.get('SYSTEMROOT', r'C:\Windows')
-        catroot2 = os.path.join(sysroot, 'System32', 'catroot2')
-        bak = catroot2 + '.bak'
-        try:
-            if os.path.exists(bak):
-                shutil.rmtree(bak, ignore_errors=True)
-            if os.path.exists(catroot2):
-                os.rename(catroot2, bak)
-            log('  ✅ catroot2 átnevezve (a Windows újraépíti).')
-            logging.info("[WU_REPAIR] catroot2 átnevezve")
-        except Exception as e:
-            logging.warning(f"[WU_REPAIR] catroot2 átnevezése sikertelen: {e}")
-            log(f'  ⚠️ catroot2 nem nevezhető át ({e}).')
-            problems.append(f'catroot2: {e}')
-        sys32 = os.path.join(sysroot, 'System32')
-        for dll in ('wuaueng.dll', 'wuapi.dll', 'wups.dll', 'wups2.dll', 'wuwebv.dll', 'wucltux.dll'):
-            fp = os.path.join(sys32, dll)
-            if os.path.exists(fp):
-                run(f'regsvr32.exe /s "{fp}"', shell=True, ok_codes=(0, 3, 4, 5), timeout=60)
-        log('  ✅ WU DLL-ek újraregisztrálva.')
-        r = run('netsh winsock reset', shell=True, timeout=60)
-        if getattr(r, 'returncode', 1) == 0:
-            reboot_reasons.append('a winsock reset csak újraindítás után lép életbe')
-        else:
-            problems.append('a winsock reset nem sikerült')
     return cache
 
 
@@ -879,14 +931,20 @@ def _pending_path():
     return os.path.join(_app_data_dir(), WU_PENDING_FILE)
 
 
-def save_pending(action, desired, carry=None):
+def save_pending(action, desired, carry=None, catroot2=None):
     """A befejezésre váró művelet: mit kért a technikus, és mikor (a falióra-idő az
     újraindulás felismeréséhez kell: bootidő = most - uptime). carry: az újraindítás előtti
-    plusz lépések (Win 11 gomb: DISM, sfc) hibái - a befejező jelentés is kiírja őket."""
+    lépések hibái (DISM, sfc, winsock) - a befejező jelentés is kiírja őket. catroot2: nem volt
+    félretehető, a befejezés újra megpróbálja (None = most nem volt sorra). Egy még be nem fejezett kérés hibái megmaradnak."""
     import json
+    old = load_pending() or {}
+    old_carry = list(old.get('carry') or [])
+    if catroot2 is not None:        # most teljes reset futott: a korábbi winsock-hiba helyére a mostani lép
+        old_carry = [c for c in old_carry if c != WINSOCK_FAILED]
     data = {'action': action, 'paused_until': desired.get('paused_until'),
             'exclude_drivers': bool(desired.get('exclude_drivers')), 'saved_at': time.time(),
-            'carry': list(carry or [])}
+            'carry': list(dict.fromkeys(old_carry + list(carry or []))),
+            'catroot2': bool(old.get('catroot2')) if catroot2 is None else bool(catroot2)}
     p = _pending_path()
     tmp = p + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:

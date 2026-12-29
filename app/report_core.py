@@ -1,9 +1,9 @@
 """Rendszer Riport (HTML hardver-adatlap S.M.A.R.T. adatokkal) - KÖZÖS mag (GUI + CLI).
 
 A teljes adatgyűjtés (smartctl, akkumulátor, WMI/registry) és a HTML-generálás EGY
-példányban itt él. A smartctl a stresstools.zip-ből jön, amit a riport-mixin
-(app/gui/report.py, a CLI is ezt használja) szükség esetén letölt (_download_stresstools) -
-ha nincs, a riport S.M.A.R.T. szekció nélkül készül el.
+példányban itt él. A smartctl saját kis csomag (`smartctl`, app/toollib_core.py), amit a riport-mixin
+(app/gui/report.py, a CLI is ezt használja) szükség esetén letölt - ha nincs, a lemezek állapotát a
+Windows saját adataiból írjuk ki (`windows_disk_rows`).
 
 Fontos, terepen bizonyított szabályok (lásd CLAUDE.md):
   - GPU VRAM: a Win32_VideoController.AdapterRAM 32 bites, 4 GB fölött hamis -
@@ -20,8 +20,8 @@ import re
 import time
 import logging
 import json
-from html import escape as html_escape
-from app.common import _app_data_dir
+from html import escape as html_escape, unescape as html_unescape
+from app.common import _app_data_dir, CMD_TIMEOUT_RETURNCODE, DownloadCancelled
 from datetime import datetime
 # === /AUTO-IMPORTS ===
 
@@ -122,13 +122,28 @@ def ram_vendor(manufacturer, part_number):
 
 
 def ram_type_name(smbios_type):
-    """SMBIOSMemoryType -> 'DDR4' / 'DDR5' ... vagy None, ha ismeretlen a kód."""
+    """SMBIOSMemoryType -> 'DDR4' / 'LPDDR4' ... vagy None, ha ismeretlen a kód. A számok az SMBIOS
+    „Memory Device - Type” táblájából valók; a CIM `MemoryType` MÁS számozás (ott a 20 = DDR)."""
     try:
         code = int(smbios_type)
     except (TypeError, ValueError):
         return None
-    return {20: "DDR", 21: "DDR2", 24: "DDR3", 26: "DDR4", 34: "DDR5",
-            17: "SDRAM", 18: "EDO", 19: "DDR"}.get(code)
+    return {15: "SDRAM", 18: "DDR", 19: "DDR2", 20: "DDR2", 24: "DDR3", 26: "DDR4", 27: "LPDDR", 28: "LPDDR2",
+            29: "LPDDR3", 30: "LPDDR4", 34: "DDR5", 35: "LPDDR5"}.get(code)
+
+
+def _gb(size):
+    return f"{round(int(size) / 1024 ** 3, 1):g} GB"
+
+
+def ram_total_text(ram_list, usable):
+    """A gépben lévő memória: a modulok összege. A Windows `TotalPhysicalMemory`-ja ennél kevesebb (16 GB-os
+    gépen 15,7: a beépített videókártya és a firmware része hiányzik belőle), ezért csak tartalék."""
+    caps = [_int_or_none(r.get('Capacity')) for r in ram_list or []]
+    usable = int(usable) if usable else 0
+    total = sum(caps) if caps and all(caps) else 0
+    best = total if total >= usable else usable
+    return _gb(best) if best else "Ismeretlen"
 
 
 def find_smartctl(stress_dir):
@@ -161,7 +176,7 @@ def find_system_disk(run):
     ha nem állapítható meg (akkor a hívó SEMMIT nem hagy ki - nemtudásra nem törlünk)."""
     try:
         res = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", SYSTEM_DISK_PS],
-                  encoding='utf-8')
+                  encoding='utf-8', timeout=60)
         out = (res.stdout or '').strip()
         data = json.loads(out) if out else None
     except Exception as ex:
@@ -219,170 +234,212 @@ def is_system_disk(system_disk, dev_name, serial):
     return None
 
 
-def _collect_smart_data(run, smartctl_exe, system_disk=None, excluded=None):
-    """S.M.A.R.T. adatok begyűjtése smartctl-lel. Üres lista, ha nincs smartctl vagy
-    nem talált lemezt. `system_disk` megadásakor a futó Windows lemezét kihagyja, és a
-    kihagyottak nevét az `excluded` listába teszi."""
-    smart_data = []
+# A kopásjelző attribútumok NÉV szerint (a smartctl lemez-adatbázisa nevezi el őket); az értékük a
+# maradék élettartam %-ban. Az azonosító önmagában kevés: a 231 egy HDD-n hőfok, a 233 egy Kingstonon
+# a kiírt GB (2026-12-29-ig mindkettő „egészség %” lett).
+ATA_LIFE_NAMES = {'ssd_life_left', 'percent_lifetime_remain', 'media_wearout_indicator',
+                  'remaining_lifetime_perc', 'percent_life_remaining'}
+NVME_WARNINGS = ((1, 'fogynak a tartalék blokkjai'), (4, 'megbízhatatlanná vált'),
+                 (8, 'csak olvasható módba váltott'), (16, 'az áramszünet-védelme meghibásodott'))
+HEALTH_GOOD, HEALTH_WARN, HEALTH_BAD = 'health-Healthy', 'health-Warning', 'health-Unhealthy'
+# Egy haldokló lemez a smartctl-t percekig is megállíthatja: ennyi idő után „nem válaszolt”.
+SMART_TIMEOUT = 60
+
+
+def _life_class(pct):
+    return HEALTH_GOOD if pct > 80 else HEALTH_WARN if pct > 40 else HEALTH_BAD
+
+
+def _raw_count(attr):
+    """Egy S.M.A.R.T. attribútum darabszáma. A `raw.value` 48 bites, több gyártó mást is csomagol
+    bele: a szöveges alak eleje a szám. Nem hihető érték → None."""
+    raw = attr.get('raw') or {}
+    m = re.match(r'\s*(\d+)', str(raw.get('string') or ''))
+    n = int(m.group(1)) if m else _int_or_none(raw.get('value'))
+    return n if n is not None and n < 10_000_000 else None
+
+
+def disk_condition(info, rotation=None):
+    """Egy lemez állapota CSAK abból, amit a lemez jelentett → (szöveg, szín-osztály, gondok listája).
+
+    2026-12-29-ig minden átment SMART-ú SATA lemez „❤️ 100%” volt (a rossz szektoros HDD is), mellette
+    egy soha nem mért „⚡ 100%” teljesítménnyel. Százalék csak valódi kopásjelzőből lehet."""
+    passed = (info.get('smart_status') or {}).get('passed')
+    problems, cls, life, clean = [], '', None, False
+    nv = info.get('nvme_smart_health_information_log') or {}
+    used = _int_or_none(nv.get('percentage_used'))
+    if used is None:
+        used = _int_or_none((info.get('endurance_used') or {}).get('current_percent'))
+    if used is not None:
+        life = max(0, 100 - used)
+        if used > 100:
+            problems.append(f'túllépte a gyári élettartamát ({used}% elhasználva)')
+    if nv:
+        warn = _int_or_none(nv.get('critical_warning')) or 0
+        bad = [text for bit, text in NVME_WARNINGS if warn & bit]
+        spare, need = _int_or_none(nv.get('available_spare')), _int_or_none(nv.get('available_spare_threshold'))
+        if not warn & 1 and spare is not None and need and spare < need:
+            bad.append(NVME_WARNINGS[0][1])
+        errors = _int_or_none(nv.get('media_errors')) or 0
+        if errors:
+            problems.append(f'{errors} adathiba')
+            cls = HEALTH_WARN
+        if bad:
+            problems += bad
+            cls = HEALTH_BAD
+    else:
+        attrs = (info.get('ata_smart_attributes') or {}).get('table') or []
+        samsung = 'samsung' in str(info.get('model_name') or '').lower()
+        moved = pending = lost = None
+        for a in attrs:
+            name, value = str(a.get('name') or '').lower(), _int_or_none(a.get('value'))
+            if a.get('id') == 5 and 'realloc' in name:
+                moved = _raw_count(a)
+            elif a.get('id') == 197 and 'pending' in name:
+                pending = _raw_count(a)
+            elif a.get('id') == 198 and 'uncorrect' in name:
+                lost = _raw_count(a)
+            elif (life is None and not rotation and value is not None and 0 <= value <= 100 and a.get('id') != 230
+                  and (name in ATA_LIFE_NAMES or (samsung and name == 'wear_leveling_count'))):
+                life = value
+        clean = moved == 0 and not pending and not lost
+        if moved:
+            problems.append(f'{moved} áthelyezett szektor')
+            cls = HEALTH_WARN
+        if pending or lost:
+            problems.append(f'{max(pending or 0, lost or 0)} olvashatatlan szektor')
+            cls = HEALTH_BAD
+    if passed is False:
+        return ' · '.join(['HIBÁS (S.M.A.R.T.)'] + problems), HEALTH_BAD, problems or ['a S.M.A.R.T. szerint hibás']
+    if life is not None:
+        by_life = _life_class(life)
+        rank = ('', HEALTH_GOOD, HEALTH_WARN, HEALTH_BAD)
+        return ' · '.join([f'{life}%'] + problems), max(cls, by_life, key=rank.index), problems
+    if problems:
+        return ' · '.join(problems), cls, problems
+    if passed is True:
+        return ('Rendben, nincs hibás szektor' if clean else 'Rendben (S.M.A.R.T.)'), HEALTH_GOOD, []
+    return 'Ismeretlen', '', []
+
+
+def smart_row(info, dev_name):
+    """A smartctl egy lemezéből a riport sora."""
+    rotation = _int_or_none(info.get('rotation_rate'))
+    protocol = str((info.get('device') or {}).get('protocol') or '')
+    if protocol.lower() == 'nvme':
+        typ = 'NVMe SSD'
+    elif protocol.lower() == 'ata':
+        # hiányzó forgási adat: nem eldönthető, hogy SSD-e (2026-12-29-ig ilyenkor SSD-t írtunk)
+        typ = 'SATA' if rotation is None else 'SATA SSD' if rotation == 0 else f'SATA HDD ({rotation} RPM)'
+    else:
+        typ = protocol.upper() or '?'
+    size = _int_or_none((info.get('user_capacity') or {}).get('bytes'))
+    temp = (info.get('temperature') or {}).get('current')
+    health, cls, problems = disk_condition(info, rotation)
+    row = {'Name': str(info.get('model_name') or dev_name or 'Ismeretlen meghajtó').strip(), 'Size': _gb(size) if size else '?',
+           'Type': typ, 'Health': health, 'Cls': cls, 'Problems': problems,
+           'Hours': _fmt_hours((info.get('power_on_time') or {}).get('hours')),
+           'Temp': f'{temp} °C' if temp is not None else '?', 'Serial': str(info.get('serial_number') or '')}
+    logging.info(f"[REPORT] Lemez: {row['Name']} [{dev_name}] | {row['Size']} | {typ} | állapot: {health} | "
+                 f"üzemidő: {row['Hours']} | hőfok: {row['Temp']}")
+    return row
+
+
+def _smartctl_json(run, cmd):
+    """Egy smartctl-hívás JSON-ja → (adat, nem válaszolt-e)."""
+    res = run(cmd, encoding='utf-8', timeout=SMART_TIMEOUT)
+    if res.returncode == CMD_TIMEOUT_RETURNCODE:
+        return {}, True
+    data = json.loads(res.stdout) if (res.stdout or '').strip() else {}
+    return (data if isinstance(data, dict) else {}), False
+
+
+def _collect_smart_data(run, smartctl_exe, system_disk=None, excluded=None, win_disks=None, report=None):
+    """S.M.A.R.T. adatok smartctl-lel → a riport sorai. Üres lista, ha nincs smartctl vagy nem talált
+    lemezt. `system_disk` megadásakor a futó Windows lemezét kihagyja (a neve az `excluded` listába).
+    `win_disks` (query_windows_disks): az USB-n bedugott lemez nem a gép része, kimarad
+    (`report['external_disks']`), kivéve, ha arról fut a Windows. `report['no_answer']`: a
+    PhysicalDrive-számok, amelyek a lekérdezésre nem válaszoltak."""
+    report = report if report is not None else {}
+    external, no_answer = report.setdefault('external_disks', []), report.setdefault('no_answer', set())
+    rows = []
     if not smartctl_exe:
-        return smart_data
-
-    # Friss letöltés/kicsomagolás után a Windows Defender (felhős ellenőrzés) néha
-    # pár másodpercig blokkolja vagy üresen futtatja az új exe-t, ezért pár próbálkozást
-    # engedünk, mielőtt feladnánk - lassú gépen/neten ez korábban "nem talált semmit" hibát adott.
+        return rows
+    # Friss letöltés után a Defender (felhős ellenőrzés) pár másodpercig blokkolhatja vagy üresen
+    # futtathatja az új exét, ezért három próba.
     devices = []
-    max_scan_attempts = 3
-    for scan_attempt in range(1, max_scan_attempts + 1):
+    for attempt in range(1, 4):
         try:
-            logging.info(f"[REPORT] smartctl --scan futtatása... (próba {scan_attempt}/{max_scan_attempts})")
-            scan_res = run([smartctl_exe, "--scan", "-j"], encoding='utf-8')
-            scan_data = json.loads(scan_res.stdout) if scan_res.stdout.strip() else {}
-            devices = scan_data.get("devices", [])
+            devices = _smartctl_json(run, [smartctl_exe, "--scan", "-j"])[0].get("devices") or []
         except Exception as e:
-            logging.error(f"smartctl scan hiba (próba {scan_attempt}/{max_scan_attempts}): {e}")
-            devices = []
-
+            logging.error(f"[REPORT] smartctl --scan hiba (próba {attempt}/3): {e}")
         if devices:
             break
-        if scan_attempt < max_scan_attempts:
-            logging.warning("[REPORT] smartctl nem talált devices tömböt, újrapróbálás 2s múlva...")
+        if attempt < 3:
+            logging.warning("[REPORT] smartctl nem talált lemezt, újrapróbálás 2 mp múlva...")
             time.sleep(2)
-
     if not devices:
-        logging.warning("[REPORT] smartctl nem talált devices tömböt a kimenetben (több próbálkozás után sem)!")
-        return smart_data
-
-    try:
-        logging.info(f"[REPORT] smartctl talált eszközök száma: {len(devices)}")
-        seen_serials = set()
-        for dev in devices:
-            dev_name = dev.get("name")
-            dev_scan_type = dev.get("type", "")
-            if dev_name:
-                why = is_system_disk(system_disk, dev_name, None)
-                if why:
-                    logging.warning(f"[REPORT] KIHAGYVA a riportból - a futó Windows lemeze ({why}), "
-                                    f"a technikus kérésére (teszt-SSD).")
-                    if excluded is not None:
-                        excluded.append(f"{system_disk.get('model') or dev_name} ({why})")
-                    continue
-                logging.info(f"[REPORT] Adatok lekérése: {dev_name} (type={dev_scan_type or '?'})")
-                info_data = {}
-                for info_attempt in range(1, 3):
-                    info_cmd = [smartctl_exe]
-                    if dev_scan_type:
-                        info_cmd += ["-d", dev_scan_type]
-                    info_cmd += ["-a", dev_name, "-j"]
-                    try:
-                        info_res = run(info_cmd, encoding='utf-8')
-                        info_data = json.loads(info_res.stdout) if info_res.stdout.strip() else {}
-                    except Exception as e:
-                        logging.error(f"smartctl -a hiba ({dev_name}, próba {info_attempt}/2): {e}")
-                        info_data = {}
-                    if info_data:
-                        break
-                    if info_attempt < 2:
-                        time.sleep(2)
-
-                if not info_data.get("model_name") and not info_data.get("user_capacity"):
-                    # 2026-11-13, Dell Latitude 5300: RAID módú (Intel RST) vezérlő mögötti NVMe,
-                    # rc=2, üres JSON -> régen "Ismeretlen Meghajtó ?" sor lett. A Windows-pótlás
-                    # (windows_disk_rows) adja meg helyette a lemezt.
-                    logging.warning(f"[REPORT] smartctl nem tud adatot olvasni: {dev_name} (type={dev_scan_type or '?'}) "
-                                    f"- RAID/RST vezérlő mögött? A Windows lemezadataiból pótoljuk.")
-                    continue
-                serial = info_data.get("serial_number", "")
-                why = is_system_disk(system_disk, None, serial)
-                if why:
-                    model_name = (info_data.get("model_name") or dev_name).strip()
-                    logging.warning(f"[REPORT] KIHAGYVA a riportból - a futó Windows lemeze: {model_name} "
-                                    f"[{dev_name}] ({why}), a technikus kérésére (teszt-SSD).")
-                    if excluded is not None:
-                        excluded.append(f"{model_name} ({why})")
-                    continue
-                if serial and serial in seen_serials:
-                    logging.info(f"[REPORT] Duplikált lemez átugrása (serial: {serial})")
-                    continue
-                if serial:
-                    seen_serials.add(serial)
-
-                model = info_data.get("model_name", "Ismeretlen Meghajtó")
-
-                size_gb = "?"
-                user_cap = info_data.get("user_capacity", {}).get("bytes", 0)
-                if user_cap:
-                    size_gb = f"{round(user_cap / (1024**3), 1)} GB"
-
-                dev_type = info_data.get("device", {}).get("protocol", "Unspecified")
-                rotation = info_data.get("rotation_rate", 0)
-
-                if dev_type.lower() == "nvme":
-                    dev_type_str = "NVMe SSD"
-                elif dev_type.lower() == "ata":
-                    if rotation == 0:
-                        dev_type_str = "SATA SSD"
-                    else:
-                        dev_type_str = f"SATA HDD ({rotation} RPM)"
-                else:
-                    dev_type_str = dev_type.upper()
-
-                hours = _fmt_hours(info_data.get("power_on_time", {}).get("hours"))
-
-                temp = "?"
-                temperature = info_data.get("temperature", {}).get("current")
-                if temperature is not None:
-                    temp = f"{temperature} °C"
-
-                health_txt = "Ismeretlen"
-                health = "-1"
-                perf = "100%"
-
-                if dev_type.lower() == "nvme":
-                    used = info_data.get("nvme_smart_health_information_log", {}).get("percentage_used")
-                    if used is not None:
-                        health_pct = 100 - used
-                        health = f"{health_pct}%"
-                        health_txt = f"{health_pct}%"
-                else:
-                    status = info_data.get("smart_status", {}).get("passed")
-                    if status is True:
-                        health_txt = "100%"
-                        health = "100%"
-                    elif status is False:
-                        health_txt = "Hibás (SMART Fail)"
-                        health = "0%"
-                        perf = "0%"
-
-                    endurance = info_data.get("endurance_used", {}).get("current_percent")
-                    if endurance is not None:
-                        health_pct = 100 - endurance
-                        health = f"{health_pct}%"
-                        health_txt = f"{health_pct}%"
-                    else:
-                        attrs = info_data.get("ata_smart_attributes", {}).get("table", [])
-                        for attr in attrs:
-                            if attr.get("name") == "SSD_Life_Left" or attr.get("id") == 231 or attr.get("name") == "Media_Wearout_Indicator" or attr.get("id") == 233:
-                                val = attr.get("value")
-                                if val is not None:
-                                    health = f"{val}%"
-                                    health_txt = f"{val}%"
-                                    break
-
-                logging.info(f"[REPORT] Lemez: {model} | Méret: {size_gb} | Típus: {dev_type_str} | Health: {health_txt} | Temp: {temp}")
-                smart_data.append({
-                    "Name": model.strip(),
-                    "Size": size_gb,
-                    "Health": health_txt,
-                    "Performance": perf,
-                    "Hours": str(hours),
-                    "Temp": str(temp),
-                    "Type": dev_type_str,
-                    "RawHealth": health.replace('%', '').strip() if health != "-1" else "-1",
-                    "Serial": serial,
-                })
-    except Exception as e:
-        logging.error(f"smartctl futtatási hiba: {e}")
-    return smart_data
+        logging.warning("[REPORT] smartctl három próbára sem talált lemezt.")
+        return rows
+    logging.info(f"[REPORT] smartctl által talált eszközök: {len(devices)}")
+    usb = {_int_or_none(d.get('Number')): str(d.get('Model') or '').strip() for d in win_disks or []
+           if isinstance(d, dict) and str(d.get('Bus') or '').upper() == 'USB' and not d.get('Boot')}
+    seen = set()
+    for dev in devices:
+        name = dev.get("name")
+        if not name:
+            continue
+        try:
+            why = is_system_disk(system_disk, name, None)
+            if why:
+                logging.warning(f"[REPORT] KIHAGYVA a riportból - a futó Windows lemeze ({why}), a technikus kérésére (teszt-SSD).")
+                if excluded is not None:
+                    excluded.append(f"{system_disk.get('model') or name} ({why})")
+                continue
+            number = smartctl_drive_number(name)
+            if number is not None and number in usb:
+                logging.info(f"[REPORT] Kihagyva: {usb[number] or name} [{name}] - USB-n bedugott (külső) lemez")
+                external.append(usb[number] or name)
+                continue
+            cmd = [smartctl_exe] + (["-d", dev["type"]] if dev.get("type") else []) + ["-a", name, "-j"]
+            info = {}
+            for attempt in range(1, 3):
+                try:
+                    info, silent = _smartctl_json(run, cmd)
+                except Exception as e:
+                    info, silent = {}, False
+                    logging.error(f"[REPORT] smartctl -a hiba ({name}, próba {attempt}/2): {e}")
+                if silent:
+                    logging.error(f"[REPORT] {name}: a lemez {SMART_TIMEOUT} mp alatt sem válaszolt a S.M.A.R.T. lekérdezésre.")
+                    no_answer.add(number)
+                if info or silent:
+                    break
+                if attempt < 2:
+                    time.sleep(2)
+            if not info.get("model_name") and not info.get("user_capacity"):
+                # 2026-11-13, Dell Latitude 5300: RAID módú (Intel RST) vezérlő mögötti NVMe, rc=2, üres
+                # JSON. A Windows-pótlás (windows_disk_rows) adja meg helyette a lemezt.
+                logging.warning(f"[REPORT] smartctl nem tud adatot olvasni: {name} (type={dev.get('type') or '?'}) "
+                                f"- RAID/RST vezérlő mögött? A Windows lemezadataiból pótoljuk.")
+                continue
+            serial = info.get("serial_number", "")
+            why = is_system_disk(system_disk, None, serial)
+            if why:
+                model = str(info.get("model_name") or name).strip()
+                logging.warning(f"[REPORT] KIHAGYVA a riportból - a futó Windows lemeze: {model} [{name}] ({why}), "
+                                f"a technikus kérésére (teszt-SSD).")
+                if excluded is not None:
+                    excluded.append(f"{model} ({why})")
+                continue
+            if serial and serial in seen:
+                logging.info(f"[REPORT] Duplikált lemez átugrása (sorozatszám: {serial})")
+                continue
+            seen.add(serial)
+            rows.append(smart_row(info, name))
+        except Exception as e:
+            # Egy lemez hibás adata nem viheti el a többit (a Windows-pótlás ezt is megkapja).
+            logging.error(f"[REPORT] {name}: a S.M.A.R.T. adat nem dolgozható fel: {e}", exc_info=True)
+    return rows
 
 
 def _fmt_hours(power_on):
@@ -400,11 +457,14 @@ def _fmt_hours(power_on):
 # A Windows saját lemezlistája (Storage-modul): a RAID/RST vezérlő mögötti lemezt is látja,
 # amit a smartctl nem. A megbízhatósági számláló (kopás/hő/üzemidő) nem minden vezérlőn van.
 WINDOWS_DISKS_PS = r"""
+$boot = $null
+try { $boot = (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop | Get-Disk -ErrorAction Stop).Number } catch {}
 $out = @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object {
     $rc = $null
     try { $rc = $_ | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
     [PSCustomObject]@{ Number = $_.DeviceId; Model = $_.FriendlyName; Serial = $_.SerialNumber;
         Media = "$($_.MediaType)"; Bus = "$($_.BusType)"; Size = $_.Size; Health = "$($_.HealthStatus)";
+        Boot = ($null -ne $boot -and "$($_.DeviceId)" -eq "$boot");
         Wear = $(if ($rc) { $rc.Wear } else { $null });
         Temp = $(if ($rc) { $rc.Temperature } else { $null });
         Hours = $(if ($rc) { $rc.PowerOnHours } else { $null }) }
@@ -417,7 +477,7 @@ def query_windows_disks(run):
     """A Windows fizikai lemezei (lista), vagy None, ha a lekérdezés elbukott (3. elv)."""
     try:
         res = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_DISKS_PS],
-                  encoding='utf-8')
+                  encoding='utf-8', timeout=90)
         out = (res.stdout or '').strip()
         data = json.loads(out) if out else None
     except Exception as ex:
@@ -431,12 +491,13 @@ def query_windows_disks(run):
     return data
 
 
-def windows_disk_rows(win_disks, smart_data, system_disk=None, excluded=None):
+def windows_disk_rows(win_disks, smart_data, system_disk=None, excluded=None, report=None):
     """A smartctl által NEM lefedett belső lemezek riport-sorai a Windows adataiból.
 
     Kihagyja: a futó Windows lemezét (ha a technikus kérte, `system_disk`), az USB-s lemezeket
-    (pendrive/külső doboz, nem a gép része), és amit a smartctl már leírt (sorozatszám
-    vagy modellnév egyezik)."""
+    (pendrive/külső doboz, nem a gép része; kivéve, ha arról fut a Windows, és a technikus nem kérte a
+    kihagyását), és amit a smartctl már leírt (sorozatszám vagy modellnév egyezik)."""
+    no_answer = (report or {}).get('no_answer') or ()
     rows = []
     have_serial = {_norm_serial(s.get('Serial')) for s in smart_data if _norm_serial(s.get('Serial'))}
     have_model = {str(s.get('Name') or '').strip().lower() for s in smart_data}
@@ -452,7 +513,7 @@ def windows_disk_rows(win_disks, smart_data, system_disk=None, excluded=None):
             if excluded is not None and not excluded:
                 excluded.append(f"{model} (PhysicalDrive{num})")
             continue
-        if bus.upper() == 'USB':
+        if bus.upper() == 'USB' and not d.get('Boot'):
             logging.info(f"[REPORT] Windows-lemez kihagyva: {model} - USB-s (külső) lemez")
             continue
         if (_norm_serial(serial) and _norm_serial(serial) in have_serial) or model.lower() in have_model:
@@ -467,19 +528,27 @@ def windows_disk_rows(win_disks, smart_data, system_disk=None, excluded=None):
             typ = bus or "?"
         wear = _int_or_none(d.get('Wear'))
         health_state = str(d.get('Health') or '').strip()
-        if wear is not None and 0 <= wear <= 100:
-            health_txt, raw = f"{100 - wear}%", str(100 - wear)
+        problems = []
+        # A Windows a 0-s kopást akkor is adja, ha a lemez nem jelent ilyet (HDD-nek nincs is): 0-ból csak
+        # NVMe-n lesz 100%.
+        measured = wear is not None and 0 <= wear <= 100 and media.upper() != 'HDD' and (wear > 0 or typ == 'NVMe SSD')
+        if num is not None and num in no_answer:
+            health_txt, cls = "Nem válaszolt a S.M.A.R.T. lekérdezésre", HEALTH_BAD
+            problems = ['a lemez nem válaszolt a S.M.A.R.T. lekérdezésre - haldokolhat']
         elif health_state.lower() == 'unhealthy':
-            health_txt, raw = "Hibás (Windows)", "0"
+            health_txt, cls, problems = "HIBÁS (Windows)", HEALTH_BAD, ['a Windows szerint hibás']
+        elif health_state.lower() == 'warning':
+            health_txt, cls, problems = "Figyelmeztetés (Windows)", HEALTH_WARN, ['a Windows szerint figyelmet igényel']
+        elif measured:
+            health_txt, cls = f"{100 - wear}%", _life_class(100 - wear)
         elif health_state.lower() == 'healthy':
-            health_txt, raw = "Rendben (Windows)", "-1"
+            health_txt, cls = "Rendben (Windows)", HEALTH_GOOD
         else:
-            health_txt, raw = "Ismeretlen", "-1"
+            health_txt, cls = "Ismeretlen", ''
         temp = _int_or_none(d.get('Temp'))
-        row = {"Name": model, "Size": f"{round(size / (1024**3), 1)} GB" if size else "?",
-               "Health": health_txt, "Performance": "100%" if raw != "0" else "0%",
+        row = {"Name": model, "Size": _gb(size) if size else "?", "Health": health_txt, "Cls": cls, "Problems": problems,
                "Hours": _fmt_hours(_int_or_none(d.get('Hours'))),
-               "Temp": f"{temp} °C" if temp else "?", "Type": typ, "RawHealth": raw, "Serial": serial}
+               "Temp": f"{temp} °C" if temp else "?", "Type": typ, "Serial": serial}
         logging.info(f"[REPORT] Lemez (Windows-adatból, smartctl nem olvasta): {model} | {row['Size']} | "
                      f"{typ} | busz={bus or '?'} | Health: {health_txt} | Temp: {row['Temp']}")
         rows.append(row)
@@ -714,14 +783,78 @@ def pdf_page_count(pdf_path):
     return best or None
 
 
-def generate_system_report(run, smartctl_exe=None, note=None, skip_system_disk=False, report=None):
+# Mit nem adott meg a Windows: a riport ettől még elkészül, de a technikus a lap előtt tudja.
+HW_PARTS = (('CPU', 'processzor'), ('RAM', 'memória-modulok'), ('GPU', 'videókártya'), ('OS', 'operációs rendszer'))
+
+
+def _query_hardware(run, script):
+    """A WMI hardver-szkript kimenete szótárként. Üres vagy csonka válaszra egyszer újrapróbálja, utána
+    érthető hibával áll meg (2026-12-29-ig a `json.loads` nyers angol hibája ment a képernyőre)."""
+    for attempt in range(1, 3):
+        res = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], encoding='utf-8', timeout=180)
+        out = (res.stdout or '').strip()
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict) and (attempt > 1 or all(data.get(k) for k, _n in HW_PARTS)):
+                return data
+            logging.warning(f"[REPORT] Hiányos hardver-adat (próba {attempt}/2): {sorted(data)}")
+        except (ValueError, TypeError) as e:
+            logging.warning(f"[REPORT] A hardver-adatok nem értelmezhetők (próba {attempt}/2, kód: {res.returncode}): {e}; "
+                            f"kimenet: {out[:200]!r}")
+        if attempt < 2:
+            time.sleep(2)
+    raise Exception("A Windows nem adta meg a gép hardver-adatait (WMI). Várj egy percet, és próbáld újra; "
+                    "ha így is ez jön, indítsd újra a gépet.")
+
+
+def machine_title(cs, bb, product=None):
+    """A gép neve a lapra: „HP EliteDesk 800 G2 SFF”, „LENOVO ThinkPad T14 Gen 1 (20Q1S1VF00)”, összerakott
+    gépnél az alaplapé. A Lenovo `Model`-je csak típuskód, a nevét a ComputerSystemProduct adja."""
+    from app import logupload_core, machine_core
+
+    def pick(first, second):
+        for v in (first, second):
+            v = str(v or '').strip()
+            if v.lower() not in ('system manufacturer', 'system product name', 'not applicable') and not machine_core.is_placeholder(v):
+                return v
+        return ''
+    vendor = logupload_core._trim_vendor_suffix(pick(cs.get('Manufacturer'), bb.get('Manufacturer')))
+    model, product = pick(cs.get('Model'), bb.get('Product')), str(product or '').strip()
+    if vendor.lower() == 'lenovo' and model and re.search(r'[A-Za-z]{3,}.*\d', product) and product.lower() != model.lower():
+        model = f'{product} ({model})'
+    if model and vendor and not logupload_core._name_covers_vendor(model, vendor):
+        return f'{vendor} {model}'
+    return model or vendor or 'Ismeretlen gép'
+
+
+def report_path():
+    """A gép riportjának helye (egy gépnévhez egy fájl, az új felülírja a régit)."""
+    return os.path.join(_app_data_dir(), f"Rendszer_Riport_{os.environ.get('COMPUTERNAME', 'PC')}.html")
+
+
+def last_report():
+    """A legutóbb elkészült riport: {'path', 'when', 'model'} vagy None. A gép típusa a fájlból jön: a bolt
+    teszt-SSD-je gépről gépre vándorol, tehát egy régi riport egy MÁSIK gépé is lehet."""
+    path = report_path()
+    try:
+        when = datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M')
+        with open(path, encoding='utf-8', errors='replace') as f:
+            m = re.search(r'Gép típusa: <strong[^>]*>(.*?)</strong>', f.read())
+    except OSError:
+        return None
+    return {'path': path, 'when': when, 'model': html_unescape(m.group(1)).strip() if m else ''}
+
+
+def generate_system_report(run, smartctl_exe=None, note=None, skip_system_disk=False, report=None, cancelled=None):
     """A teljes HTML rendszer-riport generálása. Visszatérés: a mentett fájl útvonala
     (az _app_data_dir()-ben); hibánál kivételt dob.
 
     skip_system_disk: a futó Windows lemezét (a szerviz USB-s teszt-SSD-jét) kihagyja a
     háttértárak közül. Ha a rendszerlemez nem azonosítható, NEM hagy ki semmit - ezt a
     `report` dict 'system_disk_unknown' kulcsa jelzi a hívónak, a kihagyott lemezeket
-    pedig az 'excluded_disks' lista."""
+    pedig az 'excluded_disks' lista. További kulcsok a technikusnak: 'external_disks' (USB-n bedugott,
+    kihagyott lemezek), 'disk_notes' (gondos lemezek), 'missing' (amit a Windows nem adott meg).
+    cancelled: opcionális, True = Mégse: `DownloadCancelled`, és a gép előző riportja érintetlen marad."""
     if report is None:
         report = {}
     report['excluded_disks'] = []
@@ -730,8 +863,12 @@ def generate_system_report(run, smartctl_exe=None, note=None, skip_system_disk=F
     if skip_system_disk:
         system_disk = find_system_disk(run)
         report['system_disk_unknown'] = system_disk is None
-    smart_data = _collect_smart_data(run, smartctl_exe, system_disk, report['excluded_disks'])
-    smart_data += windows_disk_rows(query_windows_disks(run), smart_data, system_disk, report['excluded_disks'])
+    win_disks = query_windows_disks(run)
+    smart_data = _collect_smart_data(run, smartctl_exe, system_disk, report['excluded_disks'], win_disks, report)
+    smart_data += windows_disk_rows(win_disks, smart_data, system_disk, report['excluded_disks'], report)
+    report['disk_notes'] = [f"{r['Name']}: {', '.join(r['Problems'])}" for r in smart_data if r['Problems']]
+    for n in report['disk_notes']:
+        logging.warning(f"[REPORT] Lemez-gond: {n}")
     if system_disk and not report['excluded_disks'] and smartctl_exe:
         logging.warning(f"[REPORT] A rendszerlemez (PhysicalDrive{system_disk['number']}, "
                         f"{system_disk['model']!r}) egyik smartctl-eszközzel sem párosítható - "
@@ -777,7 +914,7 @@ finally {
     if (Test-Path $tempXML) { Remove-Item $tempXML -Force -ErrorAction SilentlyContinue }
 }
 """
-    res_batt = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", batt_script], encoding='utf-8')
+    res_batt = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", batt_script], encoding='utf-8', timeout=90)
     batt_err = res_batt.stderr or ''
     batt_failed = 'BATTERR|' in batt_err or (res_batt.returncode != 0 and not (res_batt.stdout or '').strip())
     if batt_failed:
@@ -800,6 +937,7 @@ finally {
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $data = @{}
 try { $data.CS = Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model | ConvertTo-Json -Compress } catch {}
+try { $data.CSP = Get-CimInstance Win32_ComputerSystemProduct | Select-Object Version | ConvertTo-Json -Compress } catch {}
 try { $data.BB = Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer, Product | ConvertTo-Json -Compress } catch {}
 try { $data.CPU = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | ConvertTo-Json -Compress } catch {}
 try { $data.RAM = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity, Speed, Manufacturer, PartNumber, SMBIOSMemoryType) | ConvertTo-Json -Compress } catch {}
@@ -840,8 +978,10 @@ try {
 try { $data.OS = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, OSArchitecture | ConvertTo-Json -Compress } catch {}
 ConvertTo-Json $data
 """
-    res = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script], encoding='utf-8')
-    raw_data = json.loads(res.stdout.strip())
+    raw_data = _query_hardware(run, ps_script)
+    report['missing'] = [name for key, name in HW_PARTS if not raw_data.get(key)]
+    if report['missing']:
+        logging.warning(f"[REPORT] A Windows nem adta meg: {', '.join(report['missing'])}")
 
     def safe_json(k):
         try:
@@ -858,18 +998,7 @@ ConvertTo-Json $data
 
     cs = safe_json("CS")
     bb = safe_json("BB")
-    man = (cs.get("Manufacturer") or "").strip()
-    mod = (cs.get("Model") or "").strip()
-    oem_junk = {"to be filled by o.e.m.", "default string", "system manufacturer", "system product name", "not applicable", ""}
-    if man.lower() in oem_junk:
-        man = (bb.get("Manufacturer") or "").strip()
-    if mod.lower() in oem_junk:
-        mod = (bb.get("Product") or "").strip()
-    if man.lower() in oem_junk:
-        man = "Ismeretlen gyártó"
-    if mod.lower() in oem_junk:
-        mod = "Ismeretlen modell"
-    pc_model = f"{man} - {mod}"
+    pc_model = machine_title(cs, bb, safe_json("CSP").get("Version"))
 
     cpu = safe_json("CPU")
     if isinstance(cpu, list) and len(cpu) > 0:
@@ -962,13 +1091,7 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
         <div class="section">
             <h2>🧩 Memória (RAM)</h2>"""
 
-    tot_gb = "Ismeretlen"
-    try:
-        tot = json.loads(raw_data.get("RAMTotal", "{}")).get('TotalPhysicalMemory')
-        if tot:
-            tot_gb = f"{round(int(tot)/(1024**3), 1)} GB"
-    except Exception as ex:
-        logging.debug(f"[REPORT] RAM-összeg értelmezési hiba ('Ismeretlen' marad): {ex}")
+    tot_gb = ram_total_text(ram_list, safe_json("RAMTotal").get('TotalPhysicalMemory'))
 
     # A modulok típusa (DDR4/DDR5) és gyártója - a fejlécben csak akkor, ha MINDEN modulra
     # ugyanaz jött ki: egy vegyes gépen a "63.9 GB DDR4, G.Skill" összevonás hazudna.
@@ -987,7 +1110,7 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
         html += "<table><tr><th>Gyártó / Cikkszám</th><th>Kapacitás</th><th>Sebesség</th></tr>"
         for r in ram_list:
             cap = r.get('Capacity')
-            cap_gb = f"{round(int(cap)/(1024**3), 1)} GB" if cap else "?"
+            cap_gb = _gb(cap) if cap else "?"
 
             # A gyártó a Manufacturer mezőből, a JEDEC kódból VAGY a cikkszám prefixéből
             # (sok BIOS szó szerint 'Unknown'-t ír a mezőbe - lásd a ram_vendor mérését).
@@ -1022,7 +1145,7 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
 
     gpu_summary_list = []
     if not gpu_list:
-        html += "<p>Nem található dedikált/integrált videókártya.</p>"
+        html += "<p>Nincs adat a videókártyáról.</p>" if 'videókártya' in report['missing'] else "<p>Nem található videókártya.</p>"
     else:
         gpu_blocks = []
         for gd in gpu_list:
@@ -1053,29 +1176,10 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
     else:
         smart_blocks = []
         for s in smart_data:
-            h = g(s, 'Health', 'Ismeretlen')
-            p = g(s, 'Performance', '100%')
-            h_class = ""
-            p_class = ""
-            raw_h = g(s, 'RawHealth', '-1')
-            try:
-                pct = int(raw_h)
-                if pct > 80:
-                    h_class = "health-Healthy"
-                elif pct > 40:
-                    h_class = "health-Warning"
-                elif pct >= 0:
-                    h_class = "health-Unhealthy"
-
-                if pct >= 0:
-                    p_class = "health-Healthy" if p == "100%" else "health-Warning"
-            except Exception as ex:
-                logging.debug(f"[REPORT] S.M.A.R.T. health-érték értelmezési hiba (szín nélkül jelenik meg): {ex}")
-
-            smart_blocks.append(f"""<div class="item-block"><div class="item-title">{e(g(s, 'Name', 'Ismeretlen'))} <span class="badge">{e(g(s, 'Size'))}</span> <span class="badge">{e(g(s, 'Type'))}</span></div>
+            smart_blocks.append(f"""<div class="item-block"><div class="item-title">{e(s['Name'])} <span class="badge">{e(s['Size'])}</span> <span class="badge">{e(s['Type'])}</span></div>
                 <table>
-                    <tr><th>Kond. / Telj.</th><td><span class="badge {h_class}">❤️ {e(h)}</span> <span class="badge {p_class}">⚡ {e(p)}</span></td></tr>
-                    <tr><th>Üzemidő / Hőm.</th><td>{e(g(s, 'Hours'))} / {e(g(s, 'Temp'))}</td></tr>
+                    <tr><th>Állapot</th><td><span class="badge {s['Cls']}">{'⚠️' if s['Problems'] else '❤️'} {e(s['Health'])}</span></td></tr>
+                    <tr><th>Üzemidő / Hőm.</th><td>{e(s['Hours'])} / {e(s['Temp'])}</td></tr>
                 </table></div>""")
             storage_summary_list.append(f"{g(s, 'Name', 'Ismeretlen')} ({g(s, 'Size', '?')}, {g(s, 'Type', '?')})")
         html += "<br>".join(smart_blocks)
@@ -1083,7 +1187,7 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
     # Gyors összefoglaló doboz - szándékosan sötét/szürke, hogy elüssön a riport
     # világos "papíros" stílusától, mint egy gyors terminál-jellegű kivonat a lap alján.
     summary_rows = [
-        ("🖥️", "Alaplap", pc_model),
+        ("🖥️", "Gép", pc_model),
         ("🧠", "Processzor", g(cpu, 'Name', 'Ismeretlen')),
         ("🎮", "Videokártya", ", ".join(gpu_summary_list) if gpu_summary_list else "Nincs adat"),
         ("🧩", "Memória", f"{ram_head} ({ram_detail})"),
@@ -1213,12 +1317,12 @@ különben a scrollHeight nem számolja, és az egyoldalas mérés ennyivel alul
 </script>
 </body></html>"""
 
-    comp_name = os.environ.get('COMPUTERNAME', 'PC')
-    safe_name = f"Rendszer_Riport_{comp_name}"
-
     # A DriverVarázsló saját adatmappájába mentjük (nem az exe mellé - lásd _app_data_dir).
-    final_path = os.path.join(_app_data_dir(), f"{safe_name}.html")
+    final_path = report_path()
 
+    if cancelled and cancelled():
+        # A megszakítás után a lekérdezések üresen tértek vissza: ez a lap hiányos lenne.
+        raise DownloadCancelled('megszakítva')
     with open(final_path, "w", encoding="utf-8") as f:
         f.write(html)
 

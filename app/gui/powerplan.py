@@ -56,7 +56,7 @@ class GuiPowerPlanMixin:
         # ÉRZÉKELHETŐEN csökken, és a ventilátor is többet szólhat - ha ezt a technikus
         # nem tudja, a következő ügyfél-bejelentés erről fog szólni.
         self.emit('task_progress', {'task': task_id, 'log': '   Laptopnál ez akkumulátoron rövidebb üzemidőt és több ventilátorzajt jelent - cserébe a gép nem lassul vissza.'})
-        self.emit('task_progress', {'task': task_id, 'log': '   Visszaállítás: Gépház > Rendszer > Energiaellátás, vagy rendszergazdaként: powercfg /setactive SCHEME_BALANCED'})
+        self.emit('task_progress', {'task': task_id, 'log': '   Visszaállítás: Gépház > Rendszer > Energiaellátás, vagy a program Operációs rendszer nézetében: „Vissza kiegyensúlyozottra” (powercfg /setactive SCHEME_BALANCED)'})
         if res.get('failed'):
             logging.info(f"[POWER] Teljesítmény-mód ({task_id}): ezen a gépen nem elérhető beállítások: "
                          f"{', '.join(res['failed'])}")
@@ -90,6 +90,29 @@ class GuiPowerPlanMixin:
 
         self._safe_thread('powerplan', worker)
 
+    def apply_balanced_mode(self):
+        """„Vissza kiegyensúlyozottra” (2026-12-29): a teljesítmény mód visszaállítása egy kattintással,
+        a Gépház keresgélése helyett (pl. az ügyfél a ventilátorzaj vagy az akku miatt kéri)."""
+        logging.info("[API] apply_balanced_mode()")
+        if self.target_os_path:
+            self.emit('toast', {'message': '❌ Az energiaséma csak a futó rendszeren állítható (offline módban nem).', 'type': 'error'})
+            return
+
+        def worker():
+            self.emit('task_start', {'task': 'powerplan', 'title': '⚖️ Vissza kiegyensúlyozottra'})
+            res = powerplan_core.restore_balanced_plan(self._run)
+            if res['ok']:
+                status = '✅ Az energiaséma újra a Kiegyensúlyozott.'
+            elif res['missing']:
+                status = '❌ Ezen a gépen nincs Kiegyensúlyozott séma, nem változott semmi.'
+            else:
+                status = '❌ A Windows nem vette át: egy házirend vagy a gyártó energiakezelője tartja a mostani sémát.'
+            self.emit('task_progress', {'task': 'powerplan', 'log': f"Előtte: {res['previous_name']}\n{status}"})
+            self.emit('task_complete', {'task': 'powerplan', 'status': status})
+            self.emit('power_plan_status', self.get_power_plan_status())
+
+        self._safe_thread('powerplan', worker)
+
     def get_power_plan_status(self):
         """Az aktív energiaséma a nézet állapotsorához: név + fajta. A fajtát a GUID-ból
         döntjük el, NEM a névből (a név lokalizált - lásd powerplan_core)."""
@@ -100,6 +123,7 @@ class GuiPowerPlanMixin:
         if not guid:
             return {'name': '', 'kind': 'unknown'}
         kind = {powerplan_core.HIGH_PERFORMANCE_GUID: 'performance',
+                powerplan_core.HIGH_PERFORMANCE_COPY_GUID: 'performance',
                 powerplan_core.ULTIMATE_PERFORMANCE_GUID: 'ultimate',
                 powerplan_core.BALANCED_GUID: 'balanced',
                 powerplan_core.POWER_SAVER_GUID: 'saver'}.get(guid, 'custom')

@@ -1,4 +1,4 @@
-"""Szervíz programok: a telepített állapot felismerése a Program Files mappából
+"""Szervizprogramok: a telepített állapot felismerése a Program Files mappából
 (nyilvántartás nélkül is) és a kijelöltek törlése (mappa + parancsikon, visszaolvasva)."""
 import os
 import shutil
@@ -19,6 +19,9 @@ class F(GuiToolsInstallMixin):
 
     def _tool_install_record_path(self):
         return os.path.join(self.tmp, 'installed_tools.json')
+
+    def _check_cancel(self):
+        return False
 
     vendor = None       # (név, parancs) - a teszt állítja; alapból a mi másolatunk
     stopped = ()

@@ -67,16 +67,29 @@ class GuiWuMixin:
             if pending:
                 lines.append(f"⏳ Újraindításra vár: {pending.get('action', 'WU-művelet')} "
                              f"(bejelentkezés után a program magától befejezi)")
-
+            # A nézet két csempéje + ami azokon felül mondanivaló (2026-12-29: ugyanaz az állapot
+            # háromszor állt a képernyőn).
+            full, none = st['policy_disabled'] and st['search_disabled'], not (st['policy_disabled'] or st['search_disabled'])
+            extra = {'pause': 'Szüneteltetve' if pu else 'Fut',
+                     'pause_sub': f"{pu.replace('-', '.')}-ig nem frissít" if pu else 'a frissítések jöhetnek',
+                     'paused': bool(pu),
+                     'drivers': 'Letiltva' if full else 'Engedélyezve' if none else 'Részben letiltva',
+                     'drivers_sub': ('a WU nem cserél drivert' if full else 'a WU felülírhatja a drivereket' if none
+                                     else drv.split('(', 1)[-1].rstrip(')')),
+                     'drivers_off': bool(full), 'notes': lines[2:]}
+            short = 'LETILTVA' if full else 'engedélyezve' if none else 'részben letiltva'
             if st['service_disabled']:
                 result = {'status': 'Windows Update szolgáltatás LETILTVA (services.msc)', 'color': 'disabled'}
             elif pu:
-                result = {'status': f'SZÜNETELTETVE {pu}-ig · Driverek: {"LETILTVA" if st["policy_disabled"] else "engedélyezve"}',
+                result = {'status': f'SZÜNETELTETVE {pu}-ig · Driverek: {short}',
                           'color': 'warning'}
             else:
                 color = 'disabled' if st['policy_disabled'] else 'enabled'
-                result = {'status': f'Fut · Driver-frissítés: {"LETILTVA" if st["policy_disabled"] else "engedélyezve"}',
+                result = {'status': f'Fut · Driver-frissítés: {short}',
                           'color': color}
+            if st['service_disabled']:
+                extra.update(pause='Letiltva', pause_sub='a szolgáltatás ki van kapcsolva (services.msc)')
+            result.update(extra)
             result['lines'] = lines
             # A CLI régi kulcsa.
             result['pause_status'] = lines[0]
@@ -113,8 +126,8 @@ class GuiWuMixin:
             log(text)
             rep = wusettings_core.repair_wu(self._run, log, full_reset=full_reset)
             if after_fn:
-                carry = after_fn(log)
-                rep = dict(rep, carry=carry, problems=list(rep['problems']) + carry)
+                extra = after_fn(log)
+                rep = dict(rep, carry=list(rep.get('carry') or []) + extra, problems=list(rep['problems']) + extra)
             self._wu_conclude(task, title, rep, finishing=False)
         self._safe_thread(task, worker)
 
@@ -149,6 +162,16 @@ class GuiWuMixin:
                 status = f"⚠️ A beállítás életben ({state_txt}), de: {'; '.join(rep['problems'])}"
             else:
                 status = f'✅ Kész · {state_txt}'
+            # Egy korábban elhalasztott újraindítás még hátravan: a befejezése a MOSTANI kérést
+            # tartsa fenn, ne az akkorit írja vissza (2026-12-29).
+            if not finishing and wusettings_core.load_pending():
+                try:
+                    wusettings_core.save_pending(title, desired, carry=rep.get('carry'),
+                                                 catroot2=rep.get('catroot2_failed'))
+                    status += ' · a korábban elhalasztott újraindítás még hátravan'
+                except Exception as e:
+                    logging.error(f"[WU] A várakozó kérés nem frissíthető, törlöm: {e}", exc_info=True)
+                    self._wu_drop_pending('nem frissíthető')
             log(status)
             self.emit('task_complete', {'task': task, 'status': status})
             return
@@ -156,7 +179,7 @@ class GuiWuMixin:
         for r in reasons:
             log(f'🔁 Újraindítás kell: {r}')
         try:
-            wusettings_core.save_pending(title, desired, carry=rep.get('carry'))
+            wusettings_core.save_pending(title, desired, carry=rep.get('carry'), catroot2=rep.get('catroot2_failed'))
             registered = self._wu_register_finish()
         except Exception as e:
             logging.error(f"[WU] A befejezés nem ütemezhető: {e}", exc_info=True)
@@ -214,6 +237,17 @@ class GuiWuMixin:
                    f'Unregister-ScheduledTask -TaskName "{WU_FINISH_TASK}" -Confirm:$false -ErrorAction SilentlyContinue'],
                   ok_codes=(0, 1))
 
+    def _wu_drop_pending(self, why):
+        """A befejezésre váró WU-művelet eldobása. A fix indulásakor kötelező: a lánc maga állítja be
+        a WU-t, a két bejelentkezéskori feladat pedig egyszerre indulna, és amelyik előbb megnyílik, az
+        a másikat „már fut” ablakkal megállítja - a lánc is megállhatna (2026-12-29)."""
+        p = wusettings_core.load_pending()
+        if not p:
+            return
+        logging.warning(f"[WU_PENDING] A várakozó WU-művelet eldobva ({why}): {p}")
+        self._wu_unregister_finish()
+        wusettings_core.clear_pending()
+
     def _resume_wu_trash_delete(self):
         """Indításkor (GUI és CLI): a félbehagyott háttér-törlés folytatása. Soha nem dob."""
         if self.target_os_path:
@@ -250,7 +284,7 @@ class GuiWuMixin:
             self.emit('task_progress', {'task': task, 'log': 'A kért beállítás ellenőrzése...', 'indeterminate': True})
             if not wusettings_core.reassert_pending(self._run, pending, log):
                 log('⚠️ A kért beállítás nem írható vissza (lásd a naplót).')
-            rep = wusettings_core.repair_wu(self._run, log)
+            rep = wusettings_core.repair_wu(self._run, log, catroot2=bool(pending.get('catroot2')))
             carry = [f'újraindítás előtt: {c}' for c in pending.get('carry') or []]
             for c in carry:
                 log(f'⚠️ {c[0].upper() + c[1:]}')

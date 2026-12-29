@@ -258,12 +258,14 @@ OSPP_DIRS = (
 WINDOWS_STATUS_PS = (
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
     "$o = [ordered]@{}; "
-    "try { $s = Get-CimInstance SoftwareLicensingService; "
+    "try { $s = Get-CimInstance SoftwareLicensingService -ErrorAction Stop; "
     "  $o.OemKey = $s.OA3xOriginalProductKey; $o.KmsHost = $s.KeyManagementServiceMachine; "
     "  $o.KmsPort = $s.KeyManagementServicePort } catch {}; "
     # Csak a TELEPÍTETT Windows-termék érdekel: PartialProductKey nem null.
     f"try {{ $p = Get-CimInstance SoftwareLicensingProduct -Filter \"ApplicationId='{WINDOWS_APP_ID}' "
-    "AND PartialProductKey IS NOT NULL\" | Select-Object -First 1; "
+    # A kiegészítő licenc (pl. ESU) ugyanezzel az ApplicationId-vel jön, az nem a Windows licence.
+    "AND PartialProductKey IS NOT NULL\" -ErrorAction Stop | Where-Object { -not $_.LicenseIsAddon } | "
+    "Select-Object -First 1; $o.Queried = 1; "
     "  if ($p) { $o.Name = $p.Name; $o.Description = $p.Description; $o.Status = $p.LicenseStatus; "
     "    $o.StatusReason = $p.LicenseStatusReason; $o.PartialKey = $p.PartialProductKey; "
     "    $o.GraceMinutes = $p.GracePeriodRemaining; $o.ProductKeyChannel = $p.ProductKeyChannel; "
@@ -301,7 +303,9 @@ def collect_windows_activation(run):
         code = int(info.get('Status'))
     except (TypeError, ValueError):
         code = -1
-    text, color = LICENSE_STATUS.get(code, ('Ismeretlen állapot', 'unknown'))
+    text, color = LICENSE_STATUS.get(code, ('Nem olvasható', 'unknown'))
+    if code == -1 and info.get('Queried'):
+        text, color = 'Nincs aktiválva (nincs telepített termékkulcs)', 'error'
 
     channel = str(info.get('ProductKeyChannel') or '').strip()
     channel_text = ''
@@ -334,6 +338,8 @@ def collect_windows_activation(run):
         # A gyári (OEM) kulcs a UEFI MSDM táblájából. Újratelepítés után ez az, ami
         # miatt a gép magától aktiválódik - ha nem tette, ezzel kézzel megoldható.
         'oem_key': str(info.get('OemKey') or '').strip(),
+        # False = a lekérdezés nem válaszolt, tehát NEM tudjuk, van-e gyári kulcs (nem „nincs”).
+        'oem_known': 'OemKey' in info,
         'channel': channel,
         'channel_text': channel_text,
         'kms_host': str(info.get('KmsMachine') or info.get('KmsHost') or '').strip(),
@@ -347,7 +353,7 @@ def collect_windows_activation(run):
     logging.info(f"[WINACT] Windows: '{out['edition']}' | állapot={code} "
                  f"({out['status_detail']}) | csatorna='{channel}' | "
                  f"részkulcs={out['partial_key'] or '-'} | "
-                 f"OEM-kulcs a BIOS-ban: {'IGEN' if out['oem_key'] else 'nincs'} | "
+                 f"OEM-kulcs a BIOS-ban: {'IGEN' if out['oem_key'] else 'nincs' if out['oem_known'] else 'NEM OLVASHATÓ'} | "
                  f"KMS-host='{out['kms_host'] or '-'}'")
     return out
 
@@ -544,7 +550,7 @@ def collect_office_activation(run):
     A WMI-t használjuk, nem az ospp.vbs kimenetét - ugyanaz az érv, mint a Windowsnál:
     az ospp szövege lokalizált. Az ospp.vbs helyét viszont visszaadjuk, mert az az
     eszköz, amivel a technikus kézzel tud beavatkozni."""
-    out = {'products': [], 'ospp': find_ospp(run)}
+    out = {'products': [], 'ospp': find_ospp(run), 'error': ''}
     data = None
     try:
         res = run(["powershell", "-NoProfile", "-Command", OFFICE_WMI_PS],
@@ -552,8 +558,11 @@ def collect_office_activation(run):
         raw = (getattr(res, 'stdout', '') or '').strip()
         if raw:
             data = json.loads(raw)
+        elif getattr(res, 'returncode', 0) != 0:
+            raise RuntimeError(f"a lekérdezés nem válaszolt (kód {res.returncode})")
     except Exception as e:
         logging.warning(f"[WINACT] Az Office-állapot lekérdezése sikertelen: {e}")
+        out['error'] = str(e)
         return out
 
     if isinstance(data, dict):
@@ -1213,9 +1222,8 @@ def _close_gethelp_window(run_fn):
     logging.info(f"[OFFICEDEL] GetHelp-ablak: kód={r.returncode}, {((r.stdout or '').strip() or 'nem volt ilyen')[:300]}")
 
 
-def _uninstall_office(run_fn, say, progress, installed, names, before):
-    """Az 1-2. lépés: a Microsoft eltávolítója (ismételve, amíg fogy), utána a Windows saját
-    eltávolítója a maradékra. Visszatérés: a Microsoft eszközének utolsó kódja."""
+def _download_gethelp(run_fn, say, progress):
+    """A Microsoft eltávolítójának letöltése és kibontása. Visszatérés: a GetHelpCmd.exe útja."""
     root = os.path.join(_app_data_dir(), 'gethelpcmd')
     zip_path = os.path.join(_app_data_dir(), 'gethelpcmd.zip')
     logging.warning(f"[OFFICEDEL] A régi kibontás törlése, ha van: {root}")
@@ -1231,7 +1239,37 @@ def _uninstall_office(run_fn, say, progress, installed, names, before):
                 if f.lower() == 'gethelpcmd.exe'), None)
     if not exe:
         raise RuntimeError(f'A letöltött csomagban nincs GetHelpCmd.exe ({root}).')
+    return exe
 
+
+def _uninstall_office(run_fn, say, progress, installed, names, before):
+    """Az 1-2. lépés: a Microsoft eltávolítója (ismételve, amíg fogy), utána a Windows saját
+    eltávolítója a maradékra. Ha a Microsoft eszköze nem tölthető le (nincs net, megváltozott a link),
+    a 2. lépés attól még elvégzi a munkát (2026-12-29-ig az egész eltávolítás hibával megállt).
+    Visszatérés: a Microsoft eszközének utolsó kódja."""
+    try:
+        code = _run_gethelp(run_fn, say, _download_gethelp(run_fn, say, progress), names, before)
+    except Exception as e:
+        logging.warning(f"[OFFICEDEL] A Microsoft eltávolítója kimarad: {e}", exc_info=True)
+        say(f'⚠️ A Microsoft eltávolítója most nem használható ({e}) - a Windows saját eltávolítója jön.')
+        code = 0
+
+    left = installed()
+    if left:
+        say(f'🔁 2/3: még fent van {len(left)} Office-tétel - a Windows saját eltávolítója, egyenként...')
+        for name, cmd in left:
+            if name not in names():
+                logging.info(f"[OFFICEDEL] {name}: már lekerült (egy korábbi tétel vitte)")
+                continue
+            say(f'   🗑️ {name}')
+            logging.warning(f"[OFFICEDEL] ELTÁVOLÍTÁS: {name} | {cmd}")
+            r = run_fn(cmd, timeout=NATIVE_UNINSTALL_TIMEOUT, ok_codes=(0, 1605, 1641, 3010))
+            logging.info(f"[OFFICEDEL] {name}: kód={r.returncode}")
+    return code
+
+
+def _run_gethelp(run_fn, say, exe, names, before):
+    """Az 1. lépés: a Microsoft eltávolítója, amíg fogy az Office. Visszatérés: az utolsó kódja."""
     # Kapcsoló nélkül egy futás a talált verziót viszi (több verziónál a Learn szerint 08-cal
     # kiszállhat): újrafuttatjuk, amíg fogy az Office, legfeljebb GETHELP_MAX_RUNS-szor.
     import time
@@ -1280,16 +1318,4 @@ def _uninstall_office(run_fn, say, progress, installed, names, before):
         if len(now) >= len(remaining):
             break  # nem haladt: a többi a tartalék körre marad
         remaining = now
-
-    left = installed()
-    if left:
-        say(f'🔁 2/3: még fent van {len(left)} Office-tétel - a Windows saját eltávolítója, egyenként...')
-        for name, cmd in left:
-            if name not in names():
-                logging.info(f"[OFFICEDEL] {name}: már lekerült (egy korábbi tétel vitte)")
-                continue
-            say(f'   🗑️ {name}')
-            logging.warning(f"[OFFICEDEL] ELTÁVOLÍTÁS: {name} | {cmd}")
-            r = run_fn(cmd, timeout=NATIVE_UNINSTALL_TIMEOUT, ok_codes=(0, 1605, 1641, 3010))
-            logging.info(f"[OFFICEDEL] {name}: kód={r.returncode}")
     return code

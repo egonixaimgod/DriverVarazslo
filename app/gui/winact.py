@@ -64,6 +64,13 @@ class GuiWinActMixin:
         if win.get('oem_key'):
             return {'source': 'oem', 'key': win['oem_key'], 'kms': '', 'ready': True,
                     'text': 'A gépbe égetett GYÁRI kulccsal aktivál (KMS-kiszolgáló nem kell).'}
+        if not win.get('oem_known', True):
+            # A gyári kulcs mindig nyer; amíg nem tudjuk, van-e, más kulcs nem mehet fel (2026-12-29).
+            return {'source': 'unknown', 'key': '', 'kms': '', 'ready': False,
+                    'status': '❌ A gép licenc-adatai nem olvashatók',
+                    'text': ('A Windows licenc-szolgáltatása nem válaszolt, így nem tudni, van-e gyári kulcs a '
+                             'BIOS-ban. Addig nem teszünk fel másikat. Kérdezd le újra az állapotot; ha így '
+                             'marad, indítsd újra a gépet.')}
         if not kms:
             return {'source': 'gvlk', 'key': win.get('gvlk', ''), 'kms': '', 'ready': False,
                     'text': ('Ezen a gépen NINCS gyári kulcs, KMS-kiszolgáló pedig nincs beállítva - '
@@ -110,7 +117,7 @@ class GuiWinActMixin:
                     # Nem kezdünk bele: a GVLK felrakása KMS nélkül csak elrontaná a
                     # jelenlegi állapotot, aktiválni pedig úgysem tudna.
                     self.emit('task_progress', {'task': task, 'log': '❌ ' + plan['text']})
-                    self.emit('task_complete', {'task': task, 'status': '❌ Nincs beállítva KMS-kiszolgáló'})
+                    self.emit('task_complete', {'task': task, 'status': plan.get('status') or '❌ Nincs beállítva KMS-kiszolgáló'})
                     return
                 else:
                     self.emit('task_progress', {'task': task, 'log':
@@ -339,6 +346,7 @@ class GuiWinActMixin:
                 logging.error(f"[OFFICEDEL] Az Office eltávolítása hibára futott: {e}", exc_info=True)
                 log(f'❌ Hiba: {e}')
                 self.emit('task_complete', {'task': task, 'status': '❌ Hiba'})
+            self.emit('activation_status', self.get_activation_status())
 
         self._safe_thread('officedel', worker)
 

@@ -8,31 +8,14 @@ import logging
 import socket
 import shutil
 import tempfile
-from app.common import _ps_quote
-from app.common import CMD_TIMEOUT_RETURNCODE
 from app import report_core
+from app import storeprint_core as core
 # === /AUTO-IMPORTS ===
 
 
-# Microstore bolti hálózati nyomtató - "1 kattintás" nyomtatás a Rendszer Riporthoz
-# (print_via_store_printer). SUMATRA_PDF_FILENAMES a stresstools.zip-ben keresett néma
-# (dialógus nélküli) PDF-nyomtató segédprogram, HP_DRIVER_INF_FILENAMES a szintén a
-# ZIP-be csomagolt HP LaserJet 1320 PCL6 driver (pnputil /export-driver-rel exporttal
-# kinyerve egy már működő gépről) INF fájlja - mindkettő ugyanabból a ZIP-ből, mint a
-# stabilitás-teszt eszközök, hogy ne kelljen külön letöltési URL egy-egy apró fájlért.
-STORE_PRINTER_IP = "192.168.35.12"
-STORE_PRINTER_PORT_NAME = "IP_192.168.35.12"
-STORE_PRINTER_NAME = "Microstore Bolti Nyomtató"
-# STORE_PRINTER_REFERENCE_NAME csak ott segít, ahol ÉPPEN ez a nyomtató már fel van véve
-# - lásd _resolve_store_printer_driver. Terepen bizonyítva (egy random gépen tesztelve):
-# sem ez a nyomtató, sem a hozzá tartozó driver NEM garantált egyetlen más gépen sem, és
-# az `Add-PrinterDriver -Name` MAGÁBAN NEM tölt le semmit a Windows Update-ről (az
-# interaktív "Nyomtató hozzáadása" varázsló automatikus driver-felismerése egy MÁSIK,
-# PowerShell-ből el nem érhető mechanizmust használ) - csak akkor sikerül, ha a driver
-# MÁR a driver store-ban van. Emiatt a becsomagolt INF-et `pnputil /add-driver`-rel kell
-# előbb odastageelni, utána sikerül csak az Add-PrinterDriver/Add-Printer.
-STORE_PRINTER_REFERENCE_NAME = "BOLT hp LaserJet 1320 PCL 6"
-STORE_PRINTER_HP_DRIVER_NAME = "hp LaserJet 1320 PCL 6"
+# "1 kattintás" nyomtatás a Rendszer Riporthoz. A nyomtató felvétele, levétele és a sor figyelése:
+# app/storeprint_core.py (ott vannak a nevek és az IP is). A SumatraPDF (néma PDF-nyomtató) és a HP LaserJet
+# 1320 PCL6 driver a programkönyvtár két kis csomagja (`sumatrapdf`, `hpdriver`; app/toollib_core.py).
 SUMATRA_PDF_FILENAMES = ['sumatrapdf.exe']
 HP_DRIVER_INF_FILENAMES = ['hpc1320u.inf']
 
@@ -40,153 +23,49 @@ HP_DRIVER_INF_FILENAMES = ['hpc1320u.inf']
 class GuiStorePrintMixin:
     """Bolti nyomtató: a Rendszer Riport 1 kattintásos nyomtatása a Microstore hálózati nyomtatójára. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
-    def _cleanup_store_printer(self, printer_name, staged_driver_published_name):
-        """Eltávolítja a bolti nyomtatót (és ha mi stageeltük, a drivert is) erről a
-        gépről, miután a nyomtatás megtörtént - ez a program tipikusan idegen (ügyfél-)
-        gépeken fut szervizelés közben, nem szabad rajta hagyni a bolti nyomtatót/drivert.
-        Csak print_via_store_printer hívja, és csak akkor, ha MI adtuk hozzá ezt a
-        nyomtatót ebben a futásban (we_added_printer) - a bolt saját, állandó gépén már
-        eleve meglévő nyomtatóhoz ez sosem nyúl. Előbb megvárja, amíg a nyomtatási sor
-        kiürül (a SumatraPDF `-exit-on-print`-je csak a nyomtatás API-hívás visszatéréséig
-        vár, nem addig, amíg a spooler ténylegesen elküldi a bájtokat a hálózati
-        nyomtatónak - ha a nyomtatót a job ténylegesen elküldése előtt távolítanánk el, a
-        nyomtatás félbeszakadhatna)."""
-        self.emit('task_progress', {'task': 'store_print', 'log': '🧹 Nyomtatási sor ürülésére várakozás...'})
-        wait_ps = (
-            f"$deadline = (Get-Date).AddSeconds(60); "
-            f"while ((Get-Date) -lt $deadline) {{ "
-            f"$jobs = Get-PrintJob -PrinterName '{_ps_quote(printer_name)}' -ErrorAction SilentlyContinue; "
-            f"if (-not $jobs) {{ break }}; Start-Sleep -Milliseconds 500 }}"
-        )
-        self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', wait_ps], timeout=70)
-
-        self.emit('task_progress', {'task': 'store_print', 'log': '🧹 Bolti nyomtató eltávolítása erről a gépről...'})
-        remove_ps = (
-            f"Remove-Printer -Name '{_ps_quote(printer_name)}' -ErrorAction SilentlyContinue; "
-            f"Remove-PrinterPort -Name '{_ps_quote(STORE_PRINTER_PORT_NAME)}' -ErrorAction SilentlyContinue"
-        )
-        if staged_driver_published_name:
-            remove_ps += f"; Remove-PrinterDriver -Name '{_ps_quote(STORE_PRINTER_HP_DRIVER_NAME)}' -ErrorAction SilentlyContinue"
-        self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', remove_ps], timeout=60)
-
-        # A Remove-PrinterDriver csak a nyomtatási alrendszerből veszi ki a drivert - az
-        # INF-csomag maga még ott marad a driver store-ban, amíg pnputil /delete-driver
-        # ki nem törli onnan is. Csak akkor tesszük, ha MI stageeltük (staged_driver_
-        # published_name) - egy máshonnan (pl. Windows Update-ről korábban) már megvolt
-        # driver csomagját nem töröljük, azt nem mi hoztuk létre.
-        if staged_driver_published_name:
-            self._run(['pnputil', '/delete-driver', staged_driver_published_name, '/uninstall', '/force'], timeout=60, ok_codes=(0, 3010))
-
-        self.emit('task_progress', {'task': 'store_print', 'log': '✅ Bolti nyomtató eltávolítva erről a gépről.'})
+    def _store_print_log(self, msg, **extra):
+        self.emit('task_progress', dict({'task': 'store_print', 'log': msg}, **extra))
 
     def _find_hp_driver_inf(self, stress_dir):
-        """Megkeresi a becsomagolt HP LaserJet 1320 driver INF fájlját (HPDriver mappa a
-        stresstools.zip-ben, egy már működő gépről `pnputil /export-driver` exporttal
-        kinyerve) - _resolve_store_printer_driver ezzel stageeli a drivert a driver
-        store-ba `pnputil /add-driver`-rel, mielőtt Add-PrinterDriver hivatkozna rá."""
+        """A HP LaserJet 1320 driver INF-je a kicsomagolt `hpdriver` csomagban (egy működő gépről
+        `pnputil /export-driver`-rel kimentve)."""
         for root, dirs, files in os.walk(stress_dir):
             for file in files:
                 if file.lower() in HP_DRIVER_INF_FILENAMES:
                     return os.path.join(root, file)
         return None
 
-    def _resolve_store_printer_driver(self):
-        """Eldönti, melyik drivert használja a bolti nyomtató felvételéhez, ha az még nincs
-        felvéve. Terepen bizonyított tapasztalat (két különböző random gépen tesztelve):
-        NEM garantált, hogy a HP LaserJet 1320 drivere - vagy akár maga a referenciaként
-        vett nyomtató - jelen van bármelyik gépen, ahol ez a funkció fut, ÉS az
-        `Add-PrinterDriver -Name` ÖNMAGÁBAN NEM tölt le semmit a Windows Update-ről (ezt
-        elsőre feltételeztük, de éles hiba - "The specified driver does not exist in the
-        driver store" - bizonyította a tévedést: az interaktív "Nyomtató hozzáadása"
-        varázsló automatikus driver-felismerése egy MÁS, PowerShell-ből el nem érhető
-        mechanizmust használ). Emiatt egyre általánosabb, egyre kevésbé kényelmes (de még
-        mindig működő) lehetőségeket próbálunk sorban:
-          1) ha VÉLETLENÜL már fel van véve egy nyomtató ezzel a referencia névvel ezen a
-             gépen, az ő drivere (legjobb eset - pontosan ez a modell, semmi extra munka)
-          2) a stresstools.zip-be csomagolt HP driver (HPDriver mappa) `pnputil
-             /add-driver ... /install`-lal a driver store-ba stageelve, majd
-             Add-PrinterDriver-rel regisztrálva - ez internet nélkül, BÁRMELYIK gépen
-             működik, mert nem külső forrásra (Windows Update), hanem a saját
-             becsomagolt fájljainkra támaszkodik
-        Ha egyik sem sikerül (a ZIP-ben sincs meg az INF, vagy a pnputil stageelés
-        elhasal), Exception-t dob - ez esetben a nyomtatót egyszer manuálisan, kézzel kell
-        hozzáadni ezen a gépen.
-
-        Visszatérési érték: (driver_name, staged_published_name). staged_published_name
-        None, ha a driver már eleve megvolt (1. eset) - ilyenkor a hívó (print_via_
-        store_printer) NEM törölheti a drivert nyomtatás után, hiszen az nem általunk lett
-        stageelve, más (pl. a referencia nyomtató) is használhatja. Ha viszont mi
-        stageeltük most (2. eset), a "oemXX.inf" publikált nevet adjuk vissza, hogy a hívó
-        ezzel pontosan visszatudja vonni (`pnputil /delete-driver`) - lásd a "ne maradjon
-        rajta az ügyfél gépén a mi driverünk" elvárást a print_via_store_printer végén."""
-        # Időkorlát: ez is a nyomtatósoron megy keresztül, tehát ugyanúgy elakadhat, mint a
-        # nyomtató-lista lekérdezése (lásd ott a részletes indoklást).
-        ref_ps = f"(Get-Printer -Name '{_ps_quote(STORE_PRINTER_REFERENCE_NAME)}' -ErrorAction Stop).DriverName"
-        logging.info(f"[STOREPRINT] 3/6 - referencia-nyomtató drivere: '{STORE_PRINTER_REFERENCE_NAME}' (max 60s)...")
-        t0 = time.monotonic()
-        res = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ref_ps],
-                        encoding='utf-8', timeout=60)
-        if getattr(res, 'returncode', 0) == CMD_TIMEOUT_RETURNCODE:
-            logging.warning("[STOREPRINT] A referencia-nyomtató lekérdezése IDŐTÚLLÉPÉSSEL zárult (60s) - "
-                            "a becsomagolt HP driverrel folytatjuk.")
-        driver_name = (res.stdout or '').strip() if res else ''
-        logging.info(f"[STOREPRINT] 3/6 kész ({time.monotonic() - t0:.1f}s): "
-                     f"{'driver=' + driver_name if driver_name else 'nincs referencia-nyomtató ezen a gépen'}")
-        if driver_name:
-            self.emit('task_progress', {'task': 'store_print', 'log': f'✅ Meglévő HP driver újrahasznosítva: {driver_name}'})
-            return driver_name, None
-
-        # ITT IS ~621 MB LEHET: a becsomagolt HP driver a stresstools.zip-ben van. Haladás
-        # nélkül ez a lépés is néma percekben telik - lásd a 4) lépés indoklását.
-        self.emit('task_progress', {'task': 'store_print', 'log': '📦 HP driver keresése a becsomagolt fájlok között (szükség esetén letöltés)...'})
-        logging.info("[STOREPRINT] 4/6 - stresstools ellenőrzése/letöltése (HP driver miatt)...")
-        t0 = time.monotonic()
-        stress_dir = self._download_stresstools(
-            progress=self._report_progress_cb('store_print')
-            if hasattr(self, '_report_progress_cb') else None, keys=['hpdriver'])
-        logging.info(f"[STOREPRINT] 4/6 kész: mappa={stress_dir!r} ({time.monotonic() - t0:.1f}s)")
-        inf_path = self._find_hp_driver_inf(stress_dir) if stress_dir else None
+    def _resolve_store_printer_driver(self, state, ours):
+        """Melyik driverrel vegyük fel a bolti nyomtatót. Terepen, két gépen bizonyítva: az
+        `Add-PrinterDriver -Name` magában NEM tölt le semmit a Windows Update-ről ("The specified driver does
+        not exist in the driver store"), ezért:
+          1) ha a referencia-nyomtató fel van véve, az ő drivere;
+          2) ha a HP-driver már regisztrálva van, az;
+          3) különben a becsomagolt HP-csomag a driver-tárba (`core.stage_driver`), majd regisztrálás -
+             internet nélkül is megy.
+        Amit közben mi tettünk fel, az az `ours`-ba kerül, és a végén lekerül."""
+        if state and (state['ref'] or state['driver']):
+            name = state['ref'] or core.STORE_PRINTER_HP_DRIVER_NAME
+            self._store_print_log(f'✅ A driver már a gépen van: {name}')
+            return name
+        self._store_print_log('📦 HP nyomtató-driver előkészítése (szükség esetén letöltés, 14 MB)...')
+        folder = self._download_stresstools(progress=self._store_print_dl(), keys=['hpdriver'], cancelled=self._check_cancel)
+        if self._check_cancel():
+            return ''
+        inf_path = self._find_hp_driver_inf(folder) if folder else None
         logging.info(f"[STOREPRINT] Becsomagolt HP driver INF: {inf_path or 'NEM TALÁLHATÓ'}")
         if not inf_path:
-            raise Exception(
-                f"Nincs meg a becsomagolt HP LaserJet 1320 driver (HPDriver mappa) a "
-                f"stresstools.zip-ben, és ezen a gépen sincs máshonnan telepítve. Egyszer, "
-                f"ezen a gépen, kézzel kell hozzáadni a nyomtatót (Nyomtatók és szkennerek "
-                f"-> Nyomtató hozzáadása -> IP-cím: {STORE_PRINTER_IP}) - utána a program "
-                f"már felismeri és újra tudja használni."
-            )
+            raise Exception("A HP nyomtató-driver csomagja nem tölthető le. Ellenőrizd az internetet, és próbáld újra; vagy vedd "
+                            f"fel kézzel a nyomtatót (Nyomtatók és szkennerek, IP-cím: {core.STORE_PRINTER_IP}), azt a program már használja.")
+        self._store_print_log('⬇️ HP driver telepítése...')
+        core.stage_driver(self._run, inf_path, ours)
+        core.register_driver(self._run, state, ours)
+        self._store_print_log(f'✅ HP driver telepítve: {core.STORE_PRINTER_HP_DRIVER_NAME}')
+        return core.STORE_PRINTER_HP_DRIVER_NAME
 
-        self.emit('task_progress', {'task': 'store_print', 'log': '⬇️ HP driver telepítése a driver store-ba (pnputil)...'})
-        logging.info(f"[STOREPRINT] HP driver stageelése: {inf_path}")
-        stage_res = self._run(['pnputil', '/add-driver', inf_path, '/install'], timeout=120)
-        # A pnputil kilépési kódja NEM megbízható sikerjelzés: élesben tesztelve, ha a
-        # driver már staged, "Driver package added successfully. (Already exists in the
-        # system)" szöveggel tér vissza, miközben a kilépési kódja 5 (nem 0!) - a szöveges
-        # kimenetet kell nézni, nem a returncode-ot.
-        stage_out = (stage_res.stdout or '') if stage_res else ''
-        if not stage_res or 'successfully' not in stage_out.lower():
-            err_detail = (stage_res.stderr or stage_res.stdout or 'ismeretlen hiba') if stage_res else 'ismeretlen hiba'
-            raise Exception(f"A HP driver telepítése (pnputil /add-driver) sikertelen: {err_detail}")
-
-        # A "Published Name:  oemXX.inf" sor kell ahhoz, hogy a hívó nyomtatás után
-        # pontosan EZT a stageelt csomagot tudja visszavonni (pnputil /delete-driver) -
-        # az oemXX szám gépenként/futásonként más lehet, nem lehet előre feltételezni.
-        published_match = re.search(r'Published Name\s*:\s*(oem\d+\.inf)', stage_out, re.IGNORECASE)
-        staged_published_name = published_match.group(1) if published_match else None
-
-        install_ps = f"Add-PrinterDriver -Name '{_ps_quote(STORE_PRINTER_HP_DRIVER_NAME)}' -ErrorAction Stop"
-        ires = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', install_ps], encoding='utf-8', timeout=60)
-        if ires and ires.returncode == 0:
-            self.emit('task_progress', {'task': 'store_print', 'log': f'✅ HP driver telepítve: {STORE_PRINTER_HP_DRIVER_NAME}'})
-            return STORE_PRINTER_HP_DRIVER_NAME, staged_published_name
-
-        err_detail = (ires.stderr or ires.stdout or 'ismeretlen hiba') if ires else 'ismeretlen hiba'
-        raise Exception(
-            f"A HP driver a pnputil stageelés után sem regisztrálható nyomtató-driverként: "
-            f"{err_detail}\nEgyszer, ezen a gépen, kézzel kell hozzáadni a nyomtatót "
-            f"(Nyomtatók és szkennerek -> Nyomtató hozzáadása -> IP-cím: {STORE_PRINTER_IP}) "
-            f"- utána a program már felismeri és újra tudja használni."
-        )
+    def _store_print_dl(self):
+        """A csomagletöltés haladása a folyamatablakba (nélküle a letöltés fagyásnak látszik)."""
+        return self._report_progress_cb('store_print') if hasattr(self, '_report_progress_cb') else None
 
     def _find_msedge_exe(self):
         """Megkeresi a telepített Edge böngészőt (msedge.exe) - a riport HTML->PDF
@@ -397,10 +276,7 @@ class GuiStorePrintMixin:
                     logging.warning(f"[STOREPRINT] A rejtett PDF-ablak bezárása sikertelen: {e}")
 
     def _find_sumatra_exe(self, stress_dir):
-        """Megkeresi a SumatraPDF.exe-t a stresstools.zip kicsomagolt mappájában - a néma
-        (dialógus nélküli) PDF-nyomtatáshoz kell (print_via_store_printer). Ugyanabba a
-        ZIP-be kerül, mint a stabilitás-teszt eszközök, hogy ne kelljen külön letöltési
-        logika/URL egy apró segédprogramért."""
+        """A SumatraPDF.exe a kicsomagolt `sumatrapdf` csomagban (néma, dialógus nélküli PDF-nyomtatás)."""
         for root, dirs, files in os.walk(stress_dir):
             for file in files:
                 if file.lower() in SUMATRA_PDF_FILENAMES:
@@ -484,198 +360,119 @@ class GuiStorePrintMixin:
                 except OSError as e:
                     logging.warning(f"[STOREPRINT] Az ideiglenes riport-másolat nem törölhető ({fit_copy}): {e}")
 
-    def print_via_store_printer(self):
-        """A legutóbb generált Rendszer Riport kinyomtatása a Microstore bolti hálózati
-        nyomtatójára, egyetlen kattintással. Ha a nyomtató még nincs felvéve a Windows
-        nyomtatói közé, felveszi - a driver kiválasztását lásd _resolve_store_printer_driver
-        (terepen bizonyítva: NEM garantált, hogy a HP LaserJet 1320 drivere - vagy akár
-        maga a referencia nyomtató - jelen van azon a gépen, ahol ez fut, ezért ott több,
-        egyre általánosabb lehetőséget próbálunk sorban, nem csak egyet). A nyomtatás maga
-        headless Edge-dzsel PDF-be alakítja a riportot (ugyanaz a motor, ami a report
-        egy-oldalas zoom-alapú tördelését is renderelte - a nyomtatott PDF pontosan azt
-        adja, amit böngészőben látni), majd a SumatraPDF-fel (stresstools.zip) néma
-        nyomtatással a nyomtatóra küldi."""
-        logging.info("[API] print_via_store_printer()")
+    def print_via_store_printer(self, last=False):
+        """A Rendszer Riport kinyomtatása a bolt hálózati nyomtatójára egy kattintással. Alapból az ebben a
+        futásban készült riport; `last=True`: a lemezen lévő legutóbbi (a felület kiírja, melyik gépé).
+        Ha a nyomtató nincs felvéve, felvesszük, és a végén MINDENT leveszünk, amit mi tettünk fel - egy
+        elbukott lépés után is."""
+        logging.info(f"[API] print_via_store_printer(last={last})")
         report_path = self._last_report_path
+        if last and not (report_path and os.path.exists(report_path)):
+            report_path = (report_core.last_report() or {}).get('path')
         if not report_path or not os.path.exists(report_path):
-            self.emit('toast', {'message': '⚠️ Nincs elérhető generált riport - előbb generáld le a Rendszer Riportot!', 'type': 'warning'})
+            self.emit('toast', {'message': '⚠️ Nincs kész riport - előbb készítsd el a Rendszer Riportot!', 'type': 'warning'})
             return
 
         def worker():
             self.emit('task_start', {'task': 'store_print', 'title': 'Nyomtatás a Bolti Nyomtatóra'})
-            self.emit('task_progress', {'task': 'store_print', 'log': f'📡 Nyomtató keresése a hálózaton ({STORE_PRINTER_IP})...', 'indeterminate': True})
-
-            # 1) Elérhető-e egyáltalán a nyomtató a hálózaton? A nyers nyomtatási (JetDirect,
-            # 9100/tcp) porthoz csatlakozunk - ez megbízhatóbb jel, mint egy ICMP ping, mert
-            # sok nyomtató blokkolja/nem válaszol pingre, de a nyomtatási portot figyeli.
-            reachable = False
-            logging.info(f"[STOREPRINT] 1/6 - elérhetőség vizsgálata: TCP {STORE_PRINTER_IP}:9100 (3s)...")
-            t0 = time.monotonic()
+            ours = core.load_added()
             try:
-                with socket.create_connection((STORE_PRINTER_IP, 9100), timeout=3):
-                    reachable = True
-            except OSError as e:
-                reachable = False
-                logging.warning(f"[STOREPRINT] A nyomtató nem válaszol a 9100-as porton: {e}")
-            logging.info(f"[STOREPRINT] 1/6 kész: elérhető={reachable} ({time.monotonic() - t0:.1f}s)")
-            if not reachable:
-                raise Exception(f"A bolti nyomtató ({STORE_PRINTER_IP}) nem érhető el a hálózaton - lehet, hogy nem a bolt hálózatán vagy, vagy a nyomtató ki van kapcsolva.")
-
-            # 1/b) HTML -> PDF a nyomtató felvétele ELŐTT (2026-11-28): ha ez bukik, ne
-            # menjen el 2 perc a nyomtató felvételére és levételére (terep, Build 441).
-            pdf_path = os.path.splitext(report_path)[0] + '_print.pdf'
-            pages = self._report_pdf_one_page(report_path, pdf_path)
-            if pages is None:
-                logging.warning("[STOREPRINT] A riport PDF oldalszáma nem állapítható meg - nyomtatás ellenőrzés nélkül.")
-
-            # 2) Már fel van-e véve Windows nyomtatóként ehhez az IP-hez?
-            find_ps = (
-                f"$port = Get-PrinterPort | Where-Object {{ $_.PrinterHostAddress -eq '{STORE_PRINTER_IP}' }} | Select-Object -First 1; "
-                "if ($port) { $p = Get-Printer | Where-Object { $_.PortName -eq $port.Name } | Select-Object -First 1; if ($p) { Write-Output $p.Name } }"
-            )
-            # IDŐKORLÁT KELL: a `Get-Printer` a nyomtatósorra (spooler) támaszkodik, és ha az
-            # elakadt vagy egy másik hálózati nyomtató nem válaszol, PERCEKIG lóghat.
-            # Timeout nélkül ilyenkor a képernyőn örökké a "Nyomtató keresése a hálózaton"
-            # felirat áll - terepen pontosan ezt jelentették ("5 perce megy a csúszka").
-            # A _run az időtúllépést CMD_TIMEOUT_RETURNCODE-dal adja vissza, nem dob.
-            self.emit('task_progress', {'task': 'store_print', 'log': '🔎 Windows nyomtatók átvizsgálása (van-e már felvéve ehhez az IP-hez)...'})
-            logging.info("[STOREPRINT] 2/6 - meglévő Windows-nyomtató keresése ehhez az IP-hez (max 60s)...")
-            t0 = time.monotonic()
-            res = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', find_ps],
-                            encoding='utf-8', timeout=60)
-            if getattr(res, 'returncode', 0) == CMD_TIMEOUT_RETURNCODE:
-                # Nem végzetes: ilyenkor úgy megyünk tovább, mintha nem lenne felvéve -
-                # de KI KELL MONDANI, mert innentől mi vesszük fel a nyomtatót.
-                logging.warning("[STOREPRINT] A nyomtató-lista lekérdezése IDŐTÚLLÉPÉSSEL zárult (60s) - "
-                                "valószínűleg akadozik a nyomtatósor (spooler). Úgy folytatjuk, mintha "
-                                "nem lenne felvéve.")
-                self.emit('task_progress', {'task': 'store_print', 'log': '⚠️ A Windows nyomtató-listája nem válaszolt 60 mp alatt (akadozó nyomtatósor) - felvesszük a nyomtatót magunk.'})
-            existing_name = (res.stdout or '').strip() if res else ''
-            logging.info(f"[STOREPRINT] 2/6 kész ({time.monotonic() - t0:.1f}s): "
-                         f"{'megvan: ' + existing_name if existing_name else 'nincs felvéve ehhez az IP-hez'}")
-
-            # we_added_printer/staged_driver_published_name: mit hoztunk létre MI EBBEN a
-            # futásban, hogy a végén pontosan azt (és csakis azt) takarítsuk el - lásd a
-            # "ne maradjon rajta az ügyfél gépén a bolti nyomtató/driver" elvárást lentebb.
-            # Ha a nyomtató már eleve ott volt (pl. a bolt saját, állandó gépén), ahhoz
-            # NEM nyúlunk hozzá utólag sem.
-            we_added_printer = False
-            staged_driver_published_name = None
-            printer_name = existing_name or None
-
-            # A takarítást (5. lépés) `finally`-ben végezzük, NEM csak a sikeres út végén -
-            # terepen bizonyítva: ha a nyomtató/driver hozzáadása után VALAMI MÁS lépés
-            # (pl. a PDF-generálás) hasal el, az a régi kód mellett félig hozzáadott
-            # állapotban hagyta a gépet (nyomtató+port megvan, de a program hibával leáll)
-            # - ez nemcsak az "ügyfél gépén ne maradjon nyoma" elvárást sérti, hanem egy
-            # következő próbálkozást is elront (lásd: "Add-PrinterPort: The specified port
-            # already exists" - a leftover port miatt). A `finally` biztosítja, hogy amit MI
-            # adtunk hozzá, az sikeres ÉS sikertelen kilépéskor is eltakarodjon.
-            try:
-                if existing_name:
-                    self.emit('task_progress', {'task': 'store_print', 'log': f'✅ A nyomtató már fel van véve: {printer_name}'})
-                else:
-                    self.emit('task_progress', {'task': 'store_print', 'log': '➕ A nyomtató még nincs felvéve - driver előkészítése...'})
-                    driver_name, staged_driver_published_name = self._resolve_store_printer_driver()
-
-                    # A porthoz ÉS a nyomtató nevéhez is külön, idempotens ellenőrzés kell:
-                    # terepen bizonyítva, hogy a port és a nyomtató objektum egymástól
-                    # függetlenül is szinkronon kívülre kerülhet (egy korábbi, félbeszakadt
-                    # próbálkozásból a port megmaradt, miközben a nyomtató objektum már nem
-                    # volt megtalálható a fenti existing_name lekérdezéssel) - egy sima,
-                    # feltétel nélküli `Add-PrinterPort`/`Add-Printer -ErrorAction Stop`
-                    # ilyenkor rögtön elhasalna ("already exists"), mielőtt egyáltalán
-                    # esélyt kapna az egyébként ártalmatlan újrahasznosításra.
-                    add_ps = (
-                        f"if (-not (Get-PrinterPort -Name '{_ps_quote(STORE_PRINTER_PORT_NAME)}' -ErrorAction SilentlyContinue)) "
-                        f"{{ Add-PrinterPort -Name '{_ps_quote(STORE_PRINTER_PORT_NAME)}' -PrinterHostAddress '{STORE_PRINTER_IP}' -ErrorAction Stop }}; "
-                        f"if (-not (Get-Printer -Name '{_ps_quote(STORE_PRINTER_NAME)}' -ErrorAction SilentlyContinue)) "
-                        f"{{ Add-Printer -Name '{_ps_quote(STORE_PRINTER_NAME)}' -DriverName '{_ps_quote(driver_name)}' -PortName '{_ps_quote(STORE_PRINTER_PORT_NAME)}' -ErrorAction Stop }}"
-                    )
-                    # Időkorlát: az `Add-PrinterPort`/`Add-Printer` is a nyomtatósoron megy
-                    # keresztül, és egy nem válaszoló hálózati porton percekig lóghat.
-                    logging.info(f"[STOREPRINT] 6/6 - nyomtató felvétele: név='{STORE_PRINTER_NAME}', "
-                                 f"port={STORE_PRINTER_PORT_NAME} -> {STORE_PRINTER_IP}, driver='{driver_name}' (max 120s)...")
-                    t0 = time.monotonic()
-                    ares = self._run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', add_ps],
-                                     encoding='utf-8', timeout=120)
-                    rc = getattr(ares, 'returncode', None)
-                    logging.info(f"[STOREPRINT] 6/6 kész ({time.monotonic() - t0:.1f}s): rc={rc}")
-                    if rc == CMD_TIMEOUT_RETURNCODE:
-                        raise Exception("A nyomtató felvétele 2 perc alatt sem fejeződött be (akadozó nyomtatósor). "
-                                        "Indítsd újra a Nyomtatásisor-kezelő (Spooler) szolgáltatást, majd próbáld újra.")
-                    if not ares or rc != 0:
-                        err_detail = (ares.stderr or ares.stdout or 'ismeretlen hiba') if ares else 'ismeretlen hiba'
-                        logging.error(f"[STOREPRINT] A nyomtató felvétele NEM sikerült (rc={rc}): {err_detail[:400]}")
-                        raise Exception(f"Nem sikerült felvenni a nyomtatót: {err_detail}")
-                    printer_name = STORE_PRINTER_NAME
-                    we_added_printer = True
-                    self.emit('task_progress', {'task': 'store_print', 'log': f'✅ Nyomtató felvéve: {printer_name}'})
-
-                # 4) PDF -> néma nyomtatás a bolti nyomtatóra.
-                # A SumatraPDF a stresstools.zip-ben van, amit itt SZÜKSÉG ESETÉN LETÖLTÜNK -
-                # ~621 MB. Egy frissen újratelepített gépen ez mindig hiányzik, és a letöltés
-                # korábban NÉMÁN futott: a képernyőn a "Nyomtatás küldése..." felirat állt
-                # percekig, a technikus pedig joggal hitte, hogy a program lefagyott
-                # (terepen két gépen pontosan ezt jelentették). Ezért haladás-visszajelzés.
-                self.emit('task_progress', {'task': 'store_print', 'log': '📤 Nyomtatási eszköz (SumatraPDF) ellenőrzése...'})
-                logging.info("[STOREPRINT] 5/6 - stresstools ellenőrzése/letöltése (SumatraPDF miatt)...")
-                t0 = time.monotonic()
-                stress_dir = self._download_stresstools(
-                    progress=self._report_progress_cb('store_print')
-                    if hasattr(self, '_report_progress_cb') else None, keys=['sumatrapdf'])
-                logging.info(f"[STOREPRINT] 5/6 kész: mappa={stress_dir!r} ({time.monotonic() - t0:.1f}s)")
-                sumatra = self._find_sumatra_exe(stress_dir) if stress_dir else None
-                logging.info(f"[STOREPRINT] SumatraPDF: {sumatra or 'NEM TALÁLHATÓ'}")
-                if not sumatra:
-                    raise Exception("A SumatraPDF nem található (a stresstools.zip-ben kell lennie) - néma nyomtatás nem lehetséges.")
-
-                # A NYOMTATÓ NEVÉT ELLENŐRIZZÜK, MIELŐTT ODAADJUK A SUMATRÁNAK.
-                # Terepen bizonyítva (2026-08-07): a PowerShell OEM-kódlapos kimenete miatt
-                # a név 'Microstore Bolti Nyomtat�'-ként érkezett vissza, a SumatraPDF
-                # ezzel nem talált nyomtatót, 1-es kóddal kilépett - a program viszont
-                # "✅ Kinyomtatva"-t jelentett, és a technikus csak a nyomtatónál vette észre,
-                # hogy nem jött ki papír. A kódolást a _run azóta kikényszeríti
-                # (common.ps_force_utf8), ez a nadrágszíj öv mellé: ha egy nevet valaha
-                # mégis sérülten kapnánk, LÁTHATÓ hiba legyen, ne néma nem-nyomtatás.
-                if '�' in (printer_name or ''):
-                    raise Exception(
-                        f"A nyomtató neve sérülten érkezett a rendszerből ({printer_name!r}) - "
-                        f"így nem lehet rá nyomtatni. Ez program-hiba, kérlek küldd el a debug logot.")
-
-                res_print = self._run([sumatra, '-print-to', printer_name, '-silent',
-                                       '-exit-on-print', pdf_path], timeout=60)
-                # A SUMATRA VISSZATÉRÉSI KÓDJÁT KÖTELEZŐ NÉZNI: 0 = elküldve a sorba,
-                # bármi más = nem nyomtatott (leggyakrabban "nincs ilyen nevű nyomtató").
-                # Enélkül a lépés MINDIG sikert jelentett, akkor is, amikor egy lapot sem
-                # nyomtatott - ez a projekt legrosszabb hibaosztálya (néma hamis siker).
-                if not res_print or res_print.returncode != 0:
-                    rc = res_print.returncode if res_print else 'nincs eredmény'
-                    detail = ((res_print.stderr or res_print.stdout or '') if res_print else '').strip()
-                    logging.error(f"[STOREPRINT] A SumatraPDF nem nyomtatott (kód={rc}): {detail[:600]}")
-                    self._log_available_printers()
-                    raise Exception(
-                        f"A nyomtatási parancs hibával tért vissza (SumatraPDF kód: {rc}) - "
-                        f"a nyomtató valószínűleg nem érhető el ezen a néven: '{printer_name}'. "
-                        f"A PDF itt maradt, kézzel is kinyomtatható: {pdf_path}")
-                logging.info(f"[STOREPRINT] A nyomtatási feladat elküldve a sorba: {printer_name}")
-                try: os.remove(pdf_path)
-                except Exception as e: logging.debug(f"[STOREPRINT] Ideiglenes PDF törlése sikertelen: {e}")
-
-                self.emit('task_progress', {'task': 'store_print', 'log': f'✅ Kinyomtatva: {printer_name}'})
-                self.emit('task_complete', {'task': 'store_print', 'status': f'✅ Riport kinyomtatva a bolti nyomtatóra ({printer_name})!'})
+                status = self._store_print_sync(report_path, ours)
             finally:
-                # 5) Takarítás: az ügyfél gépén ne maradjon rajta a mi bolti nyomtatónk/
-                # driverünk - csak azt távolítjuk el, amit MI adtunk hozzá ebben a futásban
-                # (we_added_printer/staged_driver_published_name), a bolt saját, állandó
-                # gépén már eleve ott lévő nyomtatóhoz/driverhez nem nyúlunk. Egy esetleges
-                # takarítási hiba nem írja felül/nyeli el a fenti try-ban ténylegesen
-                # történteket (sikert vagy hibát) - csak figyelmeztetésként logolva.
-                if we_added_printer:
+                # Takarítás sikeres és bukott kilépéskor is; a hibája nem írja felül a nyomtatás eredményét.
+                if any(ours.values()):
+                    self._store_print_log('🧹 A bolti nyomtató levétele erről a gépről...')
                     try:
-                        self._cleanup_store_printer(printer_name, staged_driver_published_name)
-                    except Exception as cleanup_err:
-                        logging.warning(f"[STORE_PRINT] Takarítási hiba: {cleanup_err}")
-                        self.emit('task_progress', {'task': 'store_print', 'log': f'⚠️ A bolti nyomtató eltávolítása ezen a gépen nem sikerült: {cleanup_err}'})
+                        left = core.cleanup(self._run, ours)
+                        self._store_print_log('⚠️ A takarítás után bent maradt: ' + ', '.join(left) + '. A következő bolti nyomtatás újra megpróbálja levenni.'
+                                              if left else '✅ A bolti nyomtató levéve erről a gépről.')
+                    except Exception as e:
+                        logging.error(f"[STOREPRINT] Takarítási hiba: {e}", exc_info=True)
+                        self._store_print_log(f'⚠️ A bolti nyomtató levétele nem sikerült: {e}. A következő bolti nyomtatás újra megpróbálja.')
+            self.emit('task_complete', {'task': 'store_print', 'status': status})
 
         self._safe_thread('store_print', worker)
+
+    def _store_print_sync(self, report_path, ours):
+        """A nyomtatás a takarítás nélkül. Visszatérés: a záró sor; bukásnál kivétel."""
+        stopped = '⚠️ Megszakítva - a riport nem nyomtatódott ki.'
+        self._store_print_log(f'📡 Nyomtató keresése a hálózaton ({core.STORE_PRINTER_IP})...', indeterminate=True)
+        # A nyers nyomtatási porthoz (JetDirect, 9100/tcp) csatlakozunk: sok nyomtató a pingre nem válaszol.
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection((core.STORE_PRINTER_IP, 9100), timeout=3):
+                logging.info(f"[STOREPRINT] A nyomtató elérhető ({time.monotonic() - t0:.1f}s)")
+        except OSError as e:
+            logging.warning(f"[STOREPRINT] A nyomtató nem válaszol a 9100-as porton ({time.monotonic() - t0:.1f}s): {e}")
+            raise Exception(f"A bolti nyomtató ({core.STORE_PRINTER_IP}) nem érhető el a hálózaton - nem a bolt hálózatán vagy, "
+                            "vagy a nyomtató ki van kapcsolva.")
+
+        # HTML -> PDF a nyomtató felvétele ELŐTT (2026-11-28): ha ez bukik, ne menjen el 2 perc a nyomtató
+        # felvételére és levételére (terep, Build 441).
+        pdf_path = os.path.splitext(report_path)[0] + '_print.pdf'
+        if self._report_pdf_one_page(report_path, pdf_path) is None:
+            logging.warning("[STOREPRINT] A riport PDF oldalszáma nem állapítható meg - nyomtatás ellenőrzés nélkül.")
+        if self._check_cancel():
+            return stopped
+
+        self._store_print_log('🔎 A Windows nyomtatóinak átnézése...')
+        state = core.read_state(self._run)
+        if state is None:
+            self._store_print_log('⚠️ A Windows nyomtató-listája nem válaszolt (akadozó nyomtatósor) - felvesszük a nyomtatót magunk.')
+        if state and state['by_ip']:
+            printer = state['by_ip']
+            self._store_print_log(f'✅ A nyomtató már fel van véve: {printer}')
+        else:
+            self._store_print_log('➕ A nyomtató még nincs felvéve - driver előkészítése...')
+            driver_name = '' if self._check_cancel() else self._resolve_store_printer_driver(state, ours)
+            if self._check_cancel():
+                return stopped
+            printer = core.STORE_PRINTER_NAME
+            logging.info(f"[STOREPRINT] Nyomtató felvétele: '{printer}', {core.STORE_PRINTER_PORT_NAME} -> "
+                         f"{core.STORE_PRINTER_IP}, driver='{driver_name}'")
+            core.add_printer(self._run, driver_name, state, ours)
+            self._store_print_log(f'✅ Nyomtató felvéve: {printer}')
+
+        self._store_print_log('📤 Nyomtatási eszköz (SumatraPDF) előkészítése (szükség esetén letöltés, 10 MB)...')
+        folder = self._download_stresstools(progress=self._store_print_dl(), keys=['sumatrapdf'], cancelled=self._check_cancel)
+        if self._check_cancel():
+            return stopped
+        sumatra = self._find_sumatra_exe(folder) if folder else None
+        logging.info(f"[STOREPRINT] SumatraPDF: {sumatra or 'NEM TALÁLHATÓ'}")
+        if not sumatra:
+            raise Exception(f"A SumatraPDF csomagja nem tölthető le (ellenőrizd az internetet). A PDF kézzel is kinyomtatható: {pdf_path}")
+        # Terepen (2026-08-07) az OEM-kódlap miatt a név 'Microstore Bolti Nyomtat\ufffd' lett, a SumatraPDF nem
+        # talált nyomtatót, a program mégis „Kinyomtatva”-t írt. Sérült névre nem nyomtatunk.
+        if '\ufffd' in printer:
+            raise Exception(f"A nyomtató neve sérülten érkezett a rendszerből ({printer!r}) - így nem lehet rá nyomtatni. "
+                            "Ez program-hiba, kérlek küldd el a debug logot.")
+        if self._check_cancel():
+            return stopped
+
+        known = core.job_ids(self._run, printer)
+        res = self._run([sumatra, '-print-to', printer, '-silent', '-exit-on-print', pdf_path], timeout=60)
+        # A Sumatra kódja csak annyit mond, hogy a feladat a sorba került-e (0); hogy ki is jött, azt a sor mondja meg.
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or '').strip()
+            logging.error(f"[STOREPRINT] A SumatraPDF nem nyomtatott (kód={res.returncode}): {detail[:600]}")
+            self._log_available_printers()
+            raise Exception(f"A nyomtatási parancs hibával tért vissza (SumatraPDF kód: {res.returncode}) - a nyomtató valószínűleg nem "
+                            f"érhető el ezen a néven: '{printer}'. A PDF itt maradt, kézzel is kinyomtatható: {pdf_path}")
+        self._store_print_log('🖨️ A lap a nyomtatási sorba került, várom, hogy kijöjjön...')
+        mine = ours['printer']
+        what, why = core.watch_job(self._run, printer, known, core.WATCH_SEC if mine else core.WATCH_SEC_OWN,
+                                   self._store_print_log, self._check_cancel)
+        logging.info(f"[STOREPRINT] A nyomtatás eredménye: {what} {why} (nyomtató: {printer}, a miénk: {mine})")
+        if what in ('stuck', 'cancelled') and mine:
+            # A nyomtatót levesszük a gépről, a feladat vele együtt törlődik.
+            reason = 'megszakítottad' if what == 'cancelled' else f"a nyomtató {why or 'nem vette át a lapot'}"
+            raise Exception(f"A riport NEM nyomtatódott ki: {reason}. A PDF itt maradt, kézzel is kinyomtatható: {pdf_path}")
+        try:
+            os.remove(pdf_path)
+        except OSError as e:
+            logging.debug(f"[STOREPRINT] Ideiglenes PDF törlése sikertelen: {e}")
+        if what == 'printed':
+            return f'✅ Riport kinyomtatva a bolti nyomtatóra ({printer})!'
+        if what == 'unknown':
+            return f'⚠️ A riport a nyomtatási sorba került ({printer}), de a sor nem kérdezhető le - nézd meg a nyomtatónál, hogy kijött-e.'
+        return f"⚠️ A riport a nyomtatási sorban áll ({printer}): a nyomtató {why or 'még nem vette át'}. Ha rendbe teszed, magától kijön."

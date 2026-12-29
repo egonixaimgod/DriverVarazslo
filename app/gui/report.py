@@ -5,11 +5,8 @@ NAPLÓZÁS (2026-08-26, explicit user decision: "naplózzon mindent"): ez a néz
 EGYETLEN sort írt a naplóba a belépéskor, aztán semmit a sikerig/hibáig. Terepen két gépen
 "lefagyott" - és a logból nem lehetett megmondani, HOL, mert nem volt mit megmondani.
 
-A fagyás oka pedig itt van, a második sorban: a S.M.A.R.T. adatokhoz a `smartctl` kell, az
-pedig a stresstools.zip-ben van - amit a program SZÜKSÉG ESETÉN LETÖLT. Az a csomag
-~621 MB, és egy frissen újratelepített gépen SOHA nincs meg. Vagyis a "Riport generálása"
-gomb megnyomása után a program percekig tölt, miközben a felületen csak annyi látszik,
-hogy a gomb felirata "⏳ Adatok letapogatása..." - ez pontosan úgy néz ki, mint egy fagyás.
+A fagyás oka: a S.M.A.R.T. adatokhoz a `smartctl` kell, amit a program SZÜKSÉG ESETÉN LETÖLT (akkor egy
+621 MB-os közös csomagban volt, 2026-10-30 óta saját, pár MB-os csomag).
 
 Ezért minden fázis naplózódik ÉS a felületre is kimegy, a letöltés pedig MB-os haladást
 mutat. A visszatérési érték alakja változatlan ({'success','path'}), hogy a ui.html
@@ -21,6 +18,7 @@ import time
 import logging
 import traceback
 from app import dlprogress_core, report_core
+from app.common import DownloadCancelled
 # === /AUTO-IMPORTS ===
 
 
@@ -48,6 +46,10 @@ class GuiReportMixin:
         return {'system_disk_usb': bool(usb), 'system_disk_known': usb is not None,
                 'model': (disk or {}).get('model') or '', 'bus': (disk or {}).get('bus') or ''}
 
+    def get_last_report(self):
+        """A kezdőlap „legutóbbi riport” sora: {'path','when','model'} vagy None."""
+        return report_core.last_report()
+
     def generate_system_report(self, note=None, skip_system_disk=False):
         """Rendszer Riport generálása. Visszatérés: {'success': True, 'path': <html>}.
 
@@ -55,8 +57,23 @@ class GuiReportMixin:
         fázist naplóz és a felületre is kiír - lásd a modul fejlécét.
 
         skip_system_disk: a futó Windows lemeze (a szerviz USB-s teszt-SSD-je) nem kerül
-        a riport háttértárai közé (2026-09-24, explicit user decision)."""
+        a riport háttértárai közé (2026-09-24, explicit user decision).
+
+        A „Folyamat Leállítása” gomb (2026-12-29-ig itt hatástalan volt) a letöltést azonnal, a gyűjtést
+        a következő lekérdezésnél állítja meg: {'success': False, 'cancelled': True}, riport nem marad."""
         task = 'report'
+        self._cancel_flag = False    # nem `_safe_thread`-en fut: egy korábbi feladat megszakítása maradhatott benne
+
+        def cancelled():
+            logging.info("[REPORT] Megszakítva - nem készült riport.")
+            self.emit('task_complete', {'task': task, 'status': '⚠️ Megszakítva, nem készült riport.'})
+            return {'success': False, 'cancelled': True}
+
+        def run(cmd, **k):
+            if self._check_cancel():
+                raise DownloadCancelled('megszakítva')
+            return self._run(cmd, **k)
+
         skip_system_disk = bool(skip_system_disk)
         logging.info(f"[REPORT] === Rendszer Riport generálás INDUL (megjegyzés: "
                      f"{'igen' if note else 'nem'}, rendszerlemez kihagyása: "
@@ -64,13 +81,15 @@ class GuiReportMixin:
         t_all = time.monotonic()
         self.emit('task_start', {'task': task, 'title': 'Rendszer Riport készítése'})
         try:
-            # 1) S.M.A.R.T. eszköz (smartctl) - ehhez kell a stresstools csomag.
+            # 1) S.M.A.R.T. eszköz (smartctl)
             self.emit('task_progress', {'task': task, 'log': '🔧 Diagnosztikai eszközök ellenőrzése (S.M.A.R.T. olvasáshoz)...', 'indeterminate': True})
-            logging.info("[REPORT] 1/4 - stresstools csomag ellenőrzése/letöltése (smartctl miatt)...")
+            logging.info("[REPORT] 1/4 - a smartctl csomag ellenőrzése/letöltése...")
             t0 = time.monotonic()
-            stress_dir = self._download_stresstools(progress=self._report_progress_cb(task), keys=['smartctl'])
-            logging.info(f"[REPORT] 1/4 kész: stresstools mappa={stress_dir!r} ({time.monotonic() - t0:.1f}s)")
+            stress_dir = self._download_stresstools(progress=self._report_progress_cb(task), keys=['smartctl'], cancelled=self._check_cancel)
+            logging.info(f"[REPORT] 1/4 kész: csomag-mappa={stress_dir!r} ({time.monotonic() - t0:.1f}s)")
 
+            if self._check_cancel():
+                return cancelled()
             t0 = time.monotonic()
             smartctl_exe = report_core.find_smartctl(stress_dir)
             if smartctl_exe:
@@ -89,10 +108,17 @@ class GuiReportMixin:
             logging.info("[REPORT] 3/4 - adatgyűjtés + HTML-generálás indul...")
             t0 = time.monotonic()
             info = {}
-            final_path = report_core.generate_system_report(self._run, smartctl_exe, note,
-                                                            skip_system_disk=skip_system_disk, report=info)
+            final_path = report_core.generate_system_report(run, smartctl_exe, note,
+                                                            skip_system_disk=skip_system_disk, report=info,
+                                                            cancelled=self._check_cancel)
             gen_s = time.monotonic() - t0
-            # Ami az akkuról nem mérhető, azt a technikus a lap előtt itt is lássa
+            # Ami gond vagy hiányzik, azt a technikus a lap előtt itt is lássa
+            for n in info.get('disk_notes') or []:
+                self.emit('task_progress', {'task': task, 'log': f'💾⚠️ Lemez: {n}'})
+            for n in info.get('missing') or []:
+                self.emit('task_progress', {'task': task, 'log': f'⚠️ A Windows nem adta meg: {n} - a lapon „Ismeretlen” áll. Készítsd el újra a riportot.'})
+            for n in info.get('external_disks') or []:
+                self.emit('task_progress', {'task': task, 'log': f'🔌 USB-n bedugott lemez, nem kerül a lapra: {n}'})
             for n in info.get('battery_notes') or []:
                 self.emit('task_progress', {'task': task, 'log': f'🔋⚠️ Akku: {n}'})
             if skip_system_disk:
@@ -118,6 +144,8 @@ class GuiReportMixin:
             self.emit('task_progress', {'task': task, 'log': f'✅ Riport elkészült: {final_path}'})
             self.emit('task_complete', {'task': task, 'status': '✅ Riport elkészült'})
             return {'success': True, 'path': final_path}
+        except DownloadCancelled:
+            return cancelled()
         except Exception as e:
             logging.error(f"[REPORT] HIBA a riport generálásánál ({time.monotonic() - t_all:.1f}s után): {e}")
             logging.error(traceback.format_exc())

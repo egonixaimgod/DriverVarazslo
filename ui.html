@@ -298,20 +298,83 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
   letter-spacing:1.5px;color:#eaffe7;background:rgba(0,0,0,0.28);padding:3px 10px;border-radius:6px;
   user-select:all;word-break:break-all}
 .winact-oem-sub{font-size:12px;color:var(--text2);line-height:1.55}
-.os-act-grid .btn-big{padding:10px 22px;font-size:14px;gap:8px}
-/* Op. rendszer 3. szakasz (2026-11-26): 3 egyforma kártya + az Office teljes szélességben. */
+/* Kezdőlap (2026-12-29): a többi oldal csempéi, alatta három színes szakasz. */
+.home-hero{align-items:stretch}
+.home-tiles{flex-basis:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;position:relative;z-index:1}
+.home-tile{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:flex-start;gap:10px;min-width:0;padding:11px 12px;border-radius:var(--r-sm);
+  border:1px solid var(--glass-border);background:rgba(20,11,38,0.6);font-family:var(--font);transition:border-color var(--t),background var(--t)}
+.home-tile:hover{border-color:var(--glass-border-hover);background:rgba(60,36,102,0.75)}
+.home-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.home-tile-i{font-size:20px;line-height:1.2;flex:0 0 auto}
+.home-tile .winlogo{fill:#4cb2ff;width:20px;height:20px;margin-top:2px}
+.home-tile>span:last-child{min-width:0}
+.home-tile b{display:block;font-size:13px;font-weight:700;color:var(--text)}
+.home-tile small{display:block;font-size:11.5px;line-height:1.4;color:var(--text2);margin-top:2px}
+.home-steps{list-style:none;margin:0 0 16px;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;counter-reset:hs}
+.home-steps li{counter-increment:hs;padding:12px 14px;border-radius:var(--r-sm);background:rgba(45,27,78,0.5);border:1px solid rgba(180,100,255,0.2)}
+.home-steps b{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-bottom:5px}
+.home-steps b::before{content:counter(hs);display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:rgb(var(--sec));color:#14091f;font-size:11.5px;font-weight:900}
+.home-steps span{font-size:12px;line-height:1.5;color:var(--text2)}
+.home-go{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.home-go .btn-autofix-hero{flex:0 0 auto}
+.home-go .bk-p{flex:1 1 340px;color:var(--text2)}
+.home-go .bk-p .btn{margin:8px 0 0;display:flex;width:max-content}
+.home-last{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--text2);overflow-wrap:anywhere}
+.home-last b{font-size:14.5px;color:var(--text)}
+.home-logs{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin-bottom:12px}
+.bk-step .btn-big{margin-top:auto}
+.bk-step .report-sysdisk-hint{max-width:none}
+@media (max-width:1350px){.home-tile{flex-direction:column;gap:5px}.home-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Op. rendszer (2026-12-29): állapot-csempék felül, 3 egyforma kártya a gép-beállításoknál. */
+.os-tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:24px}
+.os-tile{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0;padding:12px 14px;
+  border-radius:var(--r-sm);border:1px solid var(--glass-border);background:rgba(20,11,38,0.78);font-family:var(--font);transition:border-color var(--t),background var(--t)}
+.os-tile:hover{border-color:var(--glass-border-hover);background:rgba(45,27,78,0.75)}
+.os-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.os-tile-l{font-size:11.5px;color:var(--text2)}
+.os-tile-v{font-size:14.5px;font-weight:800;line-height:1.3;color:var(--os-c,var(--text));font-variant-numeric:tabular-nums}
+.os-tile-v::before{content:'';display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:var(--os-c,var(--text3));vertical-align:1px}
+.os-tile-s{font-size:11.5px;line-height:1.4;color:var(--text2);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-variant-numeric:tabular-nums}
+.os-tile.ok,.os-vol-t.ok{--os-c:#5fe0a0}.os-tile.warn,.os-vol-t.warn{--os-c:#ffc95f}.os-tile.bad{--os-c:#ff8f85}.os-tile.info,.os-tile.busy,.os-vol-t.busy{--os-c:#8fc4ff}
+.wu-status.os-line{padding:10px 14px;font-size:14px;margin-bottom:14px}
+.os-step-n{font-size:12px;font-weight:500;color:var(--text3)}
+.wu-q-desc .bk-badge{margin:0 4px 0 0}
+.cm-details.os-more{margin-top:0}
+.os-more .bk-p{padding:0 16px 14px 34px;max-width:110ch}
+.os-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.os-pause{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:auto}
+.os-pause .btn{justify-content:center;white-space:nowrap}
+.os-pause .wu-days{display:flex}.os-pause .wu-days input{width:62px}.os-pause .wu-days .btn{flex:1;min-width:0;padding-left:8px;padding-right:8px}
+.os-two .wu-q{flex:1}
+.os-lic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 28px;align-items:start}
+.os-lic .winact-oem,.os-lic .winact-none{margin:0}
+.os-row{display:flex;justify-content:space-between;align-items:center;gap:14px 24px;flex-wrap:wrap}
+.os-row>div:first-child{flex:1 1 340px;min-width:0}
+.os-row .winact-btnrow{margin:0!important}
+.os-prod+.os-prod{margin-top:10px}
+.os-vols{display:grid;gap:8px;margin-top:auto}
+.os-vols:empty,.os-result:empty{display:none}
+.os-vol{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 10px;padding:9px 12px;border-radius:var(--r-sm);background:rgba(20,12,38,0.55);border:1px solid var(--glass-border);font-size:13px}
+.os-vol>div{flex:1 1 170px;min-width:0}
+.os-vol small{color:var(--text3);font-variant-numeric:tabular-nums}
+.os-vol-t{font-size:12.5px;line-height:1.45;color:var(--os-c,var(--text2));font-variant-numeric:tabular-nums}
+.os-vol-b{font-size:11.5px;line-height:1.45;color:var(--text2);margin-top:3px}
+.os-vol .btn.btn-sm{margin:0;align-self:center;flex:0 0 auto}
+.os-result{font-size:12.5px;line-height:1.5;color:var(--text);margin-top:auto;word-break:break-word}
+.os-result+.winact-btnrow{margin-top:0}
+.os-result:empty+.winact-btnrow{margin-top:auto}
+@media (max-width:1350px){.os-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .bk-sec .cards.os-tools{grid-template-columns:repeat(3,minmax(0,1fr))}
 .os-tools .card .winact-btnrow{margin-top:auto}
 .os-tools .card .wu-status{margin:auto 0 0}
 .os-tools .card .wu-status+.winact-btnrow{margin-top:0}
-.os-tools .os-wide{grid-column:1/-1}
 .os-wide-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px 28px;align-items:start}
 .os-safe{margin-top:10px;padding:8px 12px;border-radius:8px;background:rgba(60,200,120,0.08);border:1px solid rgba(80,220,140,0.3);color:var(--text2)}
-.os-toggles{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px}
+.os-toggles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}
 .os-toggles .toggle{align-items:flex-start;font-size:12.5px;color:var(--text)}
-.os-toggles .toggle small{display:block;color:var(--text3);font-size:11.5px;margin-top:2px;line-height:1.4}
-.os-wide-foot{justify-content:flex-end}
-@media (max-width:1300px){.bk-sec .cards.os-tools{grid-template-columns:minmax(0,1fr)}.os-wide-body,.os-toggles{grid-template-columns:1fr}}
+.os-toggles .toggle small{display:block;overflow-wrap:anywhere;color:var(--text3);font-size:11.5px;margin-top:2px;line-height:1.4}
+@media (max-width:1350px){.os-wide-body{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1100px){.bk-sec .cards.os-tools,.os-two,.os-lic{grid-template-columns:minmax(0,1fr)}}
 .winact-none{margin-bottom:18px;padding:14px 18px;border-radius:12px;
   background:rgba(160,160,180,0.10);border:1px solid var(--glass-border);
   font-size:13px;color:var(--text2);line-height:1.6}
@@ -339,10 +402,6 @@ td input[type="checkbox"]{accent-color:var(--accent);width:16px;height:16px;curs
 .welcome-emoji{font-size:28px;line-height:1;filter:drop-shadow(0 0 12px rgba(212,136,255,0.5))}
 .welcome-title{font-size:16px;font-weight:800;color:var(--text)}
 .welcome-sub{font-size:12.5px;color:var(--text3);margin-top:2px}
-.welcome-features{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
-.welcome-feature{display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border-radius:var(--r-sm);background:rgba(255,255,255,0.03);border:1px solid rgba(180,100,255,0.15);font-size:12px;color:var(--text2);line-height:1.4}
-.welcome-feature .fi{font-size:16px;flex-shrink:0}
-.welcome-feature b{color:var(--text)}
 
 /* Status bar */
 .status-bar{display:flex;align-items:center;gap:12px;padding:12px 0 0;color:var(--text2);font-size:13px;font-weight:500}
@@ -1135,7 +1194,6 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .bk-step .winact-btnrow,.bk-cards .winact-btnrow{margin-top:auto;align-items:center}
 .bk-cards .card .winact-btnrow .btn{margin-top:0}
 .bk-cards .wu-status{margin:0;padding:12px;font-size:14px}
-.os-act-grid{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
 .os-stack{display:grid;gap:14px}
 /* A WU négy gyorsgombja (2026-11-23): nagy, kétsoros gomb-kártyák */
 .wu-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
@@ -1174,7 +1232,7 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .boot-note{display:inline-block;margin-top:4px;padding:2px 8px;border-radius:8px;font-size:10.5px;font-weight:700;line-height:1.35;white-space:normal}
 .boot-note.crit{background:rgba(255,100,90,0.18);border:1px solid rgba(255,100,90,0.5);color:#ff9d93}
 .boot-note.ok{background:rgba(46,224,138,0.12);border:1px solid rgba(46,224,138,0.45);color:#7dffbd}
-/* Stress Teszt & Szervíz Programok */
+/* Stress Teszt & Szervizprogramok */
 .stress-hero{position:relative;overflow:hidden;padding:24px 26px;margin-bottom:16px;display:flex;align-items:center;gap:22px;flex-wrap:wrap;background:linear-gradient(135deg,rgba(255,100,60,0.14),rgba(150,50,200,0.18) 55%,var(--glass));border:1px solid rgba(255,140,90,0.35);border-radius:var(--r);backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur))}
 .stress-hero::before{content:'🔥';position:absolute;right:-14px;bottom:-34px;font-size:150px;opacity:0.07;pointer-events:none;transform:rotate(-12deg)}
 .stress-hero-text{flex:1;min-width:280px}
@@ -1221,8 +1279,9 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:12px}
 /* 2026-11-26 (explicit user decision: „ocd-zése”): a 22 program témánként, al-dobozokban
    (A–E); minden dobozban ugyanaz a kártyaszélesség, hogy az oszlopok egymás alatt legyenek. */
-.tool-groups{display:grid;gap:14px}
 .tool-groups .tool-grid{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+/* Négy kártya: 4 egy sorban vagy 2×2, soha nem 3+1 (ugyanaz a szabály, mint a `.cards`-nál). */
+@media (max-width:1350px){.tool-groups .tool-grid:has(> .tool-card:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}}
 .bench-tools{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media (max-width:1300px){.bench-tools{grid-template-columns:minmax(0,1fr)}}
 /* --- Rendszer karbantartás (2026-12-28, újraépítve): mérleg + kapcsolós sorok --- */
@@ -1440,7 +1499,8 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .tool-card.installed{border-color:rgba(120,255,160,0.55)}
 .tool-card.installed .tool-state{display:inline-block;background:rgba(120,255,160,0.15);border:1px solid rgba(120,255,160,0.4);color:#8dffb0}
 .tool-card.notinstalled .tool-state{display:inline-block;background:rgba(255,200,80,0.14);border:1px solid rgba(255,200,80,0.4);color:#ffd166}
-/* ===== SZERVÍZPROGRAMOK KÁRTYA (2026-11-26, felhasználói kép: „unalmas, átláthatatlan … nem
+.tool-start:disabled{opacity:.75;cursor:progress}
+/* ===== SZERVIZPROGRAMOK KÁRTYA (2026-11-26, felhasználói kép: „unalmas, átláthatatlan … nem
    tudom eldönteni, el tudnám-e indítani”). A fenti régi szabályokat itt felülírjuk:
    - a kategória mondatkezdő, színes szöveg (nem ritkított nagybetűs pirula);
    - az állapot egy csendes sor a gomb fölött: „Telepítés nélkül indul” semleges, „✓ Telepítve”
@@ -1466,24 +1526,18 @@ tr.drv-empty td{padding:16px 14px;color:var(--text3);font-size:12.5px;white-spac
 .tool-pick input{accent-color:var(--accent);width:16px;height:16px;margin:0;cursor:pointer}
 .tool-groups .tool-name{padding-right:26px}
 .tool-card.picked{border-color:var(--accent);background:rgba(120,60,190,0.32);box-shadow:inset 0 0 0 1px var(--accent)}
-.tool-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin:2px 0 16px}
+.tool-legend{flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;position:relative;z-index:1}
 .tool-legend > div{padding:10px 12px;border-radius:var(--r-sm);background:rgba(255,255,255,0.04);border:1px solid rgba(180,100,255,0.18);
   font-size:12px;line-height:1.5;color:var(--text2)}
 .tool-legend b{display:block;color:var(--text);margin-bottom:2px}
 /* A kijelölés sávja a lista alján rögzítve: görgetés közben is látszik, hány program van
    kijelölve, és a két gomb mindig kéznél van. */
 .tool-bar{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;
-  padding:10px 14px;border-radius:var(--r-sm);background:rgba(28,16,50,0.96);border:1px solid rgba(180,100,255,0.32);
+  padding:10px 14px;border-radius:var(--r-sm);background:#1c1032;border:1px solid rgba(180,100,255,0.32);
   box-shadow:0 -8px 24px rgba(0,0,0,0.35)}
 .tool-bar-n{flex:1;min-width:160px;font-size:12.5px;font-weight:600;color:var(--text2)}
 
 /* 1 Kattintásos Driver Fix gyorsindító kártya a Driverek nézetben */
-.autofix-hero{position:relative;overflow:hidden;padding:24px 26px;margin:16px 0;display:flex;align-items:center;gap:22px;flex-wrap:wrap;background:linear-gradient(135deg,rgba(140,80,255,0.22),rgba(80,40,180,0.16) 55%,var(--glass));border:1px solid rgba(180,100,255,0.45);border-radius:var(--r);backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur))}
-.autofix-hero::before{content:'🚀';position:absolute;right:-16px;bottom:-30px;font-size:140px;opacity:0.07;pointer-events:none;transform:rotate(-14deg)}
-.autofix-hero-text{flex:1;min-width:280px}
-.autofix-hero-title{font-size:19px;font-weight:800;margin-bottom:6px;display:flex;align-items:center;gap:10px}
-.autofix-hero-sub{font-size:12.5px;color:var(--text2);line-height:1.65;margin-bottom:12px}
-.autofix-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;background:rgba(180,100,255,0.14);border:1px solid rgba(180,100,255,0.3);font-size:11.5px;color:var(--text2);white-space:nowrap}
 .btn-autofix-hero{padding:18px 34px;font-size:16px;font-weight:800;border-radius:var(--r);border:none;cursor:pointer;color:#000;background:linear-gradient(135deg,#d488ff,#8a33ff);box-shadow:0 8px 30px rgba(160,80,255,0.35);transition:all var(--t);display:inline-flex;align-items:center;gap:10px;justify-content:center;font-family:var(--font)}
 .btn-autofix-hero:hover{box-shadow:0 10px 40px rgba(180,100,255,0.55);transform:translateY(-1px)}
 .btn-autofix-hero:active{transform:scale(0.98)}
@@ -1924,7 +1978,7 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
     <div class="nav-sep" aria-hidden="true"></div>
     <button class="nav-btn" onclick="switchView('shoplabel')" data-view="shoplabel"><span class="icon">🏷️</span>Bolti tábla nyomtatás</button>
     <button class="nav-btn" onclick="switchView('stress')" data-view="stress"><span class="icon">🔥</span>Stress Teszt</button>
-    <button class="nav-btn" onclick="switchView('toollib')" data-view="toollib"><span class="icon">🧰</span>Szervízprogramok könyvtára</button>
+    <button class="nav-btn" onclick="switchView('toollib')" data-view="toollib"><span class="icon">🧰</span>Szervizprogramok könyvtára</button>
     <button class="nav-btn" onclick="switchView('benchmark')" data-view="benchmark"><span class="icon">🏆</span>Benchmark</button>
     <!-- A NET BLOKKOLO SCRIPT MENUPONTJA KIKERULT (2026-09-18, explicit user decision:
          *"a net blokkoló script is átmehetne az operációs rendszerbe, felesleges külön
@@ -1966,20 +2020,22 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
            e nélkül a `querySelector(...).classList` némán kivételt dobna, és a
            nézetváltás fele lefutva állna meg (a `.view` már átváltott volna). -->
       <div class="view active" id="view-home">
-        <div class="view-hero" data-emoji="🧙‍♂️">
+        <div class="view-hero home-hero" data-emoji="🧙‍♂️">
           <div class="vh-text">
             <div class="vh-title">🧙‍♂️ Üdvözöllek a DriverVarázslóban!</div>
-            <div class="vh-sub">A szervizgép teljes driver- és karbantartó műhelye egyetlen programban: driverek kezelése, mentése és visszaállítása élő rendszeren és offline (WinPE) módban is, automatikus 1 kattintásos rendberakás, stress-tesztek és szervíz programok, igényes riport a vevőnek — minden, ami egy behozott géphez kell.</div>
+            <div class="vh-sub">Minden, ami egy behozott géphez kell. Lent a három leggyakoribb művelet, itt a többi oldal:</div>
           </div>
-          <div class="welcome-features" style="flex-basis:100%">
-            <div class="welcome-feature"><span class="fi">💿</span><span><b>Driverkezelés</b> — listázás, erőszakos törlés, mentés/visszaállítás, offline (WinPE) módban is</span></div>
-            <div class="welcome-feature"><span class="fi">🚀</span><span><b>1 Kattintásos Driver Fix</b> — teljes driver-csere WU + Catalog forrásból, újraindítás-lánccal</span></div>
-            <div class="welcome-feature"><span class="fi">🔍</span><span><b>Driver Keresés</b> — WU + Microsoft Update Catalog, telepített verziókkal összevetve</span></div>
-            <div class="welcome-feature"><span class="fi">🔄</span><span><b>Windows Update felügyelet</b> — driver-frissítések letiltása, teljes WU-szünet akár 10 évre</span></div>
-            <div class="welcome-feature"><span class="fi">👻</span><span><b>Szellemeszközök</b>, <b>Temp fájlok</b> és <b>DriverStore</b> takarítása egy kattintással</span></div>
-            <div class="welcome-feature"><span class="fi">🔥</span><span><b>Stress Teszt & Szervíz Programok</b> — automata 4-in-1 teszt, portable vagy telepíthető eszközök</span></div>
-            <div class="welcome-feature"><span class="fi">📊</span><span><b>Rendszer Riport</b> — S.M.A.R.T. és hőfok-adatokkal, egy kattintásos bolti nyomtatással</span></div>
-            <div class="welcome-feature"><span class="fi">🔧</span><span><b>BitLocker kezelő</b>, <b>Net Blokkoló</b> és <b>BootFixer</b> — ha a Windows nem indul</span></div>
+          <div class="home-tiles">
+            <button class="home-tile" onclick="switchView('hw')"><span class="home-tile-i">🔍</span><span><b>Driver Keresés</b><small>Mi hiányzik, mi régi: Windows Update és Catalog</small></span></button>
+            <button class="home-tile" onclick="switchView('drivers')"><span class="home-tile-i">💿</span><span><b>Driverek kezelése</b><small>Lista, törlés, melyik driver melyik alkatrészé</small></span></button>
+            <button class="home-tile" onclick="switchView('backup')"><span class="home-tile-i">💾</span><span><b>Mentés és visszaállítás</b><small>Driverek mentése, visszarakása, boot-javítás</small></span></button>
+            <button class="home-tile" onclick="switchView('os')"><span class="home-tile-i"><svg class="winlogo" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg></span><span><b>Operációs rendszer</b><small>Windows Update, aktiválás, Office, BitLocker</small></span></button>
+            <button class="home-tile" onclick="switchView('display')"><span class="home-tile-i">🖥️</span><span><b>Kijelző és színek</b><small>Színprofil, HDR, felbontás, frissítés</small></span></button>
+            <button class="home-tile" onclick="switchView('tempclean')"><span class="home-tile-i">🧹</span><span><b>Rendszer karbantartás</b><small>Felesleges fájlok, Windows-fájlok, lemez</small></span></button>
+            <button class="home-tile" onclick="switchView('stress')"><span class="home-tile-i">🔥</span><span><b>Stress Teszt</b><small>Processzor, videokártya és memória terhelése</small></span></button>
+            <button class="home-tile" onclick="switchView('toollib')"><span class="home-tile-i">🧰</span><span><b>Szervizprogramok</b><small>24 program egy kattintásra, telepítés nélkül</small></span></button>
+            <button class="home-tile" onclick="switchView('benchmark')"><span class="home-tile-i">🏆</span><span><b>Benchmark</b><small>Cinebench és FurMark, bolti ranglista</small></span></button>
+            <button class="home-tile" onclick="switchView('shoplabel')"><span class="home-tile-i">🏷️</span><span><b>Bolti tábla</b><small>Ártábla kitöltése és nyomtatása</small></span></button>
           </div>
         </div>
 
@@ -1987,26 +2043,21 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              ezért a kezdőlapról azonnal indítható (a sidebar menüpont természetesen
              megmarad - ez ugyanazt a startAutoFix()-et hívja, ugyanazzal a megerősítő
              ablakkal és nyomtató-kihagyás opcióval). -->
-        <div class="autofix-hero">
-          <div class="autofix-hero-text">
-            <div class="autofix-hero-title">🚀 1 Kattintásos Driver Fix</div>
-            <div class="autofix-hero-sub">A teljes driver-rendberakás egyetlen gombbal: visszaállítási pont, a Windows Update driver-frissítéseinek letiltása, szellemeszközök és MINDEN third-party driver törlése — a hálózati drivert is beleértve (csak a nyomtató-driverek hagyhatók ki a pipával) —, majd a legfrissebb driverek automatikus telepítése a Windows Update-ről és a Microsoft Update Catalogból, újraindítás-lánccal, felügyelet nélkül. Ha a fix után mégsem lenne internet, a törlés előtt lementett hálózati driver automatikusan visszakerül, hogy a lánc ne ragadjon meg. A végén a DriverStore-t is kitakarítja.</div>
-            <div class="stress-hero-chips">
-              <span class="autofix-chip">♻️ Visszaállítási pont</span>
-              <span class="autofix-chip">👻 Szellemeszköz-törlés</span>
-              <span class="autofix-chip">🖨️ Nyomtató-védelem</span>
-              <span class="autofix-chip">🌐 WU + Catalog telepítés</span>
-              <span class="autofix-chip">🧹 DriverStore-takarítás</span>
-            </div>
-          </div>
-          <div class="stress-hero-actions">
+        <div class="panel glass bk-sec sec-purple">
+          <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
+            <div class="bk-sec-t">🚀 1 Kattintásos Driver Fix</div>
+            <div class="bk-sec-d">Lecseréli a gép összes driverét, felügyelet nélkül. 20–60 perc, közben többször újraindul.</div></div></div>
+          <ol class="home-steps">
+            <li><b>Előkészítés</b><span>Visszaállítási pont, teljes driver-mentés, a Windows driver-frissítéseinek letiltása.</span></li>
+            <li><b>Törlés</b><span>Szellemeszközök és minden third-party driver. A nyomtatóé meghagyható.</span></li>
+            <li><b>Friss driverek</b><span>Windows Update és Microsoft Update Catalog, amíg van új. Ha elmegy a net, a hálózati driver magától visszakerül.</span></li>
+            <li><b>Zárás</b><span>Takarítás és záró jelentés. Ami nem kapott drivert, az névvel és teendővel.</span></li>
+          </ol>
+          <div class="home-go">
             <button class="btn-autofix-hero" onclick="startAutoFix()">🚀 FIX INDÍTÁSA</button>
-            <!-- AZ ESZKÖZ-ÚJRAKÖTÉS GOMBJA INNEN ÁTKERÜLT a "Driverek kezelése" nézet
-                 karbantartó kártyáira (2026-09-18, explicit user decision) - ott egy
-                 helyen van a szellemeszköz-törléssel, és a magyarázata is kifér. Ez a
-                 kártya az AUTOMATA fixről szól; egy kézi karbantartó művelet a gombjai
-                 közt pont azt sugallta, hogy a fix része. -->
-            <button class="btn btn-sm" onclick="switchView('autofix')" style="justify-content:center" title="A teljes leírás és a Windows Defender figyelmeztetés a menüpont oldalán">ℹ️ Részletek + Defender-figyelmeztetés</button>
+            <!-- Az eszköz-újrakötés gombja 2026-09-18 óta a „Driverek kezelése” nézetben van (explicit user decision). -->
+            <div class="bk-p"><b>Indítás előtt:</b> legyen internet, és kapcsold ki a Windows Defender „Valós idejű védelmét”, különben futás közben törölheti a programot.
+              <button class="btn btn-sm" onclick="switchView('autofix')" title="A teljes leírás és a Windows Defender megnyitása">ℹ️ Részletek és a Defender megnyitása</button></div>
           </div>
         </div>
 
@@ -2015,31 +2066,35 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              főoldalra... annak is felesleges egy teljes sidebar menü"*. Egy gomb volt az
              egész nézet, itt a kezdőlap harmadik kártyája. A `btn-report` azonosító és a
              `generateSystemReport()` hívás változatlan. -->
-        <div class="view-hero vh-teal" data-emoji="📊">
-          <div class="vh-text">
-            <div class="vh-title">📊 Rendszer Riport (HTML Gépkönyv)</div>
-            <div class="vh-sub">Igényes, nyomtatható HTML gépkönyvet generál a számítógép hardveréről: CPU, memória, videokártya (valódi VRAM-mérettel), és a háttértárak S.M.A.R.T. egészség-adatai hőmérséklettel. A böngészőben megnyitva PDF-be menthető vagy egy kattintással a bolti nyomtatóra küldhető. A fájl a <code>C:\DriverVarazslo</code> mappába kerül.</div>
-            <div class="vh-chips">
-              <span class="hero-chip">💾 S.M.A.R.T. + hőfok</span>
-              <span class="hero-chip">🎮 Valódi VRAM-méret</span>
-              <span class="hero-chip">📝 Megjegyzés-sor a vevőnek</span>
-              <span class="hero-chip">🖨️ Bolti nyomtatás</span>
+        <div class="panel glass bk-sec sec-green">
+          <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
+            <div class="bk-sec-t">📊 Rendszer Riport</div>
+            <div class="bk-sec-d">Egy A4-es lap a gép hardveréről a vevőnek: processzor, memória, videokártya, lemezek állapota, akku.</div></div></div>
+          <div class="os-two">
+            <div class="bk-step">
+              <div class="bk-step-t"><span class="bk-num">A</span> Új riport erről a gépről</div>
+              <!-- 2026-09-24, explicit user decision: ha a program a szerviz USB-s TESZT-SSD-jéről
+                   fut, a riport a gép saját lemezei közé azt is beírta. Bepipálva a futó Windows
+                   lemeze kimarad. 2026-09-25 óta az alapállapotot a GÉP dönti el
+                   (`ensureReportDefaults`): ha a futó Windows USB-s lemezről megy, bepipálva
+                   jelenik meg; minden más esetben (belső lemez, vagy nem azonosítható) KI marad -
+                   az ügyfél saját Windowsán futtatva az a gép valódi lemeze. -->
+              <label class="toggle" title="Bepipálva a riport NEM sorolja fel azt a lemezt, amelyről a Windows épp fut (pl. a szerviz USB-s teszt-SSD-jét). Ha a program USB-s lemezről fut, magától bepipálódik.">
+                <input type="checkbox" id="report-skip-sysdisk">
+                <span class="toggle-track"></span>
+                🧪 Teszt-SSD-ről fut: ez a lemez ne kerüljön a lapra
+              </label>
+              <div class="report-sysdisk-hint" id="report-sysdisk-hint" style="display:none"></div>
+              <button class="btn btn-big btn-success" onclick="generateSystemReport()" id="btn-report">📄 Riport készítése</button>
             </div>
-          </div>
-          <div class="vh-actions">
-            <button class="btn btn-big btn-success" onclick="generateSystemReport()" id="btn-report">📄 HTML Riport Generálása</button>
-            <!-- 2026-09-24, explicit user decision: ha a program a szerviz USB-s TESZT-SSD-jéről
-                 fut, a riport a gép saját lemezei közé azt is beírta. Bepipálva a futó Windows
-                 lemeze kimarad. 2026-09-25 óta az alapállapotot a GÉP dönti el
-                 (`ensureReportDefaults`): ha a futó Windows USB-s lemezről megy, bepipálva
-                 jelenik meg; minden más esetben (belső lemez, vagy nem azonosítható) KI marad -
-                 az ügyfél saját Windowsán futtatva az a gép valódi lemeze. -->
-            <label class="toggle" title="Bepipálva a riport NEM sorolja fel azt a lemezt, amelyről a Windows épp fut (pl. a szerviz USB-s teszt-SSD-jét). Ha a program USB-s lemezről fut, magától bepipálódik.">
-              <input type="checkbox" id="report-skip-sysdisk">
-              <span class="toggle-track"></span>
-              🧪 Teszt-SSD-ről fut: a rendszerlemez kihagyása
-            </label>
-            <div class="report-sysdisk-hint" id="report-sysdisk-hint" style="display:none"></div>
+            <div class="bk-step">
+              <div class="bk-step-t"><span class="bk-num">B</span> Legutóbbi riport ezen a lemezen</div>
+              <div class="home-last" id="report-last"><span>Betöltés...</span></div>
+              <div class="winact-btnrow">
+                <button class="btn btn-primary" id="btn-report-open" onclick="openLastReport()" disabled>📂 Megnyitás</button>
+                <button class="btn btn-warning" id="btn-report-print" onclick="printLastReport()" disabled title="A bolt hálózati nyomtatójára; ha nincs felvéve, felveszi, és a végén leveszi">🖨️ Nyomtatás a bolti nyomtatóra</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2048,18 +2103,11 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
              teljesen uj menü, az is mehet a főoldalra"*. Minden azonosító változatlan
              (logs-password, btn-logs-dl, logs-dest) - a `loadLogsViewInfo()` a
              switchView('home')-ban fut le. -->
-        <div class="view-hero vh-blue" data-emoji="📥">
-          <div class="vh-text">
-            <div class="vh-title">📥 Naplók letöltése a szerviz Drive-járól</div>
-            <div class="vh-sub">Minden lefuttatott 1 kattintásos fix a végén feltölti a saját debug naplóját a bolt Google Drive-jára, gépenként külön mappába (gépnév + típus + dátum). Ez a gomb egy kattintásra visszahozza őket <b>kicsomagolva</b> erre a gépre, hogy elemezni lehessen. Ami már megvan helyben, azt átugorja — az ismételt kattintás csak az újakat hozza le. A letöltött naplók helye: <code id="logs-dest">C:\DriverVarazslo\letoltott_naplok</code> — futásonként egy almappa (gépnév + típus + dátum), benne a napló <code>.log</code> kiterjesztéssel.</div>
-            <div class="vh-chips">
-              <span class="hero-chip">🔑 Jelszóval védve</span>
-              <span class="hero-chip">📦 Kicsomagolva menti</span>
-              <span class="hero-chip">⏭️ Csak az újakat tölti le</span>
-              <span class="hero-chip">🗓️ Időszakra szűrhető</span>
-            </div>
-          </div>
-          <div class="vh-actions">
+        <div class="panel glass bk-sec">
+          <div class="bk-sec-head"><span class="bk-sec-n">3</span><div>
+            <div class="bk-sec-t">📥 Naplók letöltése a szerviz Drive-járól</div>
+            <div class="bk-sec-d">Minden fix a végén feltölti a naplóját a bolt Drive-jára. Innen hozhatod vissza őket elemzéshez.</div></div></div>
+          <div class="home-logs">
             <div class="logs-period" id="logs-period" title="Csak a kiválasztott időszakban készült naplókat tölti le (a futás dátuma szerint)">
               <button type="button" data-period="today" onclick="setLogsPeriod(this)">Ma</button>
               <button type="button" data-period="7" class="active" onclick="setLogsPeriod(this)">7 nap</button>
@@ -2070,6 +2118,7 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
             <input type="password" id="logs-password" class="pw-input" placeholder="Jelszó" onkeydown="if(event.key==='Enter')downloadUploadedLogs()">
             <button class="btn btn-big btn-primary" onclick="downloadUploadedLogs()" id="btn-logs-dl">📥 Naplók Letöltése</button>
           </div>
+          <p class="bk-p">Ide kerülnek, kicsomagolva, futásonként egy mappába (gépnév, típus, dátum): <code id="logs-dest">C:\DriverVarazslo\letoltott_naplok</code>. Ami már megvan, azt nem tölti le újra.</p>
         </div>
       </div>
 
@@ -2499,160 +2548,124 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
            SZÁNDÉKOSAN EGYMÁS ALATT, NEM AL-FÜLEKEN: négy rövid panelről van szó, és egy
            új fül-mechanizmus csak új hibalehetőség lenne. A nézetbe lépés MINDKÉT
            állapotot betölti (switchView: checkWuStatus + loadWinActView). -->
+      <!-- ÚJRARENDEZVE 2026-12-29 (explicit user decision: *„atlathatatlan … fos az egesz xd … rancfelvarrast
+           csinalj”*): felül hat állapot-csempe (kattintásra a részéhez ugrik), alatta négy szakasz:
+           1 = Windows Update (kék), 2 = Windows-licenc (zöld), 3 = Office egyben (lila: állapot, aktiválás,
+           ikonok, eltávolítás), 4 = gép-beállítások (narancs). A hosszú magyarázat lenyíló részben van.
+           Az elem-azonosítók a régiek. -->
       <div class="view" id="view-os">
         <div class="view-hero vh-blue" data-emoji="⚙️">
           <div class="vh-text">
             <div class="vh-title">⚙️ Operációs rendszer</div>
-            <div class="vh-sub">A Windows saját beállításai egy helyen: a Windows Update felügyelete (a driver-frissítések letiltása, hogy a WU ne írja felül a most telepített drivereket — vagy az egész WU szüneteltetése akár 10 évre), alatta pedig a Windows és az Office aktiválása, a BIOS-ból kiolvasott gyári kulccsal. Minden lépés visszafordítható, adat nem vész el.</div>
-            <div class="vh-chips">
-              <span class="hero-chip">⛔ Driver-frissítés letiltás</span>
-              <span class="hero-chip">🛑 10 év WU-szünet</span>
-              <span class="hero-chip">🔑 Gyári kulcs a BIOS-ból</span>
-              <span class="hero-chip">✅ Ellenőrzött aktiválás</span>
-              <span class="hero-chip">⚡ Teljesítmény mód</span>
-            </div>
+            <div class="vh-sub">Hogyan áll ezen a gépen a Windows Update, a licenc, a titkosítás és az energiaséma. Egy csempére kattintva a hozzá tartozó gombokhoz ugrasz.</div>
           </div>
+          <div class="vh-actions"><button class="btn" onclick="refreshOsView()">🔄 Állapotok frissítése</button></div>
         </div>
 
-        <!-- SZAKASZOK (2026-11-23, explicit user decision: *„legyen hasonló stílusa az egésznek,
-             mint a mentés és visszaállítás tabon”*): a Mentés nézet `.bk-sec` mintája, 3 rész:
-             1 = Windows Update (kék), 2 = aktiválás (zöld), 3 = további eszközök (narancs).
-             Minden elem-azonosító a régi. -->
-        <div class="panel glass bk-sec">
+        <div class="os-tiles">
+          <button type="button" class="os-tile" id="ost-wu" onclick="osJump('os-sec-wu')"><span class="os-tile-l">Windows Update</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+          <button type="button" class="os-tile" id="ost-drv" onclick="osJump('os-sec-wu')"><span class="os-tile-l">Driverek a WU-ról</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+          <button type="button" class="os-tile" id="ost-win" onclick="osJump('os-sec-win')"><span class="os-tile-l">Windows-licenc</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+          <button type="button" class="os-tile" id="ost-office" onclick="osJump('os-sec-office')"><span class="os-tile-l">Office</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+          <button type="button" class="os-tile" id="ost-bl" onclick="osJump('os-sec-gep')"><span class="os-tile-l">BitLocker</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+          <button type="button" class="os-tile" id="ost-pp" onclick="osJump('os-sec-gep')"><span class="os-tile-l">Energiaséma</span><span class="os-tile-v">…</span><span class="os-tile-s"></span></button>
+        </div>
+
+        <div class="panel glass bk-sec" id="os-sec-wu">
           <div class="bk-sec-head"><span class="bk-sec-n">1</span><div>
             <div class="bk-sec-t">🔄 Windows Update</div>
-            <div class="bk-sec-d">A driver-frissítések tiltása vagy engedélyezése, a beragadt WU teljes resetje, a szüneteltetés és a beragadt Win 11 frissítés javítása. Frissítés-keresést egyik gomb sem indít.</div></div>
-            <div class="bk-sec-actions"><button class="btn btn-sm" onclick="checkWuStatus()">🔄 Állapot Frissítése</button></div>
-          </div>
-          <div class="wu-status unknown" id="wu-status">Állapot: Ismeretlen</div>
+            <div class="bk-sec-d">Driverek tiltása, javítás és szüneteltetés. Frissítés-keresést egyik gomb sem indít.</div></div></div>
+          <div class="wu-status unknown os-line" id="wu-status">Állapot lekérdezése...</div>
           <div class="wu-lines" id="wu-status-lines"></div>
           <div class="os-stack">
             <!-- A NÉGY GYORSGOMB (2026-11-23, explicit user decision: *„ezeket használom sokat”*):
                  mind a négy TELJES resetet csinál (repair_wu full_reset=True). -->
             <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">A</span> Gyorsgombok — mind a négy teljes resetet is csinál</div>
+              <div class="bk-step-t"><span class="bk-num">A</span> Gyorsgombok <span class="os-step-n">mind a négy teljes resetet is csinál, utána a gép 10 mp múlva újraindul (megállítható)</span></div>
               <div class="wu-quick q4">
-                <button type="button" class="wu-q q-red" onclick="disableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⛔</span><span class="wu-q-title">Driver-letiltás + teljes reset</span></span><span class="wu-q-desc">A WU nem írja felül a most felrakott drivereket.</span><span class="wu-q-go">Futtatás →</span></button>
-                <button type="button" class="wu-q q-teal" onclick="enableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">✅</span><span class="wu-q-title">Driver-engedélyezés + teljes reset</span></span><span class="wu-q-desc">A driverek újra jöhetnek a WU-ról; a szünetet is feloldja.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-red" onclick="disableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⛔</span><span class="wu-q-title">Driverek letiltása</span></span><span class="wu-q-desc">A WU nem írja felül a most felrakott drivereket.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-teal" onclick="enableWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">✅</span><span class="wu-q-title">Driverek engedélyezése</span></span><span class="wu-q-desc">A driverek újra jöhetnek a WU-ról; a szünetet is feloldja.</span><span class="wu-q-go">Futtatás →</span></button>
                 <button type="button" class="wu-q q-orange" onclick="restartWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">⚡</span><span class="wu-q-title">Csak teljes reset</span></span><span class="wu-q-desc">A driver- és a szünet-beállítás marad, csak javít.</span><span class="wu-q-go">Futtatás →</span></button>
-                <button type="button" class="wu-q q-purple" onclick="disablePauseWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">🛑</span><span class="wu-q-title">Driver-letiltás + teljes reset + 10 év szünet</span><span class="bk-badge">ÁTADÁS ELŐTT</span></span><span class="wu-q-desc">Így megy vissza a gép a vevőhöz.</span><span class="wu-q-go">Futtatás →</span></button>
+                <button type="button" class="wu-q q-purple" onclick="disablePauseWu()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true">🛑</span><span class="wu-q-title">Letiltás + 10 év szünet</span></span><span class="wu-q-desc"><span class="bk-badge">ÁTADÁS ELŐTT</span> Így megy vissza a gép a vevőhöz.</span><span class="wu-q-go">Futtatás →</span></button>
               </div>
-              <p class="bk-p">A <b>teljes reset</b> leállítja a WU szolgáltatásait, kiüríti a beragadt letöltéseket és a WU-gyorsítótárat, átnevezi a catroot2-t, újraregisztrálja a WU DLL-jeit és alaphelyzetbe állítja a winsockot, majd visszaindítja a szolgáltatásokat. A winsock miatt a gép utána <b>10 mp múlva újraindul</b> (a folyamatablakban megállítható); bejelentkezés után a program magától befejezi és ellenőrzi. A fenti állapot azt mutatja, amit a Windows Update ténylegesen használ (ugyanezt látod a Beállítások &gt; Windows Update oldalon is).</p>
+              <details class="cm-details os-more"><summary>Mit csinál a teljes reset?</summary>
+                <p class="bk-p">Leállítja a WU szolgáltatásait, kiüríti a beragadt letöltéseket és a WU-gyorsítótárat, félreteszi a catroot2 mappát, újraregisztrálja a WU DLL-jeit, alaphelyzetbe állítja a winsockot, majd visszaindítja a szolgáltatásokat. Az újraindítás a winsock miatt kell; bejelentkezés után a program magától befejezi és ellenőrzi. Az állapot azt mutatja, amit a Windows Update ténylegesen használ (ugyanaz, mint a Gépház › Windows Update oldalon).</p></details>
             </div>
-            <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">B</span> Szüneteltetés tetszőleges időre</div>
-              <p class="bk-p">A teljes Windows Update (a biztonsági frissítések is) szüneteltetése. Az 1 hetet többször is megnyomhatod a hetek halmozásához; a megadott napok és a 10 év mostantól számít. A driver-beállítás egyik gombtól sem változik. Ezek a gombok is kiürítik a beragadt letöltéseket és újraindítják a szolgáltatásokat, de teljes reset nélkül: <b>a gép csak akkor indul újra</b>, ha egy zárolt fájl vagy beragadt szolgáltatás miatt kell.</p>
-              <div class="wu-actions">
-                <button class="btn btn-primary" onclick="pauseWu(7)">⏳ +1 Hét Szünet</button>
-                <span class="wu-days">
-                  <input type="number" id="wu-pause-days" min="1" max="3650" step="1" value="30" aria-label="Szünet napokban">
-                  <button class="btn btn-primary" onclick="pauseWuCustom()">⏸️ Szünet ennyi napra</button>
-                </span>
-                <button class="btn btn-danger" onclick="pauseWu(3650)">🛑 10 Év Szünet</button>
-                <button class="btn btn-success" onclick="resumeWu()">▶️ Szünetelés Feloldása</button>
+            <div class="os-two">
+              <div class="bk-step">
+                <div class="bk-step-t"><span class="bk-num">B</span> Szüneteltetés</div>
+                <p class="bk-p">A teljes Windows Update szünetel, a <b>biztonsági frissítések is</b>. A driver-beállítás nem változik. Az 1 hetes gomb többször nyomva összeadódik, a többi mostantól számít. Újraindítás csak akkor kell, ha egy fájl vagy szolgáltatás beragadt.</p>
+                <div class="os-pause">
+                  <button class="btn btn-primary" onclick="pauseWu(7)">⏳ +1 hét szünet</button>
+                  <button class="btn btn-danger" onclick="pauseWu(3650)">🛑 10 év szünet</button>
+                  <span class="wu-days">
+                    <input type="number" id="wu-pause-days" min="1" max="3650" step="1" value="30" aria-label="Szünet napokban">
+                    <button class="btn btn-primary" onclick="pauseWuCustom()">⏸️ napos szünet</button>
+                  </span>
+                  <button class="btn btn-success" onclick="resumeWu()">▶️ Szünet feloldása</button>
+                </div>
+              </div>
+              <!-- WIN 11 FRISSÍTÉS JAVÍTÁSA (2026-11-23, explicit user decision; terep: ThinkPad T14,
+                   a Win 10 -> 11 frissítés 0x80070002-vel bukott). fix_win11_upgrade. -->
+              <div class="bk-step">
+                <div class="bk-step-t"><span class="bk-num">C</span> Beragadt Windows 11 frissítés</div>
+                <button type="button" class="wu-q q-purple" onclick="fixWin11Upgrade()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true"><svg class="winlogo" viewBox="0 0 24 24"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg></span><span class="wu-q-title">Win 11 frissítés javítása</span></span><span class="wu-q-desc">Ha a Win 10 → 11 frissítés hibával megáll (pl. 0x80070002). Pár perc, a végén újraindul; utána a Telepítési segéddel frissíts.</span><span class="wu-q-go">Futtatás →</span></button>
+                <label class="toggle"><input type="checkbox" id="w11-deep"><span class="toggle-track"></span>🩺 Rendszerfájl-javítás is (DISM + sfc, +15–45 perc, ritkán kell)</label>
               </div>
             </div>
-            <!-- WIN 11 FRISSÍTÉS JAVÍTÁSA (2026-11-23, explicit user decision; terep: ThinkPad T14,
-                 a Win 10 -> 11 frissítés 0x80070002-vel bukott). fix_win11_upgrade. -->
-            <div class="bk-step">
-              <div class="bk-step-t"><span class="bk-num">C</span> Beragadt Windows 11 frissítés</div>
-              <div class="wu-quick">
-                <button type="button" class="wu-q q-purple" onclick="fixWin11Upgrade()"><span class="wu-q-head"><span class="wu-q-ico" aria-hidden="true"><svg class="winlogo" viewBox="0 0 24 24"><rect x="1" y="1" width="10" height="10" rx="1"/><rect x="13" y="1" width="10" height="10" rx="1"/><rect x="1" y="13" width="10" height="10" rx="1"/><rect x="13" y="13" width="10" height="10" rx="1"/></svg></span><span class="wu-q-title">Win 11 frissítés javítása</span></span><span class="wu-q-desc">Ha a Win 10 → 11 frissítés hibával megáll (pl. 0x80070002). Utána a Telepítési segéddel frissíts.</span><span class="wu-q-go">Futtatás →</span></button>
-              </div>
-              <label class="toggle"><input type="checkbox" id="w11-deep"><span class="toggle-track"></span>🩺 Rendszerfájl-javítás is (DISM /RestoreHealth + sfc /scannow, +15–45 perc)</label>
-              <p class="bk-p">Sorban: 10 évre szünetelteti a Windows Update-et (újraindítás után így nem kezd bele magától a saját frissítésébe, és nem fut párhuzamosan a Telepítési segéddel), teljes reset, törli a félbemaradt telepítő maradékát (<b>$WINDOWS.~BT</b>, <b>$WINDOWS.~WS</b>), majd újraindul — <b>pár perc</b>. Bepipálva előtte a Windows komponenstárát is megjavítja (DISM) és ellenőrzi a rendszerfájlokat (sfc); erre ritkán van szükség, mert a Telepítési segéd a rendszerfájlokat amúgy is lecseréli. <b>A személyes fájlok, a programok és a beállítások megmaradnak, semmi nem formázódik</b>; a driver-beállítás sem változik. Utána: a <b>frissen letöltött Windows 11 Telepítési segéd</b>. Ha elakad, vagy a Windows Update-ből frissítenél: előbb oldd fel a szünetet (B rész, vagy Beállítások &gt; Windows Update &gt; Frissítések folytatása). Végső út: a Win 11 ISO setup.exe-je („fájlok és alkalmazások megtartása”).</p>
-            </div>
+            <details class="cm-details os-more"><summary>Mit csinál a Win 11 javítás, és mi jön utána?</summary>
+              <p class="bk-p">10 évre szünetelteti a Windows Update-et (így nem fut párhuzamosan a Telepítési segéddel), teljes resetet csinál, törli a félbemaradt telepítő maradékát (<b>$WINDOWS.~BT</b>, <b>$WINDOWS.~WS</b>), majd újraindul. <b>A személyes fájlok, a programok és a beállítások megmaradnak, semmi nem formázódik</b>; a driver-beállítás sem változik. Utána a <b>frissen letöltött Windows 11 Telepítési segéd</b> jön. Ha elakad, vagy a Windows Update-ből frissítenél: előbb oldd fel a szünetet (B rész). Végső út: a Win 11 ISO setup.exe-je („fájlok és alkalmazások megtartása”).</p></details>
           </div>
         </div>
 
-        <!-- ===== AKTIVÁLÁS (a korábbi `view-winact` tartalma) ===================== -->
-        <div class="panel glass bk-sec sec-green">
+        <div class="panel glass bk-sec sec-green" id="os-sec-win">
           <div class="bk-sec-head"><span class="bk-sec-n">2</span><div>
-            <div class="bk-sec-t">🔑 Windows és Office aktiválás</div>
-            <div class="bk-sec-d">A licenc-állapot, a BIOS-ból kiolvasott gyári kulcs, és az aktiválás egy gombbal — a végén visszaellenőrizve.</div></div>
-            <div class="bk-sec-actions"><button class="btn btn-sm" onclick="loadWinActView()">🔄 Állapot Frissítése</button></div>
-          </div>
-          <div class="bk-restore-grid os-act-grid">
+            <div class="bk-sec-t">🔑 Windows-licenc</div>
+            <div class="bk-sec-d">Az állapot és a BIOS-ba égetett gyári kulcs. Az aktiválás után a program visszaellenőrzi, tényleg aktív-e.</div></div></div>
           <div class="bk-step">
-          <div class="bk-step-t"><span class="bk-num">A</span> 💻 Windows</div>
-          <p class="bk-p">Licenc-állapot és a <b>BIOS-ba égetett gyári kulcs</b>. Az aktiválás (kulcs → KMS → aktiválás) egy gombbal lefut, a végén <b>visszaellenőrzi</b>, tényleg aktív-e.</p>
-          <div id="winact-windows">Állapot lekérdezése...</div>
-          <!-- A "Mit fog csinálni a gomb" kártya TÖRÖLVE (2026-09-07, explicit user
-               decision: "kurva felesleges az egész"). A `winact-plan` doboz csak AKADÁLY
-               esetén jelenik meg (lásd renderWinAct): ha a gomb le van tiltva, az okot ki
-               KELL írni, különben a technikus nem tudja, mi a teendő. -->
-          <div id="winact-plan"></div>
-          <!-- A "KMS-kiszolgáló törlése" és a "Telefonos aktiválás" gomb KIVÉVE
-               (2026-09-14, explicit user decision). A mögöttük lévő Python-metódusok
-               ÉLNEK: a `clear_kms_server`-t a CLI aktiválás-menüje továbbra is kínálja,
-               az `open_activation_tool` 'phone' kulcsa pedig egy lookup-tábla sora -
-               egyik sem holt kód, ne töröld. -->
-          <div class="winact-btnrow">
-            <button class="btn btn-big btn-primary" onclick="activateWindows()" id="btn-winact">🔓 Windows Aktiválása</button>
-            <button class="btn btn-sm" onclick="api().open_activation_tool('settings')">⚙️ Windows aktiválás-beállítások</button>
-          </div>
-          </div>
-
-          <div class="bk-step">
-          <div class="bk-step-t"><span class="bk-num">B</span> 📄 Office</div>
-          <div id="winact-office">Állapot lekérdezése...</div>
-          <div class="winact-btnrow">
-            <button class="btn btn-big btn-primary" onclick="activateOffice()" id="btn-officeact">📄 Office Aktiválása</button>
-          </div>
-          <!-- A gomb melletti magyarázat CSAK AKKOR jelenik meg, ha van mit mondani:
-               nincs beállítva a csomag linkje (ilyenkor a gomb le is van tiltva), vagy
-               nincs beállítva az indítandó .bat neve. Beállított csomagnál csend. -->
-          <div id="officeact-plan"></div>
-          </div>
+            <div id="winact-windows" class="os-lic">Állapot lekérdezése...</div>
+            <!-- A "Mit fog csinálni a gomb" kártya TÖRÖLVE (2026-09-07, explicit user
+                 decision: "kurva felesleges az egész"). A `winact-plan` doboz csak AKADÁLY
+                 esetén jelenik meg (lásd renderWinAct): ha a gomb le van tiltva, az okot ki
+                 KELL írni, különben a technikus nem tudja, mi a teendő. -->
+            <div id="winact-plan"></div>
+            <!-- A "KMS-kiszolgáló törlése" és a "Telefonos aktiválás" gomb KIVÉVE
+                 (2026-09-14, explicit user decision). A mögöttük lévő Python-metódusok
+                 ÉLNEK: a `clear_kms_server`-t a CLI aktiválás-menüje továbbra is kínálja,
+                 az `open_activation_tool` 'phone' kulcsa pedig egy lookup-tábla sora -
+                 egyik sem holt kód, ne töröld. -->
+            <div class="winact-btnrow">
+              <button class="btn btn-primary" onclick="activateWindows()" id="btn-winact">🔓 Windows aktiválása</button>
+              <button class="btn btn-sm" onclick="api().open_activation_tool('settings')">⚙️ A Windows aktiválás-oldala</button>
+            </div>
           </div>
         </div>
 
-        <!-- ===== 3. TOVÁBBI ESZKÖZÖK: BitLocker (a korábbi `view-bitlocker`, 2026-09-18,
-             explicit user decision: *"bele mehet ebbe a menüpontba is a bitlocker kezelő is"*),
-             Teljesítmény mód (2026-10-01, explicit user decision: *"amit az 1 katt fix végén
-             applyol a program azt a energia profilt ... azt akarom h ezt egy külön gombbal is
-             tudja a program"*; a gomb UGYANAZT a Python-függvényt hívja, amit a fix a lánc végén:
-             `_apply_performance_power_plan`, app/gui/powerplan.py), Net Blokkoló (a korábbi
-             `view-blockscript`). -->
-        <div class="panel glass bk-sec sec-orange">
+        <div class="panel glass bk-sec sec-purple" id="os-sec-office">
           <div class="bk-sec-head"><span class="bk-sec-n">3</span><div>
-            <div class="bk-sec-t">🧰 További rendszer-eszközök</div>
-            <div class="bk-sec-d">A BitLocker kikapcsolása, a teljesítmény-mód energiaséma, a Net Blokkoló script és az Office teljes eltávolítása.</div></div></div>
-          <!-- 2026-11-26 (explicit user decision: „üres sorok, nagy helyek … semmi se ocd-s”):
-               három egyforma, rövid kártya egy sorban, alattuk az Office teljes szélességben
-               (a négy kapcsolója 2×2-ben), hogy egyik kártya se nyújtsa meg a többit. -->
-          <div class="cards bk-cards os-tools">
-            <div class="card glass">
-              <div class="card-title">🔒 BitLocker</div>
-              <div class="card-desc">A rendszermeghajtó titkosításának állapota és végleges kikapcsolása. A dekódolás akár <b>órákig</b> tarthat a háttérben, a gép közben használható.</div>
-              <div class="wu-status unknown" id="bl-status">Állapot lekérdezése...</div>
-              <div class="winact-btnrow">
-                <button class="btn btn-danger" onclick="disableBitlocker()" id="btn-bitlocker">🔓 BitLocker Kikapcsolása</button>
-                <button class="btn btn-sm" onclick="checkBitlockerStatus()">🔄 Állapot</button>
+            <div class="bk-sec-t">📄 Office</div>
+            <div class="bk-sec-d">Állapot, aktiválás, ikonok az asztalra és a teljes eltávolítás.</div></div></div>
+          <div class="os-stack">
+            <div class="bk-step">
+              <div class="bk-step-t"><span class="bk-num">A</span> Állapot és aktiválás</div>
+              <div class="os-row">
+                <div id="winact-office">Állapot lekérdezése...</div>
+                <div class="winact-btnrow">
+                  <button class="btn btn-primary" onclick="activateOffice()" id="btn-officeact">📄 Office aktiválása</button>
+                  <button class="btn" onclick="createOfficeShortcuts()" id="btn-officelnk"
+                          title="A telepített Office-programok (Word, Excel, PowerPoint, Outlook…) parancsikonja a közös asztalra, ugyanazzal a névvel és ikonnal, mint a Start menüben. Ami már kint van, azt nem teszi ki még egyszer.">🖥️ Office-ikonok az asztalra</button>
+                </div>
               </div>
-            </div>
-            <div class="card glass">
-              <div class="card-title">⚡ Teljesítmény mód</div>
-              <div class="card-desc">Ugyanaz, mint az <b>1 kattintásos fix végén</b>: Teljesítménycentrikus séma a ReviOS értékeivel, hálózaton és akkun is. Az alváshoz nem nyúl. Visszaállítás: Gépház › Rendszer › Energiaellátás.</div>
-              <div class="wu-status unknown" id="pp-status">Állapot lekérdezése...</div>
-              <div class="winact-btnrow">
-                <button class="btn btn-primary" onclick="applyPerformanceMode()" id="btn-perfmode">⚡ Teljesítmény Mód Beállítása</button>
-                <button class="btn btn-sm" onclick="checkPowerPlanStatus()">🔄 Állapot</button>
-              </div>
-            </div>
-            <div class="card glass">
-              <div class="card-title">🚫 Net Blokkoló (block.bat)</div>
-              <div class="card-desc">Letölti a <code>block.bat</code>-ot a <code>C:\DriverVarazslo</code> mappába, de <b>nem futtatja</b>. Másold abba a mappába, amit blokkolni akarsz: dupla kattintásra az összes ottani <code>.exe</code> internet-elérését letiltja a tűzfalban.</div>
-              <div class="winact-btnrow">
-                <button class="btn btn-primary" onclick="downloadBlockScript()" id="btn-blockscript">⬇️ block.bat Letöltése</button>
-              </div>
+              <!-- Csak akkor szól, ha van mit mondani: nincs beállítva a csomag linkje (a gomb le is
+                   van tiltva) vagy az indítandó .bat neve. Beállított csomagnál csend. -->
+              <div id="officeact-plan"></div>
             </div>
             <!-- OFFICE ELTÁVOLÍTÁSA (2026-11-26, explicit user decision): a Microsoft Get Help
                  parancssori változata (GetHelpCmd, OfficeScrubScenario); remove_office (app/winact_core.py). -->
-            <div class="card glass os-wide">
-              <div class="card-title">🗑️ Office teljes eltávolítása</div>
+            <div class="bk-step">
+              <div class="bk-step-t"><span class="bk-num">B</span> Teljes eltávolítás</div>
               <div class="os-wide-body">
-                <div class="card-desc">A <b>Microsoft saját eltávolítójával</b> minden Office-verziót leszed, utána a maradékot is (mappák, registry, szolgáltatás, ütemezett feladatok, Office-ikonok). Kérdés nélkül megy végig (10–30 perc), a végén visszaellenőriz. Előtte zárd be az Office-ablakokat; internet kell hozzá.
+                <div class="card-desc">A <b>Microsoft saját eltávolítójával</b> minden Office-verziót leszed, utána a maradékot is (mappák, registry, szolgáltatás, ütemezett feladatok, ikonok). Kérdés nélkül megy végig (10–30 perc), a végén visszaellenőriz. Előtte zárd be az Office-ablakokat.
                   <div class="os-safe">🛡️ <b>Csak a programot törli.</b> A felhasználó fájljai (Word, Excel, PowerPoint, PDF, sablonok, aláírások, Outlook-levelek .pst/.ost) <b>mind megmaradnak</b>.</div>
                 </div>
                 <div class="os-toggles">
@@ -2662,10 +2675,44 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
                   <label class="toggle"><input type="checkbox" id="officedel-remove-hub"><span class="toggle-track"></span><span>📱 A „Microsoft 365 (Office)” appot is törölje<small>csak egy indító, az Office-t nem érinti</small></span></label>
                 </div>
               </div>
-              <div class="winact-btnrow os-wide-foot">
-                <button class="btn btn-danger" onclick="removeOffice()" id="btn-officedel">🗑️ Office Eltávolítása</button>
-                <button class="btn btn-sm" onclick="createOfficeShortcuts()" id="btn-officelnk"
-                        title="A telepített Office-programok (Word, Excel, PowerPoint, Outlook…) parancsikonja a közös asztalra, ugyanazzal a névvel és ikonnal, mint a Start menüben. Ami már kint van, azt nem teszi ki még egyszer.">🖥️ Office-ikonok az asztalra</button>
+              <div class="winact-btnrow">
+                <button class="btn btn-danger" onclick="removeOffice()" id="btn-officedel">🗑️ Office eltávolítása</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. GÉP-BEÁLLÍTÁSOK: BitLocker (2026-09-18, explicit user decision: *"bele mehet ebbe a
+             menüpontba is a bitlocker kezelő is"*), Teljesítmény mód (2026-10-01, explicit user decision;
+             UGYANAZT a Python-függvényt hívja, amit a fix a lánc végén: `_apply_performance_power_plan`,
+             app/gui/powerplan.py), Net Blokkoló. -->
+        <div class="panel glass bk-sec sec-orange" id="os-sec-gep">
+          <div class="bk-sec-head"><span class="bk-sec-n">4</span><div>
+            <div class="bk-sec-t">🧰 Gép-beállítások</div>
+            <div class="bk-sec-d">Lemeztitkosítás, energiaséma és programok netelérésének letiltása.</div></div></div>
+          <div class="cards bk-cards os-tools">
+            <div class="card glass">
+              <div class="card-title">🔒 BitLocker</div>
+              <div class="card-desc">A titkosítás kikapcsolása órákig is tarthat a háttérben, a gép közben használható és ki is kapcsolható.</div>
+              <div class="wu-status unknown" id="bl-status">Állapot lekérdezése...</div>
+              <div class="os-vols" id="bl-vols"></div>
+            </div>
+            <div class="card glass">
+              <div class="card-title">⚡ Teljesítmény mód</div>
+              <div class="card-desc">Ugyanaz, mint az <b>1 kattintásos fix végén</b>: Teljesítménycentrikus séma a ReviOS értékeivel, hálózaton és akkun is. Az alváshoz nem nyúl.</div>
+              <div class="wu-status unknown" id="pp-status">Állapot lekérdezése...</div>
+              <div class="winact-btnrow">
+                <button class="btn btn-primary" onclick="applyPerformanceMode()" id="btn-perfmode">⚡ Teljesítmény mód</button>
+                <button class="btn btn-sm" onclick="applyBalancedMode()" id="btn-balanced" title="A Windows alapbeállítása: csendesebb, akkumulátorról hosszabb üzemidő">⚖️ Vissza kiegyensúlyozottra</button>
+              </div>
+            </div>
+            <div class="card glass">
+              <div class="card-title">🚫 Net Blokkoló (block.bat)</div>
+              <div class="card-desc">Letölti a <code>block.bat</code>-ot, de <b>nem futtatja</b>. Másold abba a mappába, amit blokkolni akarsz: dupla kattintásra az ottani összes <code>.exe</code> internet-elérését letiltja a tűzfalban.</div>
+              <div class="card-desc">Visszavonás: Win + R, <code>wf.msc</code>, Kimenő szabályok, a <code>BlockOut-</code> kezdetűek törlése.</div>
+              <div id="block-result" class="os-result"></div>
+              <div class="winact-btnrow">
+                <button class="btn btn-primary" onclick="downloadBlockScript()" id="btn-blockscript">⬇️ block.bat letöltése</button>
               </div>
             </div>
           </div>
@@ -3022,7 +3069,7 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
         </div>
       </div>
 
-      <!-- VIEW: Stress Teszt & Szervíz Programok -->
+      <!-- VIEW: Stress Teszt & Szervizprogramok -->
       <div class="view" id="view-stress">
         <!-- Automata stress teszt hero -->
         <div class="stress-hero">
@@ -3115,48 +3162,36 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
 
       </div>
 
-      <!-- VIEW: Szervízprogramok könyvtára (2026-10-30, explicit user decision: a programok külön
+      <!-- VIEW: Szervizprogramok könyvtára (2026-10-30, explicit user decision: a programok külön
            menüpontba, a régi 621 MB-os stresstools.zip helyett programonkénti csomagokkal; a
            licences programok a bolt Drive-járól, jelszóval - app/toollib_core.py). Az azonosítók
            (tool-grid, svc-badge, btn-tools-*) változatlanok, csak ide költöztek. -->
       <div class="view" id="view-toollib">
         <div class="view-hero vh-teal" data-emoji="🧰">
           <div class="vh-text">
-            <div class="vh-title">🧰 Szervízprogramok könyvtára</div>
-            <div class="vh-sub">A szerviz programjai egy helyen. <b>Mindegyik azonnal indítható, telepítés nélkül</b>; első alkalommal csak az az egy program töltődik le. A <b>☁️ licences</b> programok a bolt Google Drive-járól jönnek: az első letöltéskor jelszót kér (ugyanazt, mint a naplóknál), és ezen a gépen megjegyzi.</div>
-            <div class="vh-chips">
-              <span class="hero-chip">📦 Programonkénti letöltés</span>
-              <span class="hero-chip">▶ Portable vagy telepítve</span>
-              <span class="hero-chip">☁️ Licences programok: jelszó egyszer</span>
-            </div>
+            <div class="vh-title">🧰 Szervizprogramok könyvtára <span class="count-badge" id="svc-badge"></span></div>
+            <div class="vh-sub">Kattints az <b>▶ Indítás</b> gombra: a program telepítés nélkül elindul. Első alkalommal letöltődik, csak az az egy, utána azonnal nyílik.</div>
           </div>
           <div class="vh-actions">
             <button class="btn btn-sm" id="toollib-forget" style="display:none" onclick="forgetToollibPassword()" title="A megjegyzett Drive-jelszó törlése erről a gépről">🔓 Jelszó elfelejtése</button>
           </div>
+          <!-- 2026-11-26 (felhasználói kép: „nem igazán tudom eldönteni, hogy ezt el tudnám-e
+               indítani”): háromtételes jelmagyarázat, a kártyákon ugyanezek a jelek. -->
+          <div class="tool-legend">
+            <div><b>⚙️ Automatikus beállítás</b><span>A FurMark, a Prime95 és a Linpack a stressz-teszt beállításaival indul, mindig a letöltött példány. A többi a saját képernyőjével nyílik; ha telepítve van, a telepített.</span></div>
+            <div><b>☁️ Licences</b><span>A bolt Google Drive-járól jön. Az első letöltéskor jelszót kér (ugyanazt, mint a naplóknál), és ezen a gépen megjegyzi.</span></div>
+            <div><b>☑ Kijelölés a kártya sarkában</b><span>Ha maradjon a gépen: a kijelölteket lent telepítheted (Program Files + asztali ikon), vagy törölheted.</span></div>
+          </div>
         </div>
 
-        <!-- Szervíz programok -->
-        <div class="panel glass">
-          <div class="panel-header-row">
-            <div class="panel-title" style="margin-bottom:0"><span class="emoji">🧰</span> Programok</div>
-            <span class="count-badge" id="svc-badge"></span>
-          </div>
-          <!-- 2026-11-26 (felhasználói kép: „nem igazán tudom eldönteni, hogy ezt el tudnám-e
-               indítani”): a régi bekezdés helyett egy háromtételes jelmagyarázat, a kártyákon
-               ugyanezek a jelek. A működés változatlan. -->
-          <div class="tool-legend">
-            <div><b>▶ Indítás</b><span>Azonnal fut, telepítés nélkül. Ha a program telepítve van, a telepített példány indul.</span></div>
-            <div><b>⚙️ Automatikus beállítás</b><span>A FurMark, a Prime95 és a Linpack pontosan a stressz-teszt beállításaival indul. A többi a saját beállító képernyőjével nyílik meg.</span></div>
-            <div><b>☑ Kijelölés</b><span>A kártya jobb felső sarkában. A kijelölt programokat lent telepítheted (Program Files + asztali ikon) vagy törölheted.</span></div>
-          </div>
-          <div class="tool-groups" id="tool-grid"></div>
-          <div class="tool-bar">
-            <span class="tool-bar-n" id="tool-pick-count">Nincs kijelölt program.</span>
-            <button class="btn btn-primary" onclick="installServiceTools()" id="btn-tools-install" disabled
-                    title="A kijelölt programok a Program Files (x86) alá kerülnek, asztali parancsikonnal">📥 Kijelöltek telepítése</button>
-            <button class="btn btn-danger" onclick="uninstallServiceTools()" id="btn-tools-uninstall" disabled
-                    title="A kijelölt programok mappája és parancsikonja törlődik; telepítés nélkül továbbra is indíthatók">🗑️ Kijelöltek törlése</button>
-          </div>
+        <!-- A csoportok (TOOL_GROUPS) egyenként színes szakaszok, a `renderToolGrid` rajzolja. -->
+        <div id="tool-grid"></div>
+        <div class="tool-bar">
+          <span class="tool-bar-n" id="tool-pick-count">Nincs kijelölt program.</span>
+          <button class="btn btn-primary" onclick="installServiceTools()" id="btn-tools-install" disabled
+                  title="A kijelölt programok a Program Files (x86) alá kerülnek, asztali parancsikonnal">📥 Kijelöltek telepítése</button>
+          <button class="btn btn-danger" onclick="uninstallServiceTools()" id="btn-tools-uninstall" disabled
+                  title="Törlés előtt kiírja, pontosan melyik mappa törlődik; telepítés nélkül továbbra is indíthatók">🗑️ Kijelöltek törlése</button>
         </div>
       </div>
 
@@ -3590,7 +3625,7 @@ th,.mm-pop-sec,.bk-sub-t,.cm-now-l,.cm-ctl-t,.cm-slot-t,.cm-det-t,.cm-lib th,.cm
       <div id="mc-note-row" style="display:none;margin-top:14px">
         <textarea id="mc-note-input" rows="3" placeholder="Pl.: időszakos fagyás játék közben, gyanús kattogó hang a gépből..." style="width:100%;padding:10px 12px;border-radius:var(--r-sm);border:1px solid var(--glass-border);background:rgba(20,12,38,0.6);color:var(--text);font:13px var(--font);resize:vertical"></textarea>
       </div>
-      <!-- Jelszó bekérése (showPasswordPrompt): a Szervízprogramok könyvtárának licences programjaihoz. -->
+      <!-- Jelszó bekérése (showPasswordPrompt): a Szervizprogramok könyvtárának licences programjaihoz. -->
       <div id="mc-pw-row" style="display:none;margin-top:14px">
         <input type="password" id="mc-pw-input" class="pw-input" style="width:100%" placeholder="Jelszó" onkeydown="if(event.key==='Enter')resolveConfirm(true)">
       </div>
@@ -3885,7 +3920,7 @@ window.addEventListener('pywebviewready', async () => {
     loadLogsViewInfo();
     // A riport "teszt-SSD" pipájának alapállapota (USB-s rendszerlemez?). AutoFix-lábon
     // kimarad (senki nem nézi), ott a kezdőlapra lépés / a riport gomb futtatja utólag.
-    if (!isResumeLeg) ensureReportDefaults();
+    if (!isResumeLeg) { ensureReportDefaults(); loadLastReport(); }
     document.querySelector('.sidebar-title').classList.add('on-home');
     
     if (data.resume_mode || data.resume_step1 || data.resume_clockfix) {
@@ -4027,11 +4062,7 @@ window.handlePyEvent = function(payload) {
       if (hwScanMeta) { hwScanMeta.store_apps_missing = data.missing || []; hwScanMeta.store_apps_unknown = false; renderHwSummary(); }
       break;
     case 'bitlocker_status':
-      const blEl = document.getElementById('bl-status');
-      if (blEl) {
-        blEl.textContent = 'Jelenlegi állapot: ' + (data.status || 'Ismeretlen');
-        blEl.className = 'wu-status ' + (data.color || 'unknown');
-      }
+      osPush('bl', renderBitlocker, data);
       break;
     case 'ask_reboot':
       showConfirm('Újraindítás Szükséges', 'A driverek telepítése sikeresen befejeződött.\n\nSzeretnéd most AZONNAL újraindítani a számítógépet a változások érvénybe lépéséhez?').then(res => {
@@ -4049,6 +4080,9 @@ window.handlePyEvent = function(payload) {
       break;
     case 'boot_fixer_ready':
       onBootFixerReady(data);
+      break;
+    case 'tool_starting':
+      onToolStarting(data);
       break;
     case 'dl_progress':
       onDlProgress(data);
@@ -4081,7 +4115,7 @@ window.handlePyEvent = function(payload) {
       renderDisplayInfo(data);
       break;
     case 'power_plan_status':
-      renderPowerPlanStatus(data);
+      osPush('pp', renderPowerPlanStatus, data);
       break;
     case 'tempclean_sizes':
       renderTempSizes(data);
@@ -4090,7 +4124,7 @@ window.handlePyEvent = function(payload) {
       cmShowResetResult(data);
       break;
     case 'activation_status':
-      renderActivationStatus(data);
+      osPush('act', renderActivationStatus, data);
       break;
   }
 };
@@ -4566,13 +4600,13 @@ function switchView(name) {
   if (name === 'backup') loadBackupView();
   // A KEZDŐLAP a naplók-kártyát is tartalmazza (2026-09-18), ezért itt fut a letöltési
   // mappa útvonalának kiírása. Nem drága: egy szinkron API-hívás.
-  if (name === 'home') { loadLogsViewInfo(); ensureReportDefaults(); }
+  if (name === 'home') { loadLogsViewInfo(); ensureReportDefaults(); loadLastReport(); }
 
   /* AZ "OPERÁCIÓS RENDSZER" NÉZET HÁROM KORÁBBI NÉZETET FOG ÖSSZE (2026-09-18), ezért
-     belépéskor MIND A HÁROM állapotát be kell olvasni - ha egy kimaradna, a hozzá
+     belépéskor MINDEGYIK állapotát be kell olvasni - ha egy kimaradna, a hozzá
      tartozó panel az előző gép adatait vagy egy "Állapot lekérdezése..." szöveget
-     mutatna, ami hibának néz ki. Mindhárom aszinkron és egymástól független. */
-  if (name === 'os') { checkWuStatus(); loadWinActView(); checkBitlockerStatus(); checkPowerPlanStatus(); }
+     mutatna, ami hibának néz ki. Mind aszinkron és egymástól független. */
+  if (name === 'os') refreshOsView();
   // (A tároló/firmware kapcsolók 2026-09-02-én eltűntek a nézetből - nincs mit
   //  visszaállítani belépéskor, a program soha nem keres rájuk.)
   // A keresési-mód kártyák feliratát/színét be kell állítani a nézetbe lépéskor: a
@@ -5214,19 +5248,76 @@ function cmShowResetResult(res) {
   c.textContent = 'Bezárás';
 }
 
-/* ========== BITLOCKER ========== */
-function checkBitlockerStatus() {
-  const blEl = document.getElementById('bl-status');
-  if (blEl) {
-    blEl.textContent = 'Állapot lekérdezése...';
-    blEl.className = 'wu-status unknown';
-    api().get_bitlocker_status().then(res => {
-      if (res) {
-        blEl.textContent = 'Jelenlegi állapot: ' + (res.status || 'Ismeretlen');
-        blEl.className = 'wu-status ' + (res.color || 'unknown');
-      }
-    }).catch(e => console.error(e));
+/* ========== OPERÁCIÓS RENDSZER NÉZET (2026-12-29) ==========
+   Négy független állapot: WU, licencek, BitLocker, energiaséma. Mindegyiknek van egy csempéje felül és
+   egy részletes helye lent. A lekérdezések másodpercekig futnak, ezért minden válasz a saját kérésének
+   sorszámához kötött: egy megkésett régi válasz nem írhatja felül az újabbat (`osSeq`). */
+const osSeq = { wu: 0, act: 0, bl: 0, pp: 0 };
+let blTimer = null;
+function osTile(key, state, value, sub) {
+  const el = document.getElementById('ost-' + key);
+  el.className = 'os-tile ' + state;               // ok | warn | bad | info | busy | unknown
+  el.children[1].textContent = value;
+  el.children[2].textContent = sub || '';
+}
+function osWait(...keys) { keys.forEach(k => osTile(k, 'busy', '…', 'lekérdezés')); }
+async function osLoad(key, call, render, fail) {
+  const n = ++osSeq[key];
+  try {
+    const r = await call();
+    if (osSeq[key] === n) render(r);
+  } catch (e) {
+    if (osSeq[key] === n) fail(e);
   }
+}
+function osPush(key, render, data) { osSeq[key]++; render(data); }   // a Python maga küldte: ez a legfrissebb
+function refreshOsView() { checkWuStatus(); loadWinActView(); checkBitlockerStatus(); checkPowerPlanStatus(); }
+function osJump(id) {
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.getElementById(id).scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+}
+
+/* ========== BITLOCKER ========== */
+function checkBitlockerStatus(quiet) {
+  if (!quiet) {
+    osWait('bl');
+    const el = document.getElementById('bl-status');
+    el.style.display = '';
+    el.textContent = 'Állapot lekérdezése...';
+    el.className = 'wu-status unknown';
+    document.getElementById('bl-vols').innerHTML = '';
+  }
+  osLoad('bl', () => api().get_bitlocker_status(), renderBitlocker,
+    e => renderBitlocker({ status: 'Nem kérdezhető le: ' + e, color: 'unknown' }));
+}
+let blVolumes = [];
+function renderBitlocker(st) {
+  st = st || {};
+  blVolumes = st.volumes || [];
+  // Ha van meghajtó-lista, minden sor kiírja a saját állapotát: az összegző sor csak hibánál kell.
+  const el = document.getElementById('bl-status');
+  el.style.display = blVolumes.length ? 'none' : '';
+  el.textContent = st.status || 'Az állapot nem olvasható';
+  el.className = 'wu-status ' + (st.color || 'unknown');
+  const state = { enabled: 'ok', warning: 'warn', working: 'busy' };
+  document.getElementById('bl-vols').innerHTML = blVolumes.map((v, i) =>
+    '<div class="os-vol"><div><b>' + esc(v.mount) + '</b> <small>' + (v.system ? 'Windows · ' : '')
+    + (v.size_gb ? esc(v.size_gb) + ' GB' : '') + '</small><div class="os-vol-t ' + (state[v.color] || 'unknown') + '">'
+    + esc(v.text) + '</div>' + (v.blocked ? '<div class="os-vol-b">' + esc(v.blocked) + '</div>' : '') + '</div>'
+    + (v.can_disable ? '<button class="btn btn-sm btn-danger"' + (v.system ? ' id="btn-bitlocker"' : '')
+        + (v.blocked ? ' disabled' : '') + ' onclick="disableBitlocker(' + i + ')">🔓 Kikapcsolás</button>' : '')
+    + '</div>').join('');
+
+  const enc = blVolumes.filter(v => v.state !== 'off' && v.state !== 'unknown');
+  if (st.busy) osTile('bl', 'busy', (blVolumes.find(v => v.state === 'decrypting') ? 'Kikapcsolás' : 'Titkosítás')
+    + ' folyamatban', st.percent === null || st.percent === undefined ? '' : st.percent + '% titkosítva');
+  else if (enc.length) osTile('bl', 'warn', 'Titkosítva', enc.map(v => v.mount).join(', '));
+  else if (st.color === 'enabled') osTile('bl', 'ok', 'Nincs titkosítva', blVolumes.map(v => v.mount).join(', '));
+  else osTile('bl', 'unknown', 'Nem olvasható', '');
+
+  // Amíg halad, percenként magától frissül - csak akkor, ha a nézet nyitva van.
+  clearTimeout(blTimer);
+  if (st.busy) blTimer = setTimeout(() => { if (currentView === 'os') checkBitlockerStatus(true); }, 60000);
 }
 
 /* TELJESÍTMÉNY MÓD (2026-10-01): az állapotsor és a gomb. A beállítás UGYANAZ, mint az 1
@@ -5234,41 +5325,45 @@ function checkBitlockerStatus() {
    GUID-jából dönti el, nem a (lokalizált) névből. */
 function checkPowerPlanStatus() {
   const el = document.getElementById('pp-status');
-  if (!el) return;
   el.textContent = 'Állapot lekérdezése...';
   el.className = 'wu-status unknown';
-  api().get_power_plan_status().then(renderPowerPlanStatus).catch(e => {
-    el.textContent = 'Az energiaséma nem kérdezhető le: ' + e;
-    el.className = 'wu-status unknown';
-  });
+  osWait('pp');
+  osLoad('pp', () => api().get_power_plan_status(), renderPowerPlanStatus, () => renderPowerPlanStatus({}));
 }
 function renderPowerPlanStatus(st) {
-  const el = document.getElementById('pp-status');
-  if (!el) return;
   st = st || {};
   const name = st.name || '?';
-  const map = {
-    performance: ['Aktív séma: ' + name + ' — teljesítmény-séma', 'enabled'],
-    ultimate:    ['Aktív séma: ' + name + ' — Végső teljesítmény', 'enabled'],
-    balanced:    ['Aktív séma: ' + name + ' — energiatakarékos irányú, a gép lassabb lehet', 'warning'],
-    saver:       ['Aktív séma: ' + name + ' — energiatakarékos, a gép lassabb lehet', 'warning'],
-    custom:      ['Aktív séma: ' + name + ' — egyedi séma', 'unknown'],
-    offline:     ['Offline módban nem értelmezhető (a futó rendszer sémáját mutatná)', 'unknown'],
-    unknown:     ['Az aktív energiaséma nem kérdezhető le', 'unknown']
+  const map = {       // fajta: [magyarázat, a sor színe, a csempe állapota]
+    performance: ['teljesítmény-séma', 'enabled', 'ok'],
+    ultimate:    ['végső teljesítmény', 'enabled', 'ok'],
+    balanced:    ['a gép lassabb lehet', 'warning', 'warn'],
+    saver:       ['energiatakarékos, a gép lassabb lehet', 'warning', 'warn'],
+    custom:      ['egyedi séma', 'unknown', 'info']
   };
-  const v = map[st.kind] || map.unknown;
-  el.textContent = v[0];
-  el.className = 'wu-status ' + v[1];
+  const v = map[st.kind];
+  const el = document.getElementById('pp-status');
+  el.textContent = v ? name + ' — ' + v[0]
+    : st.kind === 'offline' ? 'Offline módban nem értelmezhető' : 'Az aktív energiaséma nem kérdezhető le';
+  el.className = 'wu-status ' + (v ? v[1] : 'unknown');
+  if (v) osTile('pp', v[2], name, v[0]);
+  else osTile('pp', 'unknown', 'Nem olvasható', '');
+  document.getElementById('btn-balanced').disabled = st.kind === 'balanced';
 }
 function applyPerformanceMode() {
   api().apply_performance_mode();
 }
+function applyBalancedMode() {
+  api().apply_balanced_mode();
+}
 
-async function disableBitlocker() {
-  const ok = await showConfirm('BitLocker kikapcsolása', 'Biztosan véglegesen kikapcsolod a BitLocker titkosítást ezen a meghajtón?\n\nA folyamat a háttérben órákig is eltarthat!');
-  if (ok) {
-    api().disable_bitlocker();
-  }
+async function disableBitlocker(i) {
+  const v = blVolumes[i];
+  if (!v) return;
+  const ok = await showConfirm('BitLocker kikapcsolása: ' + v.mount,
+    'A Windows a háttérben visszafejti a(z) ' + v.mount + ' meghajtót. Ez órákig is tarthat; a gép közben használható, és ki is kapcsolható.\n\n'
+    + 'Utána a lemez tartalma jelszó nélkül olvasható, ha valaki kiveszi a gépből.'
+    + (v.note ? '\n\n⚠️ ' + v.note : '') + '\n\nIndulhat?');
+  if (ok) api().disable_bitlocker(v.mount);
 }
 
 /* ========== MELYIK WINDOWS? - a nézetek saját rendszer-választója (2026-11-05) ==========
@@ -7593,24 +7688,27 @@ async function installSelectedHw() {
 
 
 /* ========== WU MANAGEMENT ========== */
-async function checkWuStatus() {
-  try {
-    const s = await api().check_wu_status();
-    updateWuStatus(s);
-  } catch (e) {
-    updateWuStatus({ status: 'Hiba: ' + e, color: 'unknown' });
-  }
+function checkWuStatus() {
+  osWait('wu', 'drv');
+  osLoad('wu', () => api().check_wu_status(), updateWuStatus,
+    e => updateWuStatus({ status: 'Hiba: ' + e, color: 'unknown' }));
 }
 function updateWuStatus(data) {
+  data = data || {};
   const el = document.getElementById('wu-status');
-  el.textContent = 'Állapot: ' + (data.status || 'Ismeretlen');
-  el.className = 'wu-status ' + (data.color || 'unknown');
-  const box = document.getElementById('wu-status-lines');
-  box.innerHTML = '';
-  for (const ln of (data.lines || [])) {
-    const d = document.createElement('div');
-    d.textContent = ln;
-    box.appendChild(d);
+  el.textContent = data.status || 'Az állapot nem olvasható';
+  // Semleges sor: a tiltás és a szünet itt nem hiba, hanem a kért állapot. Piros csak a kikapcsolt szolgáltatás.
+  const off = data.pause === 'Letiltva';
+  el.className = 'wu-status os-line ' + (off ? 'disabled' : 'unknown');
+  // A szünet és a driver-tiltás a csempéken és a fenti sorban van: ide csak az kerül, ami azon felül
+  // mondanivaló (a Windows újraindítást vár, egy elhalasztott művelet befejezésre vár).
+  document.getElementById('wu-status-lines').innerHTML = (data.notes || []).map(n => '<div>' + esc(n) + '</div>').join('');
+  if (data.pause) {
+    osTile('wu', off ? 'bad' : data.paused ? 'ok' : 'info', data.pause, data.pause_sub);
+    osTile('drv', data.drivers_off ? 'ok' : 'warn', data.drivers, data.drivers_sub);
+  } else {
+    osTile('wu', 'unknown', 'Nem olvasható', '');
+    osTile('drv', 'unknown', 'Nem olvasható', '');
   }
 }
 async function startAutoFix(skipConfirm = false) {
@@ -7752,14 +7850,18 @@ function ensureReportDefaults() {
 }
 
 async function generateSystemReport() {
-  await ensureReportDefaults();
-  const note = await showPromptTextarea('Rendszer Riport Generálása', 'Írhatsz egy rövid megjegyzést a géphez (pl. amit tapasztaltál), ami bekerül a riportba is - vagy hagyd üresen és nyomd meg a gombot.');
-  if (note === null) return;
-  document.getElementById('btn-report').disabled = true;
-  document.getElementById('btn-report').textContent = '⏳ Adatok letapogatása...';
+  const btn = document.getElementById('btn-report'), label = '📄 Riport készítése';
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '⏳ Egy pillanat...';     // a lemez felismerése eltarthat pár mp-ig
   try {
+    await ensureReportDefaults();
+    const note = await showPromptTextarea('Rendszer Riport Generálása', 'Írhatsz egy rövid megjegyzést a géphez (pl. amit tapasztaltál), ami bekerül a riportba is - vagy hagyd üresen és nyomd meg a gombot.');
+    if (note === null) return;
+    btn.textContent = '⏳ Készül a riport...';
     const skipEl = document.getElementById('report-skip-sysdisk');
     const res = await api().generate_system_report(note, !!(skipEl && skipEl.checked));
+    loadLastReport();
     if (res && res.success) {
       const choice = await showConfirm3('Kész!', 'A rendszer riport sikeresen elkészült:\n' + res.path + '\n\nMegnyitod most a fájlt a böngésződben?', 'Megnyitás böngészőben', '🖨️ Microstore bolti nyomtatóval nyomtatás', 'Mégse', 'btn-warning');
       if (choice === true) {
@@ -7771,12 +7873,37 @@ async function generateSystemReport() {
   } catch (e) {
     toast('Generálási hiba: ' + e, 'error');
   } finally {
-    document.getElementById('btn-report').disabled = false;
-    document.getElementById('btn-report').textContent = '📄 HTML Riport Generálása';
+    btn.disabled = false;
+    btn.textContent = label;
   }
 }
 
-/* ========== NET BLOKKOLÓ SCRIPT (block.ps1) ========== */
+/* A legutóbbi riport sora (2026-12-29): a lap elkészülte után a „Kész!” ablak bezárásával a riport eddig
+   elérhetetlen volt a programból. A gép típusa is ki van írva: a teszt-SSD gépről gépre vándorol, tehát a
+   lemezen lévő riport egy MÁSIK gépé is lehet. */
+let lastReport = null;
+async function loadLastReport() {
+  const box = document.getElementById('report-last');
+  try {
+    lastReport = await api().get_last_report();
+  } catch (e) {
+    lastReport = null;
+    box.textContent = 'Nem olvasható be: ' + e;
+    return;
+  } finally {
+    ['btn-report-open', 'btn-report-print'].forEach(id => { document.getElementById(id).disabled = !lastReport; });
+  }
+  box.innerHTML = lastReport
+    ? '<b>' + esc(lastReport.model || 'Ismeretlen gép') + '</b><span>Készült: ' + esc(lastReport.when) + '</span>'
+    : '<span>Még nem készült riport.</span>';
+}
+function openLastReport() { if (lastReport) api().open_file(lastReport.path); }
+async function printLastReport() {
+  if (!lastReport) return;
+  const ok = await showConfirm('Nyomtatás a bolti nyomtatóra', 'Ezt a riportot nyomtatom:\n\n' + (lastReport.model || 'Ismeretlen gép') + '\nKészült: ' + lastReport.when);
+  if (ok) api().print_via_store_printer(true);
+}
+
 /* Office-ikonok az asztalra (2026-11-27): egy kattintás, a válasz egy toast. */
 async function createOfficeShortcuts() {
   const btn = document.getElementById('btn-officelnk');
@@ -7806,22 +7933,26 @@ async function removeOffice() {
   if (ok) api().remove_office(keepSettings, keepActivation, removeHub, backupDocs);
 }
 
+/* ========== NET BLOKKOLÓ SCRIPT (block.bat) ========== */
 async function downloadBlockScript() {
   const btn = document.getElementById('btn-blockscript');
+  const box = document.getElementById('block-result');
+  box.innerHTML = '';
   btn.disabled = true;
   btn.textContent = '⏳ Letöltés...';
   try {
     const res = await api().download_block_script();
     if (res && res.success) {
-      toast('block.bat letöltve ide: ' + res.path, 'success');
+      box.innerHTML = '✅ Kész: <code>' + esc(res.path) + '</code> <button class="btn btn-sm">📂 Mappa megnyitása</button>';
+      box.querySelector('button').onclick = () => api().open_file(res.path.replace(/[\\/][^\\/]*$/, ''));
     } else {
-      toast('Letöltési hiba: ' + ((res && res.error) || 'ismeretlen hiba'), 'error');
+      box.textContent = '❌ Nem sikerült: ' + ((res && res.error) || 'ismeretlen hiba');
     }
   } catch (e) {
-    toast('Letöltési hiba: ' + e, 'error');
+    box.textContent = '❌ Nem sikerült: ' + e;
   } finally {
     btn.disabled = false;
-    btn.textContent = '⬇️ block.bat Letöltése';
+    btn.textContent = '⬇️ block.bat letöltése';
   }
 }
 
@@ -7854,28 +7985,27 @@ async function switchToCliMode() {
 /* ========== WINDOWS & OFFICE AKTIVÁLÁS ========== */
 let winActState = null;
 
-async function loadWinActView() {
-  const winEl = document.getElementById('winact-windows');
-  const offEl = document.getElementById('winact-office');
-  winEl.textContent = 'Állapot lekérdezése...';
-  offEl.textContent = 'Állapot lekérdezése...';
-  try {
-    renderActivationStatus(await api().get_activation_status());
-  } catch (e) {
-    winEl.textContent = 'Nem sikerült lekérdezni: ' + e;
-  }
+function loadWinActView() {
+  document.getElementById('winact-windows').textContent = 'Állapot lekérdezése...';
+  document.getElementById('winact-office').textContent = 'Állapot lekérdezése...';
+  osWait('win', 'office');
+  osLoad('act', () => api().get_activation_status(), renderActivationStatus,
+    e => renderActivationStatus({ error: String(e) }));
 }
 
 function renderActivationStatus(data) {
   winActState = data;
   const winEl = document.getElementById('winact-windows');
   const offEl = document.getElementById('winact-office');
-  if (!data || data.offline) {
-    winEl.textContent = 'Offline módban nem elérhető.';
-    offEl.textContent = '';
+  if (!data || data.offline || data.error) {
+    const why = data && data.offline ? 'Offline módban nem elérhető.'
+      : 'Nem sikerült lekérdezni' + (data && data.error ? ': ' + data.error : '.') + ' Próbáld újra a lap tetején az „Állapotok frissítése” gombbal.';
+    winEl.textContent = why;
+    offEl.textContent = why;
+    osTile('win', 'unknown', 'Nem olvasható', '');
+    osTile('office', 'unknown', 'Nem olvasható', '');
     return;
   }
-  if (data.error) { winEl.textContent = 'Hiba: ' + data.error; return; }
 
   const w = data.windows || {};
   const rows = [];
@@ -7896,15 +8026,20 @@ function renderActivationStatus(data) {
     ? '<div class="winact-oem">'
       + '<div class="winact-oem-title">🔑 Gyári kulcs a BIOS-ban'
       + '<span class="winact-oem-key">' + esc(w.oem_key) + '</span></div>'
-      + '<div class="winact-oem-sub">Az alaplapba van égetve, újratelepítés után is működik; '
-      + 'az aktiválás gomb ezt használja. <b>Ne cseréld le másik kulcsra.</b></div>'
+      + '<div class="winact-oem-sub">Az alaplapba van égetve, újratelepítés után is megmarad. Ahhoz a kiadáshoz való '
+      + '(Home vagy Pro), amivel a gépet eladták; az aktiválás gomb ezt használja. <b>Ne cseréld le másik kulcsra.</b></div>'
       + '</div>'
+    : w.oem_known === false
+    ? '<div class="winact-none">⚠️ <b>A gyári kulcs most nem olvasható</b>: a Windows licenc-szolgáltatása nem válaszolt, '
+      + 'ezért nem tudni, van-e a BIOS-ban.</div>'
     : '<div class="winact-none">ℹ️ <b>Ebben a gépben nincs gyári kulcs a BIOS-ban</b> '
       + '(nem gyári Windowsos gép, vagy összerakott konfiguráció).</div>';
 
   winEl.innerHTML = oemBox + '<dl class="winact-grid">'
     + rows.map(r => '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>').join('')
     + '</dl>';
+  osTile('win', { ok: 'ok', error: 'bad' }[w.status_color] || 'unknown', w.status_text || 'Nem olvasható',
+    (w.os_caption || '').replace(/^Microsoft /, ''));
 
   // A "mit fog csinálni a gomb" magyarázat CSAK AKKOR jelenik meg, ha a gomb NEM
   // indulhat (2026-09-07, explicit user decision: a kártya felesleges volt). A tiltás
@@ -7918,7 +8053,11 @@ function renderActivationStatus(data) {
   document.getElementById('btn-winact').disabled = !plan.ready;
 
   const o = data.office || {};
-  if (!o.products || !o.products.length) {
+  if (o.error) {
+    offEl.textContent = '⚠️ Az Office állapota nem olvasható: ' + o.error;
+    osTile('office', 'unknown', 'Nem olvasható', '');
+  } else if (!o.products || !o.products.length) {
+    osTile('office', 'info', 'Nem látszik licenc', 'nincs Office, vagy Microsoft 365');
     offEl.innerHTML = '<div style="opacity:.7">Nem található licencelt Office ezen a gépen. '
       + '(A Microsoft 365 / Store-os Office fiókhoz kötött, az itt nem jelenik meg.)</div>';
   } else {
@@ -7933,8 +8072,10 @@ function renderActivationStatus(data) {
        meg a teendőt (pl. `0xC004F00F` = a kulcs a hardverhez van kötve, a hardver
        megváltozott). Sikernél csend, hibánál magyarázat. A napló mindkét esetben a
        teljes állapotot rögzíti (Rule 0). */
+    const bad = o.products.find(p => p.status_color !== 'ok');
+    osTile('office', bad ? 'bad' : 'ok', (bad || o.products[0]).status_text, (bad || o.products[0]).name);
     offEl.innerHTML = o.products.map(p =>
-      '<div style="margin-bottom:10px"><b>' + esc(p.name || p.description) + '</b><br>'
+      '<div class="os-prod"><b>' + esc(p.name || p.description) + '</b><br>'
       + '<span class="winact-badge ' + esc(p.status_color) + '">' + esc(p.status_text) + '</span>'
       + (p.partial_key ? ' <span class="winact-key">…' + esc(p.partial_key) + '</span>' : '')
       + ((p.status_color !== 'ok' && (p.reason_text || p.reason_hex))
@@ -8005,13 +8146,12 @@ async function activateWindows() {
   // BIOS-kulcsos gépen kimondjuk, mi fog történni és miért az a jó - ez a legfontosabb
   // információ, amit a technikusnak tudnia kell a kattintás pillanatában.
   if (w.oem_key) {
-    if (!confirm('VAN GYÁRI KULCS A GÉPBEN!\n\n' + w.oem_key + '\n\n'
-      + 'Ez a kulcs az alaplapba (BIOS/UEFI) van égetve, és MINDIG MŰKÖDNI FOG — '
-      + 'újratelepítés után is megmarad.\n\n'
-      + 'NE CSERÉLD LE MÁSIK KULCSRA, bármi más csak rosszabb nála!\n\n'
-      + 'A program most EZZEL a gyári kulccsal fog aktiválni. Indulhat?')) return;
-  } else if (w.activated && !confirm('Ez a Windows MÁR aktiválva van ('
-      + (w.status_text || '') + ').\n\nBiztosan újraaktiválod?')) {
+    if (!await showConfirm('Aktiválás a gyári kulccsal', w.oem_key + '\n\n'
+      + 'Ez a kulcs az alaplapba (BIOS/UEFI) van égetve, újratelepítés után is megmarad. Ahhoz a '
+      + 'Windows-kiadáshoz való (Home vagy Pro), amivel a gépet eladták. Ne cseréld le másik kulcsra.\n\n'
+      + (w.activated ? 'Ez a Windows már aktiválva van. Újraaktiválod?' : 'Indulhat?'))) return;
+  } else if (w.activated && !await showConfirm('Már aktiválva van',
+      'Ez a Windows már aktiválva van.\n\nBiztosan újraaktiválod?')) {
     return;
   }
   try {
@@ -8558,8 +8698,8 @@ async function startStressTool(name) {
   }
 }
 
-/* ========== SZERVÍZ PROGRAMOK (kártya-grid + telepítés) ========== */
-// 2026-10-30: Szervízprogramok könyvtára. `drive: true` = licences program, a bolt Drive-járól
+/* ========== SZERVIZ PROGRAMOK (kártya-grid + telepítés) ========== */
+// 2026-10-30: Szervizprogramok könyvtára. `drive: true` = licences program, a bolt Drive-járól
 // jön jelszóval (a forrás a backendben: app/toollib_core.py PACKAGES - a kettőnek egyeznie kell).
 const SERVICE_TOOLS = [
   {key:'furmark',     icon:'🌡️', name:'FurMark',                   cat:'GPU teszt', cls:'gpu',  auto:true, desc:'GPU stressz teszt — videokártya-terhelés és stabilitás-ellenőrzés.'},
@@ -8588,13 +8728,13 @@ const SERVICE_TOOLS = [
   {key:'wlu',         icon:'🔓', name:'Windows Login Unlocker',    cat:'Jelszó',    cls:'info', drive:true, desc:'Windows-fiók jelszavának törlése egy MÁSIK (nem futó) Windowson — a Sergei pendrive-ról bootolva.'},
 ];
 
-// A Szervízprogramok nézet csoportjai (2026-11-26); a sorrend a megjelenítésé.
+// A Szervizprogramok nézet csoportjai (2026-11-26); a sorrend a megjelenítésé.
 const TOOL_GROUPS = [
-  ['🔥 Stressz és terhelés', ['furmark', 'prime95', 'linpack', 'occt']],
-  ['🧪 Memóriateszt', ['tm5', 'ycruncher', 'hcimemtest']],
-  ['📟 Diagnosztika és infó', ['hwinfo', 'hdsentinel', 'aida64', 'cpuz', 'gpuz', 'zentimings', 'thaiphoon']],
-  ['💽 Lemez, fájlok, Windows', ['macrium', 'partitionwizard', 'treesize', 'dismpp', 'teracopy', 'totalcmd']],
-  ['🧰 Egyéb eszközök', ['bluescreenview', 'ismylcdok', 'rustdesk', 'wlu']],
+  ['🔥 Stressz és terhelés', ['furmark', 'prime95', 'linpack', 'occt'], 'sec-red', 'Bírja-e a gép tartós terhelés alatt'],
+  ['🧪 Memóriateszt', ['tm5', 'ycruncher', 'hcimemtest'], 'sec-green', 'Hibázik-e a RAM vagy a memóriavezérlő'],
+  ['📟 Diagnosztika és infó', ['hwinfo', 'hdsentinel', 'aida64', 'cpuz', 'gpuz', 'zentimings', 'thaiphoon'], '', 'Hőfok, szenzorok, lemezek állapota, pontos típusok'],
+  ['💽 Lemez, fájlok, Windows', ['macrium', 'partitionwizard', 'treesize', 'dismpp', 'teracopy', 'totalcmd'], 'sec-orange', 'Klónozás, partíciók, helyfoglalás, másolás'],
+  ['🧰 Egyéb eszközök', ['bluescreenview', 'ismylcdok', 'rustdesk', 'wlu'], 'sec-purple', 'Kékhalál-elemzés, pixelteszt, távsegítség, elfelejtett jelszó'],
 ];
 
 // A programok SAJÁT ikonjai (2026-10-30, explicit user decision: az emojik helyett), az
@@ -8654,11 +8794,13 @@ function renderToolGrid() {
   // Témánként csoportosítva; amit egy új program kulcsa egyik csoportba sem sorol, az a
   // végére kerül („Egyéb”), hogy SOHA ne tűnjön el a listából.
   const placed = new Set(TOOL_GROUPS.flatMap(g => g[1]));
-  const groups = TOOL_GROUPS.map(g => [g[0], g[1].map(k => SERVICE_TOOLS.find(t => t.key === k)).filter(Boolean)]);
+  const groups = TOOL_GROUPS.map(g => [g[0], g[1].map(k => SERVICE_TOOLS.find(t => t.key === k)).filter(Boolean), g[2], g[3]]);
   const rest = SERVICE_TOOLS.filter(t => !placed.has(t.key));
-  if (rest.length) groups.push(['🧩 Egyéb', rest]);
+  if (rest.length) groups.push(['🧩 Egyéb', rest, '', '']);
   grid.innerHTML = groups.map((g, i) => `
-    <div class="bk-step"><div class="bk-step-t"><span class="bk-num">${String.fromCharCode(65 + i)}</span> ${g[0]}</div>
+    <div class="panel glass bk-sec tool-groups ${g[2]}">
+      <div class="bk-sec-head"><span class="bk-sec-n">${i + 1}</span><div>
+        <div class="bk-sec-t">${g[0]}</div><div class="bk-sec-d">${g[3]}</div></div></div>
       <div class="tool-grid">${g[1].map(card).join('')}</div></div>`).join('');
   const badge = document.getElementById('svc-badge');
   if (badge) badge.textContent = SERVICE_TOOLS.length + ' program';
@@ -8711,23 +8853,40 @@ async function refreshServiceTools() {
   refreshToollibPassword();
   try {
     const st = await api().get_service_tools_status();
+    let count = 0;
     for (const t of SERVICE_TOOLS) {
       const card = document.getElementById('tool-card-' + t.key);
       if (!card) continue;
-      const info = st && st[t.key];
-      const inst = !!(info && info.installed);
+      const info = (st && st[t.key]) || {};
+      const inst = !!info.installed;
+      if (inst) count++;
       card.classList.toggle('installed', inst);
       card.classList.toggle('notinstalled', !inst);
       // A nem telepített állapot NEM figyelmeztetés (2026-11-26): a sárga „NINCS TELEPÍTVE”
       // azt sugallta, hogy a program nem indítható, pedig telepítés nélkül is fut.
-      document.getElementById('tool-state-' + t.key).textContent = inst ? '✓ Telepítve' : 'Telepítés nélkül indul';
-      const sb = document.getElementById('tool-start-' + t.key);
-      sb.textContent = '▶ Indítás';
-      sb.title = inst ? (t.name + ' indítása a telepített mappából: ' + (info.path || '')) : (t.name + ' indítása portable módban (telepítés nélkül, a letöltött csomagból)');
+      const state = document.getElementById('tool-state-' + t.key);
+      state.textContent = inst ? '✓ Telepítve' : info.cached ? 'Letöltve, azonnal indul'
+        : 'Első indításkor letöltődik' + (info.mb ? ' (' + (info.mb < 1 ? '1 MB alatt' : '~' + Math.round(info.mb) + ' MB') + ')' : '');
+      state.title = inst ? (info.path || '') : '';
+      // A ⚙️ programok akkor is a letöltött csomagból indulnak, ha telepítve vannak (STRESS_SINGLE_AS_BULK).
+      document.getElementById('tool-start-' + t.key).title = t.name + ' indítása ' + (inst && !t.auto
+        ? 'a telepített mappából: ' + (info.path || '') : 'telepítés nélkül, a letöltött csomagból');
     }
+    const badge = document.getElementById('svc-badge');
+    if (badge) badge.textContent = SERVICE_TOOLS.length + ' program' + (count ? ' · ' + count + ' telepítve' : '');
   } catch (e) {
-    console.log('Szervíz program státusz hiba: ' + e);
+    console.log('Szervizprogram státusz hiba: ' + e);
   }
+}
+
+/* Az indítás gombja (2026-12-29): amíg a csomagot ellenőrzi vagy letölti, a gomb eddig néma volt, és a
+   második kattintás két példányt indított. A backend mondja meg (`tool_starting`), mikor indult el. */
+function onToolStarting(d) {
+  const b = document.getElementById('tool-start-' + d.key);
+  if (!b) return;
+  b.disabled = !!d.busy;
+  b.textContent = d.busy ? '⏳ Indul...' : '▶ Indítás';
+  if (!d.busy) refreshServiceTools();      // közben letöltődhetett
 }
 
 async function installServiceTools() {
@@ -8736,7 +8895,7 @@ async function installServiceTools() {
     return cb && cb.checked;
   });
   if (!picked.length) { toast('⚠️ Előbb jelöld be a kártyákon, mely programokat telepítsem!', 'warning'); return; }
-  const ok = await showConfirm('Szervíz Programok Telepítése',
+  const ok = await showConfirm('Szervizprogramok Telepítése',
     'A következő programok a Program Files (x86) alá kerülnek másolásra, asztali parancsikonnal:\n\n' +
     picked.map(t => '• ' + t.name).join('\n') + '\n\nFolytatod?');
   if (!ok) return;
@@ -8755,9 +8914,10 @@ async function uninstallServiceTools() {
     return cb && cb.checked;
   });
   if (!picked.length) { toast('⚠️ Előbb jelöld be a kártyákon, mely programokat töröljem!', 'warning'); return; }
-  const ok = await showConfirm('Szervíz Programok Törlése',
-    'A következő programok eltávolítása (ha a gyártó telepítőjével kerültek fel, a saját eltávolítójuk indul; egyébként a mappájuk törlődik a Program Files alól, az asztali parancsikonnal együtt, a futó példányuk leállítva):\n\n' +
-    picked.map(t => '• ' + t.name).join('\n') + '\n\nUtána portable módban továbbra is indíthatók. Folytatod?');
+  const plan = await api().describe_tool_removal(picked.map(t => t.key));
+  if (!plan.count) { toast('ℹ️ A kijelöltek közül egyik sincs telepítve.', 'info'); return; }
+  const ok = await showConfirm('Szervizprogramok Törlése',
+    plan.text + '\n\nHa valamelyik fut, a program leállítja. Telepítés nélkül utána is indíthatók. Törlöd?');
   if (!ok) return;
   try {
     await api().uninstall_service_tools(picked.map(t => t.key));

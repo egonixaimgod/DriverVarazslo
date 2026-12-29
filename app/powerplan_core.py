@@ -39,6 +39,10 @@ BALANCED_GUID = '381b4222-f694-41f0-9685-ff5bb260df2e'
 POWER_SAVER_GUID = 'a1841308-3541-4fab-bc81-f71556f20b4a'
 # "Végső teljesítmény" (Ultimate Performance) - a Nagy teljesítményűnél is agresszívabb.
 ULTIMATE_PERFORMANCE_GUID = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
+# Ha a beépített séma nincs a gépen, a sablon másolata EZT az azonosítót kapja (a `powercfg
+# /duplicatescheme` 2. paramétere). Saját azonosító nélkül minden újabb beállítás egy újabb azonos nevű
+# sémát hagyna a gépen (2026-12-29: a „vissza kiegyensúlyozottra” gomb óta ez a szokásos út).
+HIGH_PERFORMANCE_COPY_GUID = 'd5e0b1c4-6a37-4f52-9c1e-0d2f7a3b8e61'
 
 # A MÁR TELJESÍTMÉNYRE HANGOLT SÉMA MARAD (2026-09-28, terepi napló, Build 344): a gépen
 # egy "Revision - Ultra Performance" egyedi séma futott (egy hangolt Windows-kiadásé), és a
@@ -178,18 +182,22 @@ def ensure_high_performance_scheme(run_fn):
 
     Ha a séma nincs a gépen, LÉTREHOZZUK a beépített sablonból (`/duplicatescheme`) -
     számos OEM-image, és a modern készenlétet (Modern Standby) használó laptopok egy
-    része, egyszerűen nem listázza. A duplikálás után a séma új GUID-ot kap, ezért az
-    aktiválás annak a GUID-jával megy, nem a sablonéval."""
-    res = run_fn(['powercfg', '/setactive', HIGH_PERFORMANCE_GUID])
-    if res.returncode == 0:
-        logging.info("[POWER] A Nagy teljesítményű séma aktiválva.")
-        return True
+    része, egyszerűen nem listázza. A másolat a saját azonosítónkat kapja, így a következő
+    beállítás ezt találja meg, és nem készít újabbat."""
+    for guid in (HIGH_PERFORMANCE_GUID, HIGH_PERFORMANCE_COPY_GUID):
+        done = _activate(run_fn, guid)
+        if done is not None:
+            return done
 
-    logging.info(f"[POWER] A Nagy teljesítményű séma nincs a gépen "
-                 f"(returncode={res.returncode}) - létrehozás a beépített sablonból.")
+    logging.warning("[POWER] A Nagy teljesítményű séma nincs a gépen - LÉTREHOZÁS a beépített sablonból "
+                    f"({HIGH_PERFORMANCE_COPY_GUID}).")
     # Szöveges kimenetet parse-olunk belőle (GUID), ezért ez is az OEM-dekódolt úton megy -
     # a GUID ugyan ASCII, de egy helyen egy szabály: ami szöveget ad vissza, az így fut.
-    dup = _run_powercfg_text(run_fn, ['powercfg', '/duplicatescheme', HIGH_PERFORMANCE_GUID])
+    dup = _run_powercfg_text(run_fn, ['powercfg', '/duplicatescheme', HIGH_PERFORMANCE_GUID, HIGH_PERFORMANCE_COPY_GUID])
+    if dup.returncode != 0:
+        logging.warning(f"[POWER] Saját azonosítóval nem hozható létre (returncode={dup.returncode}: "
+                        f"{(dup.stdout or '')[:200]}) - a Windows adta azonosítóval próbálom.")
+        dup = _run_powercfg_text(run_fn, ['powercfg', '/duplicatescheme', HIGH_PERFORMANCE_GUID])
     if dup.returncode != 0:
         logging.warning(f"[POWER] A séma létrehozása sem sikerült "
                         f"(returncode={dup.returncode}): {(dup.stdout or '')[:200]}")
@@ -198,11 +206,32 @@ def ensure_high_performance_scheme(run_fn):
     if not new_guid:
         logging.warning("[POWER] A létrehozott séma GUID-ja nem olvasható ki a kimenetből.")
         return False
-    res2 = run_fn(['powercfg', '/setactive', new_guid])
-    ok = res2.returncode == 0
-    logging.info(f"[POWER] Létrehozott séma ({new_guid}) aktiválása: "
-                 f"{'sikeres' if ok else 'SIKERTELEN'}")
-    return ok
+    return bool(_activate(run_fn, new_guid))
+
+
+def _activate(run_fn, guid):
+    """Egy séma aktívvá tétele, VISSZAOLVASVA. True = ez aktív; False = a parancs lefutott, de más
+    séma maradt aktív (házirend vagy gyártói energiakezelő); None = nincs ilyen séma a gépen."""
+    res = run_fn(['powercfg', '/setactive', guid])
+    if res.returncode != 0:
+        logging.info(f"[POWER] {guid}: nem aktiválható (returncode={res.returncode}).")
+        return None
+    now, name = read_active_scheme(run_fn)
+    if now is None:
+        logging.warning(f"[POWER] {guid} aktiválva, de az aktív séma nem olvasható vissza.")
+        return True
+    if now != guid:
+        logging.warning(f"[POWER] {guid} aktiválása után is ez az aktív: {now} ({name}).")
+    return now == guid
+
+
+def restore_balanced_plan(run_fn):
+    """Vissza a Windows alapértelmezett Kiegyensúlyozott sémájára (a teljesítmény-mód ellentéte, a
+    nézet és a CLI pontja). A teljesítmény-séma a gépen marad. {'ok', 'previous_name', 'missing'}."""
+    prev, name = read_active_scheme(run_fn)
+    logging.warning(f"[POWER] VISSZA a Kiegyensúlyozott sémára (mostani: {prev}, {name or 'névtelen'})")
+    done = _activate(run_fn, BALANCED_GUID)
+    return {'ok': bool(done), 'previous_name': name or prev or 'ismeretlen', 'missing': done is None}
 
 
 def parse_setting_indexes(stdout):
@@ -294,6 +323,9 @@ def apply_performance_plan(run_fn, log=None):
             sub, setting, ac, _dc, _l = by_label[label]
             q = _run_powercfg_text(run_fn, ['powercfg', '/qh', 'SCHEME_CURRENT', sub, setting])
             got_ac, got_dc = parse_setting_indexes(getattr(q, 'stdout', ''))
+            if got_dc is not None and got_dc != _dc and got_ac == ac:
+                out['failed'].append(f'{label} (akkumulátoron)')
+                logging.warning(f"[POWER] Akkumulátoros érték eltér: {label} (kért DC={_dc}, olvasott DC={got_dc})")
             if got_ac is not None and got_ac != ac:
                 out['applied'].remove(label)
                 out['failed'].append(label)

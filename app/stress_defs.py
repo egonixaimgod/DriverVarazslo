@@ -7,7 +7,7 @@ from app.ramtest_core import RAMTEST_TOOLS
 
 
 
-# Stress Teszt / Szervíz Programok: egyenként is indítható programok, kulcs ->
+# Stress Teszt / Szervizprogramok: egyenként is indítható programok, kulcs ->
 # (megjelenített név, a stresstools.zip-ben keresett fájlnév-változatok). Egy fájlnév-
 # bejegyzés lehet pontos név VAGY fnmatch-minta ('*'/'?' joker, pl. a GPU-Z exe-je
 # verziószámot hordoz a nevében: GPU-Z.2.68.0.exe) - lásd _find_stress_tool_exes.
@@ -22,7 +22,7 @@ STRESS_TOOLS = {
     'hwinfo': ('HWiNFO64', ['hwinfo64.exe', 'hwinfo32.exe']),
     # 2026-10-26: a RAM TEST programjai egyenként is indíthatók (kártya).
     **RAMTEST_TOOLS,
-    # 2026-10-30, Szervízprogramok könyvtára (explicit user decision): a többi program a
+    # 2026-10-30, Szervizprogramok könyvtára (explicit user decision): a többi program a
     # Sergei Strelec WinPE csomagjaiból jön, egyenként (app/toollib_core.py: forrás és
     # csomag). Kikerült: NVIDIA Profile Inspector (a GPU-Z, a ZenTimings és 2026-12-23-án a
     # Thaiphoon Burner a felhasználó kérésére visszakerült, a régi zipből).

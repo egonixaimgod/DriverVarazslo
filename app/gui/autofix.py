@@ -4311,6 +4311,9 @@ class GuiAutofixMixin:
                         self.emit('toast', {'message': '❌ Nincs internetkapcsolat! Kérlek csatlakozz egy hálózathoz az Autofix előtt!', 'type': 'error'})
                         self.emit('task_complete', {'task': 'autofix', 'status': '❌ Nincs Internetkapcsolat!'})
                         return
+                    # Egy WU-gomb elhalasztott befejezése ne induljon a lánc feladatával egyszerre, és ne
+                    # írja vissza a régi kérést a lánc után (az óra-javítás újraindítása előtt kell).
+                    self._wu_drop_pending('az 1 kattintásos fix indul')
                     # RENDSZERÓRA (2026-11-09): hibás órával minden TLS-kapcsolat elbukik, ezért
                     # MÉG A TÖRLÉS ELŐTT ellenőrizzük és javítjuk - lásd _autofix_clock_gate.
                     if not self._autofix_clock_gate('after_reboot' if is_resume_clockfix else 'start', keep_pkgs):

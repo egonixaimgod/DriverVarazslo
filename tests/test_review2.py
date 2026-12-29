@@ -152,17 +152,19 @@ class StressPowerTest(unittest.TestCase):
 
 
 class BitLockerTest(unittest.TestCase):
+    ON = 'VOL|C:|0|1|1|0|100|||476\nVEGE'
+
     def test_unchanged_state_is_failure(self):
         quiet()
-        outs = iter([_res('', 0), _res('Titkosítva (Aktív)')])
-        ok, why = bitlocker_core.disable_bitlocker(lambda *a, **k: next(outs))
+        outs = iter([_res(self.ON), _res('', 0), _res(self.ON)])
+        ok, why = bitlocker_core.disable_bitlocker(lambda *a, **k: next(outs), 'C:')
         self.assertFalse(ok)
         self.assertIn('nem változott', why)
 
     def test_decryption_started_is_success(self):
         quiet()
-        outs = iter([_res('', 0), _res('Dekódolás folyamatban (98%)')])
-        self.assertEqual(bitlocker_core.disable_bitlocker(lambda *a, **k: next(outs)), (True, ''))
+        outs = iter([_res(self.ON), _res('', 0), _res(self.ON.replace('|0|1|1|', '|0|3|0|'))])
+        self.assertEqual(bitlocker_core.disable_bitlocker(lambda *a, **k: next(outs), 'C:'), (True, ''))
 
 
 class LogPeriodFilterTest(unittest.TestCase):

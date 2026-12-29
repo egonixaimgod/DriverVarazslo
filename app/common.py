@@ -884,6 +884,10 @@ def _run_with_size_watch(run_fn, cmd, dest, progress_cb, **kwargs):
         t.join(5)
 
 
+class DownloadCancelled(Exception):
+    """A felhasználó megszakította a letöltést: a folyamatjelző dobja, és ez az egyetlen kivétele, ami átmegy."""
+
+
 def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120,
                                 log_tag='DOWNLOAD', error_msg=None, progress_cb=None):
     """HTTPS letöltés a friss-Windows tanúsítvány-fallbackkel - KÖZÖS példány (korábban
@@ -910,7 +914,9 @@ def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120
     progress_cb: opcionális callback(letöltött_bájt, összes_bájt_vagy_None) - a Python-os
     letöltési ágon darabonként (256 KB) hívódik, hogy a hívó százalékos folyamatjelzőt
     mutathasson. A PowerShell-fallback ágon a célfájl növekedő mérete megy ki, összes méret
-    nélkül (`_run_with_size_watch`, 2026-12-23). A callback kivételei nem szakítják meg a letöltést.
+    nélkül (`_run_with_size_watch`, 2026-12-23). A callback kivételei nem szakítják meg a letöltést,
+    kivéve a `DownloadCancelled`-et (Mégse, 2026-12-29): a félkész fájl törlődik. A PowerShell-ágat nem
+    lehet félbehagyni, ott a letöltés végén áll meg a hívó.
 
     Visszaadja a dest-et; hibánál (vagy üres letöltött fájlnál) kivételt dob."""
     import urllib.request
@@ -935,6 +941,8 @@ def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120
                 if progress_cb is not None:
                     try:
                         progress_cb(done, total)
+                    except DownloadCancelled:
+                        raise
                     except Exception as cb_err:
                         logging.debug(f"[{log_tag}] progress_cb hiba (figyelmen kívül hagyva): {cb_err}")
         # CSONKA LETÖLTÉS (2026-10-12): a http.client egy bontott kapcsolatnál KIVÉTEL NÉLKÜL
@@ -947,6 +955,13 @@ def download_with_cert_fallback(run_fn, url, dest, *, timeout=60, ps_timeout=120
                 logging.debug(f"[{log_tag}] A csonka fájl törlése nem sikerült: {rm_err}")
             logging.error(f"[{log_tag}] CSONKA letöltés: {done} bájt jött a várt {total} helyett.")
             raise Exception(error_msg or f"A letöltés megszakadt ({done} / {total} bájt).")
+    except DownloadCancelled:
+        logging.info(f"[{log_tag}] Letöltés megszakítva {done} bájtnál.")
+        try:
+            os.remove(dest)
+        except OSError as rm_err:
+            logging.debug(f"[{log_tag}] A félkész fájl törlése nem sikerült: {rm_err}")
+        raise
     except (urllib.error.URLError, ssl.SSLError) as dl_err:
         # ssl.SSLError is elkapva: az urlopen a legtöbb TLS-hibát URLError-ba csomagolja,
         # de nem mindet - és mindkettő OSError-leszármazott, tehát a szűk, konkrét

@@ -35,7 +35,7 @@ class ProgressModalTest(unittest.TestCase):
         self.assertIn("'unit': 'percent'", ram)
 
     def test_egy_letolto_folyamatjelzo_van(self):
-        """A szervízprogram-telepítés a közös `_task_dl_progress`-t használja (a saját
+        """A szervizprogram-telepítés a közös `_task_dl_progress`-t használja (a saját
         másolata kimaradt volna a mértékegység-javításból)."""
         src = _src('app/gui/toolsinstall.py')
         self.assertIn("self._task_dl_progress('toolsinstall')", src)

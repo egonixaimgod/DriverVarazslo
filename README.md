@@ -148,9 +148,9 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 | 🧹 **Rendszer karbantartás** | Takarítás előre megmutatott méretekkel, Windows-fájlok javítása, meghajtó ellenőrzése és optimalizálása |
 | 🏷️ **Bolti tábla** | A5-ös árlapok a szerviz Word-sablonjából, akciós árral és Windows-telepítés opcióval |
 | 🔥 **Stresszteszt** | CPU + memória + GPU teszt (FurMark, Prime95 Small FFTs, Linpack, HWiNFO) egy gombbal, automatizált indítással és ablak-elrendezéssel; **RAM TEST** (TestMem5 → y-cruncher → HCI MemTest felügyelet nélkül, WHEA-figyeléssel és verdikttel) |
-| 🧰 **Szervízprogramok könyvtára** | 24 szervizprogram (pl. AIDA64, HD Sentinel, CPU-Z, OCCT, BlueScreenView, Dism++, MiniTool Partition Wizard, Macrium Reflect, TreeSize, TeraCopy, Total Commander) programonként letöltve, portable indítással vagy telepítve; a licences programok a bolt Drive-járól, jelszóval |
+| 🧰 **Szervizprogramok könyvtára** | 24 szervizprogram (pl. AIDA64, HD Sentinel, CPU-Z, OCCT, BlueScreenView, Dism++, MiniTool Partition Wizard, Macrium Reflect, TreeSize, TeraCopy, Total Commander) programonként letöltve, telepítés nélkül indítva vagy telepítve; a licences programok a bolt Drive-járól, jelszóval |
 | 🏆 **Benchmark** | Automatikus Cinebench R20 + FurMark mérés, összehasonlítható eredményekkel és felhős ranglistával |
-| 📊 **Rendszer riport** | Egyoldalas, nyomtatható hardverriport S.M.A.R.T.-adatokkal |
+| 📊 **Rendszer riport** | Egyoldalas, nyomtatható hardverriport a lemezek mért állapotával |
 
 <details>
 <summary><b>🔍 Driver keresés és telepítés</b></summary>
@@ -201,10 +201,11 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 <br/>
 
 - **Windows Update:** négy gyorsgomb, mindegyik **teljes resettel** (catroot2, WU DLL-ek, winsock, utána újraindítás): driver-letiltás, driver-engedélyezés, csak reset, driver-letiltás + 10 év szünet. Alatta a szüneteltetés (+1 hét, tetszőleges napszám, 10 év, feloldás), és a **Win 11 frissítés javítása** egy beragadt funkciófrissítéshez (pl. `0x80070002`): 10 év WU-szünet (hogy a Windows Update ne fusson párhuzamosan a Telepítési segéddel), teljes reset, a félbemaradt telepítő maradékának (`$WINDOWS.~BT`, `$WINDOWS.~WS`) törlése, újraindítás (pár perc; egy kapcsolóval DISM /RestoreHealth + sfc /scannow is, +15–45 perc); utána a frissítés a Windows 11 Telepítési segéddel megy — a személyes fájlok, programok és beállítások megmaradnak. Minden gomb kitakarítja a beragadt letöltéseket és rendbe teszi a szolgáltatásokat, frissítés-keresést soha nem indít; az eredményt visszaolvassa, és ha a takarításhoz újraindítás kell (zárolt fájl, beragadt szolgáltatás), 10 mp múlva újraindít, majd bejelentkezés után magától befejezi és ellenőrzi.
+- **Állapot egy pillantásra:** hat csempe mutatja a Windows Update, a WU-s driverek, a Windows- és Office-licenc, a BitLocker és az energiaséma állapotát; kattintásra a hozzá tartozó gombokhoz ugrik.
 - **Windows és Office aktiválás:** licencállapot közvetlenül WMI-ből, a **BIOS-ba égetett gyári kulcs** kiolvasása és használata, KMS-tartalék a szerviz saját kiszolgálójával. A végeredményt a program a rendszertől kérdezi vissza.
 - **Office teljes eltávolítása:** egy gomb letölti a Microsoft saját eltávolítóját (Get Help parancssori változat), kérdés nélkül minden Office-verziót leszed, utána a maradékot is (mappák, registry, szolgáltatás, ütemezett feladatok, parancsikonok). Két jelölőnégyzettel megtartható a felhasználók fiókjai/beállításai és az aktiválás; a dokumentumok és a .pst/.ost fájlok mindig maradnak. A végén mindent visszaellenőriz.
-- **BitLocker:** a rendszermeghajtó állapota és a titkosítás kikapcsolása.
-- **⚡ Teljesítmény-mód:** a beépített „Nagy teljesítményű” energiaséma hangolt értékekkel (hálózatról és akkumulátorról is), a régi séma megnevezésével és a visszaállítás parancsával.
+- **BitLocker:** minden meghajtó állapota (a felfüggesztett védelem és a zárolt lemez is), a titkosítás kikapcsolása meghajtónként, követhető haladással.
+- **⚡ Teljesítmény-mód:** a beépített „Nagy teljesítményű” energiaséma hangolt értékekkel (hálózatról és akkumulátorról is), a régi séma megnevezésével; egy gombbal visszaállítható a Kiegyensúlyozott séma.
 - **Hálózat-blokkoló szkript** letöltése tűzfal-alapú internettiltáshoz.
 
 </details>
@@ -227,7 +228,7 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 
 - **Stresszteszt egy gombbal:** FurMark, Prime95, Linpack Xtreme és HWiNFO64 indul, a program automatikusan megválaszolja az indítóablakokat, majd a négy ablakot a képernyő négy negyedébe rendezi. A Prime95 Small FFTs módban fut (maximális CPU-hő), a memóriát a Linpack terheli; alapos memóriateszthez a RAM TEST való.
 - **RAM TEST (zöld gomb):** TestMem5 (anta777 Extreme), y-cruncher (FFTv4 + VT3) és HCI MemTest (szálanként egy példány) egymás után, felügyelet nélkül, Gyors vagy Teljes módban. Közben és a végén a WHEA-hibanaplót is figyeli, a végén kiírja a verdiktet és a teendőt. Stabilnak csak akkor mondja a gépet, ha mindhárom teszt hibátlan és a WHEA-napló tiszta. A képernyő-elalvás a teszt idejére kikapcsol, utána visszaáll. A Linpack a WMIC nélküli Windows 11-en (24H2+) is elindul, a hiányzó összetevő letöltése nélkül.
-- **Szervízprogramok könyvtára (külön menüpont):** minden program külön töltődik le, csak az, amelyiket elindítod vagy telepíted. Portable indítás vagy telepítés a Program Files (x86) alá, asztali parancsikonnal; törlés egy kattintással. A licences programok a bolt Google Drive-járól jönnek, jelszóval.
+- **Szervizprogramok könyvtára (külön menüpont):** minden program külön töltődik le, csak az, amelyiket elindítod vagy telepíted. Indítás telepítés nélkül, vagy telepítés a Program Files (x86) alá, asztali parancsikonnal. Törlés előtt kiírja, pontosan melyik mappa törlődik. A licences programok a bolt Google Drive-járól jönnek, jelszóval.
 - **Benchmark:** Cinebench R20 többmagos teszt és FurMark mérés rögzített beállításokkal. A FurMark háromszor fut, a legjobb számít, a kép pontosan 1024×768-ban renderelődik minden gépen, így az eredmények valóban összehasonlíthatók.
 - **Felhős ranglista** gépenkénti bejegyzésekkel.
 
@@ -239,7 +240,7 @@ Minden parancs, döntés és kattintás bekerül a diagnosztikai naplóba, így 
 <summary><b>📊 Riport, nyomtatás és karbantartás</b></summary>
 <br/>
 
-- **Rendszer riport:** CPU, RAM (a gyártót a modul cikkszámából is felismeri), videokártya valódi VRAM-mérettel, alaplap, háttértárak S.M.A.R.T.-adatokkal. Mindig egy oldalra fér, és egy kattintással a szerviz nyomtatójára küldhető. A teszt-SSD-ről futtatott programnál a rendszerlemez kihagyható.
+- **Rendszer riport:** CPU, RAM (a gyártót a modul cikkszámából is felismeri), videokártya valódi VRAM-mérettel, a gép pontos típusa, háttértárak mért állapottal (S.M.A.R.T.). Mindig egy oldalra fér, és egy kattintással a szerviz nyomtatójára küldhető; a legutóbbi riport később is megnyitható és nyomtatható. A teszt-SSD-ről futtatott programnál a rendszerlemez kihagyható.
 - **Bolti tábla:** két gép A5-ös árlapja a szerviz saját Word-sablonjából, előre kitöltött mezőkkel. Ha egy mező túl hosszú a laphoz, a felület megmutatja, melyik, és mennyi fér ki.
 - **Rendszer karbantartás:** ideiglenes fájlok, Windows Update- és frissítés-megosztási gyorsítótár, Lomtár, előző Windows (`Windows.old`), komponenstár, grafikus gyorsítótár, hibajelentések, dumpok. Alapból a két TEMP mappa, a WU-gyorsítótár és a Lomtár van bepipálva. A böngésző gyorsítótára és sütije soha nincs alapból bepipálva, a mentett jelszavakhoz a program nem nyúl. Emellett: Windows-fájlok javítása (DISM + sfc), meghajtó ellenőrzése (chkdsk) és optimalizálása.
 

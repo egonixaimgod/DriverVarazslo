@@ -87,7 +87,7 @@ api.showProgressModal('Másik művelet', '');
 check('store-uj-ablak', store(), { lathato: false });
 
 // 1) Letöltés bájtokban (a bejelentett kép): nem "lépés: 12582912 / 32272456"
-api.showProgressModal('Szervíz Programok Telepítése', '');
+api.showProgressModal('Szervizprogramok Telepítése', '');
 api.updateProgressModal({ log: '🌐 Programok előkészítése (első alkalommal letöltés)...', indeterminate: true });
 check('indeterminate', snap(), { pct: '•••', step: null, status: null, time: false, now: /Programok előkészítése/ });
 api.updateProgressModal({ current: 12582912, total: 32272456, unit: 'bytes', status: '🌐 Letöltés: 12 / 31 MB' });

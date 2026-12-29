@@ -949,3 +949,38 @@ Explicit user decision: *„akkor nézd át most nekem a mentés és visszaáll�
 **Tesztek:** `test_tempclean_1228.py` (33 eset + `tempclean_view_harness.js`): hamis Chrome-, Edge- és Firefox-profilon minden pipa mellett megmarad a `Login Data`, `Web Data`, `History`, `Bookmarks`, `logins.json`, `key4.db`.
 
 **NEM mérve:** a takarítás emelt jogon, valódi `Windows.old`-dal, élő szolgáltatás-leállítással; a DISM, a chkdsk és az `Optimize-Volume` adminként; a program újraindulása a kész exéből a takarítás után.
+
+## 2026-12-29: Operációs rendszer nézet, átnézés és átrendezés (Build 483 után)
+
+Explicit user decision: *„operacios rendszert is ugyanugy nezd at … az is atlathatatlan nem is tudom h mukodik e … regi ai irta … szabad kezet kapsz csinald meg hibatlanra!”*. A hibákat kódolvasás találta, nem terepi napló; mindegyikre teszt van, ami a régi kódon elbukik (`tests/test_os_1229.py`, `tests/os_view_harness.js`).
+
+**Hibák a régi kódban:**
+- **Elhalasztott WU-kérés (`wu_pending.json`).** „10 év szünet”, a visszaszámlálásnál Mégse, majd „Szünet feloldása”: a feloldás nem nyúlt a jelzőhöz, így a következő bejelentkezéskor a befejezés visszaírta a 10 évet. Az 1 kattintásos fix sem törölte: a `DriverVarazsloWuFinish` és a `DriverVarazsloResume` ugyanarra a bejelentkezésre indul, a program egypéldányos, a vesztes „már fut” ablakkal kilép.
+- **`catroot2` átnevezése** a gyorsítótár kiürítése UTÁN jött, közben a cryptsvc visszaindulhat. A bukása az újraindítás utáni „✅ Kész”-ből kimaradt, ahogy a bukott winsock reset is. A DLL-sor mindig ✅ volt, a kódoktól függetlenül.
+- **BitLocker:** csak a rendszermeghajtót nézte, szöveg alapján; a „titkosítva, védelem felfüggesztve” állapotot „Aktív”-nak írta; a CLI egy soha nem létező `percent` kulcsot olvasott; hibánál a felület örökre „Állapot lekérdezése…”-n maradt.
+- **Teljesítmény mód:** a `/setactive` 0-s kódja volt a verdikt; hiányzó sémánál minden nyomás új másolatot készített; az akkumulátoros érték eltérése nem látszott.
+- **Licenc:** a nem válaszoló licenc-szolgáltatásból „nincs gyári kulcs” lett, és a gomb más kulccsal indult volna; hibánál az Office doboza „Állapot lekérdezése…”-n maradt; a kérdés natív `confirm()` volt a „MINDIG MŰKÖDNI FOG” mondattal, ami nem igaz (a gyári kulcs csak a saját kiadását aktiválja).
+- **Office-eltávolítás:** ha a Microsoft eszköze nem tölthető le, az egész megállt, pedig a Windows saját eltávolítója nélküle is elvégzi.
+- **`block.bat`:** bármilyen letöltött tartalom siker volt.
+
+**Mért adatok (2026-12-29, a fejlesztői gépen, csak olvasás):**
+- A Windows `BitLocker.psm1`-éből: `VolumeStatus` 0 visszafejtve, 1 titkosítva, 2 titkosít, 3 visszafejt, 4/5 ugyanez szüneteltetve, 6/7 titkosítva + szabad hely törlése; `ProtectionStatus` 0 ki, 1 be, 2 ismeretlen; `LockStatus` 0/1. A `Disable-BitLocker` a rendszermeghajtónál megtagadja a kikapcsolást, amíg `IsAutoUnlockKeyStored` igaz. Zárolt kötetnél az állapot és a százalék üres.
+- Admin nélkül a `Get-BitLockerVolume` „Access denied”-et ad: a felület ezt írja ki.
+- `powercfg /duplicatescheme <forrás> [<cél>]`: a cél-azonosító a `powercfg` saját súgójában van.
+- A licenc-lekérdezés 3,8 mp.
+- A közzétett `block.bat` 1429 bájt, `@echo off`-fal kezdődik, `netsh advfirewall`-t hív, a szabályai `BlockOut-` kezdetűek.
+
+**NEM mérve (rendszergazda vagy valódi művelet kell hozzá):** a WU-reset új `catroot2`-lépése éles gépen, a BitLocker valódi kikapcsolása (adatmeghajtóval is), a `/duplicatescheme` a megadott azonosítóval egy olyan gépen, ahol a séma hiányzik (tartalék van rá), az Office eltávolítása letöltés nélkül, és az új nézet a kész exében.
+
+## 2026-12-29: Kezdőlap és Szervizprogramok könyvtára, átnézés és átrendezés (Build 483 után)
+
+Explicit user decision: *„nezd at akkor a maradek 2 lapot / sorrol sorra … ugyan az ervenyes mint az elozokre legjobb tudasod szerint / hibatlan legyen”*. A hibákat kódolvasás találta, nem terepi napló. Az 57 új tesztből 55 a régi kódon elbukik (`tests/test_home_tools_1229.py`, `tests/home_tools_view_harness.js`).
+
+**Hibák a régi kódban:**
+- **Riport, „Kond. / Telj.”:** a „Telj.” nem mért adat volt, hanem kitalált szám; a „Kond.” egy hibás szektoros merevlemezre is 100%-ot adott, és SSD-nél olyan attribútumot is élettartamnak vett, ami mást jelent. A bedugott pendrive a gép lemezei közé került. A lekérdezéseknek nem volt időkorlátja: egy nem válaszoló lemez az egész riportot megállította. A folyamatablak „Leállítás” gombja a riportnál hatástalan volt.
+- **Bolti nyomtatás:** a „✅ Kinyomtatva” a SumatraPDF kilépési kódjából jött, ami csak a sorba kerülést jelenti (papírhiánynál is 0). A takarítás nem olvasott vissza, és a „🧹 eltávolítva” sor mindig ✅ volt. Ha a takarítás elbukott, a bent ragadt nyomtató a következő futásnál a bolt sajátjának látszott. A driver telepítésének sikerét az angol `pnputil` szövegéből olvasta: magyar Windowson egy sikeres telepítés is hibának számíthatott.
+- **Könyvtár:** dupla kattintás két példányt indított (az elsőnél a csomag ellenőrzése alatt semmi nem látszott); a telepítés és a törlés Mégse gombja nem csinált semmit; a háttérben dolgozó gyártói eltávolító (NSIS, RustDesk) után hamis ❌; a törlés kérdése nem mondta meg, melyik mappa törlődik, és azt sem, ha nem mi tettük fel; futó programra másoláskor több száz soros nyers hibalista; a `installed_tools.json` nem atomikusan íródott. A FurMark kártyája telepítve „a telepített mappából indul”-t írt, holott a ⚙️ programok mindig a letöltött csomagból mennek.
+
+**Mért adatok (2026-12-29, a fejlesztői gépen, csak olvasás):** a riport 6,6 mp (HP EliteDesk 800 G2 SFF, smartctl nélkül, a Windows adataiból), a PDF 1 oldal, 3,5 mp. A nyomtató-lekérdezés egy hívásban visszaadta a bolti IP-n lévő nyomtató nevét. Ezen a gépen hét kinyomtatott, de a sorban ragadt WEBSHOP-feladat van (`JobStatus` 4096 = Complete): ezért számít csak az a feladat a miénknek, aminek az azonosítója a nyomtatás előtt még nem volt a sorban.
+
+**NEM mérve:** valódi bolti nyomtatás és a nyomtató felvétele-levétele egy olyan gépen, ahol nincs fent; valódi telepítés és eltávolítás a Program Files alatt; a smartctl-es lemez-állapot emelt jogon; az új nézetek a kész exében.

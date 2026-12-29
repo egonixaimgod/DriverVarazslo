@@ -1,4 +1,4 @@
-"""Szervízprogramok könyvtára (2026-10-30): programonkénti csomagok, GitHub / Drive forrás,
+"""Szervizprogramok könyvtára (2026-10-30): programonkénti csomagok, GitHub / Drive forrás,
 a licences programok soha nem a nyilvános GitHubról, és a letöltő csak a kért csomagot hozza."""
 import os
 import re
@@ -366,8 +366,11 @@ def _make_api(install_root, records_path):
     class Api(GuiToolsInstallMixin, GuiStressMixin):
         def __init__(self):
             self._stresstools_download_lock = threading.Lock()
-            self._run = None
+            self._run = lambda *a, **k: mock.Mock(stdout='', returncode=0)   # a futó folyamatok listája: üres
             self.events, self.launches, self._stress_pids = [], [], {}
+
+        def _check_cancel(self):
+            return False
 
         def emit(self, ev, data):
             self.events.append((ev, data))

@@ -1,4 +1,4 @@
-"""DriverVarázsló GUI - Stress Teszt & Szervíz Programok: eszközök letöltése/indítása/leállítása,
+"""DriverVarázsló GUI - Stress Teszt & Szervizprogramok: eszközök letöltése/indítása/leállítása,
 energiagazdálkodás-zár. (A telepítés-funkció külön fájlban: app/gui/toolsinstall.py.)"""
 
 # === AUTO-IMPORTS ===
@@ -13,7 +13,7 @@ import logging
 import traceback
 import winreg
 import math
-from app.common import _app_data_dir
+from app.common import _app_data_dir, DownloadCancelled
 from app.common import download_with_cert_fallback
 from app import benchmark_core, dlprogress_core, logupload_core, toollib_core
 from app.benchmark_core import build_find_bench_tools_ps
@@ -46,7 +46,7 @@ from app.win32 import process_running
 
 
 class GuiStressMixin:
-    """Stress Teszt & Szervíz Programok: eszközök letöltése/indítása/leállítása, energiagazdálkodás-zár. A DriverToolApi része (összerakás: app/gui/api.py)."""
+    """Stress Teszt & Szervizprogramok: eszközök letöltése/indítása/leállítása, energiagazdálkodás-zár. A DriverToolApi része (összerakás: app/gui/api.py)."""
 
     # ================================================================
     # STABILITÁS TESZT - energiagazdálkodás (képernyő/alvó mód letiltása közben)
@@ -446,7 +446,7 @@ class GuiStressMixin:
             logging.error(f"[STRESSTOOLS] Indítási hiba - {display_name}: {e}")
             return None
 
-    def _download_stresstools(self, progress=None, keys=(), password='', before_download=None):
+    def _download_stresstools(self, progress=None, keys=(), password='', before_download=None, cancelled=None):
         """A kért programok csomagjainak letöltése + kicsomagolása a közös gyökér alá
         (`toollib_core.cache_root`), csomagonként cache-elve. Visszatér a gyökérrel (a
         fájlkeresők - `_find_stress_tool_exes`, `find_bench_tool_exes`, `find_smartctl`,
@@ -466,7 +466,9 @@ class GuiStressMixin:
         2026-12-21 óta a már letöltött csomagot is ELLENŐRIZZÜK (`toollib_core.package_intact`:
         minden fájl végigolvasva, a ZIP-ből készült ellenőrző listával összevetve); a sérült
         vagy ellenőrizhetetlen csomag magától újra letöltődik. `before_download`: opcionális
-        callback({csomag: ok}), egyszer, a letöltés ELŐTT (a hívó ebből ír üzenetet)."""
+        callback({csomag: ok}), egyszer, a letöltés ELŐTT (a hívó ebből ír üzenetet).
+        `cancelled`: opcionális, True = Mégse, a letöltés azonnal megáll (2026-12-29). Csak futó
+        FELADATBÓL add át: az egyenkénti indításnál a megszakítás-jelző egy régi feladaté lehet."""
         import zipfile
         root = toollib_core.cache_root()
         pkgs = toollib_core.packages_for(keys)
@@ -496,6 +498,9 @@ class GuiStressMixin:
             toollib_core.sweep_damaged(root)
             os.makedirs(root, exist_ok=True)
             for n, pkg in enumerate(missing, 1):
+                if cancelled and cancelled():
+                    self._toollib_last_error = 'megszakítva'
+                    return None
                 dlprogress_core.begin(progress, toollib_core.PACKAGES[pkg][1], n, len(missing))
                 if toollib_core.package_intact(root, pkg, log=False)[0]:
                     continue   # amíg a lockra vártunk, egy másik szál letöltötte
@@ -520,12 +525,18 @@ class GuiStressMixin:
                     else:
                         url = toollib_core.github_url(pkg)
                     logging.info(f"[TOOLLIB] Csomag letöltése: {pkg} ({toollib_core.package_source(pkg)}) -> {dest}")
-                    dl_cb = (lambda done, total: progress('download', done, total)) if progress else None
+                    def dl_cb(done, total):
+                        if cancelled and cancelled():
+                            raise DownloadCancelled('megszakítva')
+                        if progress:
+                            progress('download', done, total)
                     try:
                         download_with_cert_fallback(self._run, url, zip_path, timeout=60, ps_timeout=600,
                                                     log_tag='TOOLLIB', progress_cb=dl_cb)
                         direct_ok = zipfile.is_zipfile(zip_path)
                         direct_err = '' if direct_ok else 'a letöltött fájl nem zip'
+                    except DownloadCancelled:
+                        raise
                     except Exception as dl_err:
                         if not drive_post:
                             raise
@@ -811,7 +822,7 @@ class GuiStressMixin:
         self._safe_thread('stress', worker)
 
     def start_stress_tool(self, name, password=''):
-        """Egyetlen szervíz-/teszt program elindítása (a Stress Teszt nézet program-
+        """Egyetlen szerviz-/teszt program elindítása (a Stress Teszt nézet program-
         kártyái hívják). Tudatosan NEM megy át a task_start/progress-modal rendszeren -
         egy gombnyomásra csendben induljon el, csak toast + (első letöltésnél) a sarokban
         álló letöltés-kártya ('dl_progress', app/dlprogress_core.py) tájékoztat.
@@ -834,6 +845,20 @@ class GuiStressMixin:
             self.emit('toast', {'message': f'❌ Ismeretlen program: {name}', 'type': 'error'})
             return
         display_name, _ = info
+        # Dupla kattintás (2026-12-29): amíg az első a csomagot ellenőrzi vagy letölti, a gomb csendben volt, és
+        # a második kattintás két példányt indított. Az indulás UTÁN egy második példány szándékos (HCI MemTest).
+        starting = self.__dict__.setdefault('_tools_starting', set())
+        if name in starting:
+            logging.info(f"[STRESSTOOLS] {display_name}: már indul, a második kattintás kihagyva.")
+            self.emit('toast', {'message': f'⏳ {display_name} már indul, várj egy pillanatot.', 'type': 'info'})
+            return
+        starting.add(name)
+        self.emit('tool_starting', {'key': name, 'busy': True})
+
+        def ready():
+            if name in starting:
+                starting.discard(name)
+                self.emit('tool_starting', {'key': name, 'busy': False})
 
         def worker():
             elindult = False
@@ -901,6 +926,7 @@ class GuiStressMixin:
                 else:
                     auto_threads, auto_results = [], {}
                     pid = self._launch_stress_exe(exe_path, display_name)
+                ready()
                 if pid:
                     elindult = True
                     self._stress_pids[name] = pid  # stop_stress_tests innen tudja, mit kell kilőni (-1: nincs PID-je)
@@ -917,6 +943,7 @@ class GuiStressMixin:
                 logging.error(f"[STRESSTOOLS] start_stress_tool hiba ({name}): {e}", exc_info=True)
                 self.emit('toast', {'message': f'❌ Hiba: {e}', 'type': 'error'})
             finally:
+                ready()
                 # Terep (Z690, 2026-12-21): a Linpack `WinError 1392`-vel el sem indult, a képernyő
                 # és az alvás mégis letiltva maradt.
                 if not elindult and name in STRESS_POWER_LOCK_KEYS:
